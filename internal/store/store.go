@@ -247,11 +247,12 @@ func (s *Store) Docs() ([]*Doc, error) {
 
 // ImportResult says what Import did.
 type ImportResult struct {
-	Doc       *Doc
-	Version   *Version
-	New       bool // the doc did not exist before
-	Unchanged bool // the text matches the latest version; nothing stored
-	Replaced  bool // an unapproved latest version was replaced
+	Doc          *Doc
+	Version      *Version
+	New          bool // the doc did not exist before
+	Unchanged    bool // the text matches the latest version; nothing stored
+	Replaced     bool // an unapproved latest version was replaced
+	DroppedDraft int  // > 0: the text matched the baseline, so this draft version was removed
 }
 
 // ErrNotText means the data is not a Markdown/plain-text document: it is
@@ -319,6 +320,20 @@ func (s *Store) Import(data []byte, slug, title, kind, origin string, now time.T
 	d.Origin = origin
 	if l := d.Latest(); l != nil && l.Source == hash {
 		res.Doc, res.Version, res.Unchanged = d, l, true
+		return res, nil
+	}
+	if b := d.Baseline(); b != nil && b.Source == hash {
+		// The latest version here is necessarily an unapproved draft: if
+		// it were the baseline itself, the check above would already
+		// have matched. Re-importing the approved text means that draft
+		// never happened, so drop it instead of keeping it around.
+		l := d.Latest()
+		_ = os.Remove(s.reqPath(slug, l.N))
+		d.Versions = d.Versions[:len(d.Versions)-1]
+		if err := s.SaveDoc(d); err != nil {
+			return nil, err
+		}
+		res.Doc, res.Version, res.Unchanged, res.DroppedDraft = d, b, true, l.N
 		return res, nil
 	}
 	v := Version{Source: hash, ImportedAt: now.UTC(), Status: Imported}

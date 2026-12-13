@@ -188,6 +188,9 @@ func cmdImport(args []string, out io.Writer) error {
 	}
 	v := res.Version
 	switch {
+	case res.DroppedDraft > 0:
+		fmt.Fprintf(out, "Same as the approved v%d. Removed the unapproved draft v%d.\n", v.N, res.DroppedDraft)
+		return nil
 	case res.Unchanged:
 		fmt.Fprintf(out, "%s is unchanged since v%d. Nothing to do.\n", *slug, v.N)
 		return nil

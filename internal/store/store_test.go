@@ -187,6 +187,45 @@ func TestImportStripsBOM(t *testing.T) {
 	}
 }
 
+func TestReimportBaselineDropsDraft(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	st.Import([]byte("# A\none"), "a", "A", "functional", "a.md", t0)
+	d, _ := st.Doc("a")
+	d.Latest().Status = Approved
+	st.SaveDoc(d)
+
+	st.Import([]byte("# A\ntwo"), "a", "", "functional", "a.md", t0) // v2 draft
+	r, err := st.Import([]byte("# A\none"), "a", "", "functional", "a.md", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Unchanged || r.DroppedDraft != 2 || r.Version.N != 1 {
+		t.Fatalf("got %+v", r)
+	}
+	d, _ = st.Doc("a")
+	if len(d.Versions) != 1 {
+		t.Fatalf("want the draft removed, got %d versions", len(d.Versions))
+	}
+}
+
+func TestReimportBaselineNoDraft(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	st.Import([]byte("# A\none"), "a", "A", "functional", "a.md", t0)
+	d, _ := st.Doc("a")
+	d.Latest().Status = Approved
+	st.SaveDoc(d)
+
+	// Re-importing the baseline itself with no draft on top: ordinary
+	// "unchanged", not a dropped draft.
+	r, err := st.Import([]byte("# A\none"), "a", "", "functional", "a.md", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Unchanged || r.DroppedDraft != 0 {
+		t.Fatalf("got %+v", r)
+	}
+}
+
 func FuzzPrepareText(f *testing.F) {
 	for _, s := range []string{
 		"", "plain text", "PK\x03\x04junk", "%PDFjunk",
