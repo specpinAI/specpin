@@ -21,7 +21,10 @@ import (
 	"specpin.dev/specpin/internal/tag"
 )
 
-const version = "0.1.0-dev"
+// version is a var, not a const: -ldflags "-X main.version=..." (see R2 in
+// docs/plan/v0.1.md) can only patch a package-level variable's initial
+// value at link time, never a constant.
+var version = "0.1.0-dev"
 
 const usage = `SpecPin keeps what your team agreed and what your code does in step.
 
