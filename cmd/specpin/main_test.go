@@ -4,39 +4,29 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"specpin.dev/specpin/internal/agent/agenttest"
+	"specpin.dev/specpin/internal/testrepo"
 )
 
-// The full flow a developer runs, with a shell script standing in for
-// Claude so the test needs no network and no account.
+// TestFakeAgentHelper lets this package's test binary act as a fake agent;
+// see internal/agent/agenttest. It does nothing in an ordinary test run.
+func TestFakeAgentHelper(t *testing.T) { agenttest.Helper(t) }
+
+// The full flow a developer runs, with a fake agent standing in for
+// Claude so the test needs no network, no account, and no shell.
 func TestCLIFlow(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not installed")
-	}
-	repo := t.TempDir()
-	git := func(args ...string) {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = repo
-		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
-		}
-	}
-	git("init", "-q")
-	os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n"), 0o644)
-	git("add", ".")
-	git("commit", "-qm", "first")
+	repo := testrepo.New(t)
+	repo.Write("main.go", "package main\n")
+	repo.Commit("first")
 
 	wd, _ := os.Getwd()
 	examples := filepath.Join(wd, "..", "..", "examples")
-	if err := os.Chdir(repo); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chdir(wd) })
+	repo.Chdir(t)
 	now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }
 
 	sh := func(args ...string) string {
@@ -58,23 +48,21 @@ func TestCLIFlow(t *testing.T) {
 
 	expect(sh("init"), "Set up", "never committed")
 	expect(sh("init"), "already set up")
-	ex, _ := os.ReadFile(filepath.Join(repo, ".git", "info", "exclude"))
+	ex, _ := os.ReadFile(filepath.Join(repo.Dir, ".git", "info", "exclude"))
 	if strings.Count(string(ex), "/.specpin/") != 1 {
 		t.Fatalf("exclude file:\n%s", ex)
 	}
-	status, _ := exec.Command("git", "-C", repo, "status", "--porcelain").Output()
-	if len(status) != 0 {
+	status := repo.Status()
+	if status != "" {
 		t.Fatalf("init changed the work tree:\n%s", status)
 	}
 
-	// Point the agent at a script that ignores the prompt and prints a reply.
-	reply := filepath.Join(t.TempDir(), "reply.json")
-	os.WriteFile(reply, []byte(fakeReply), 0o644)
-	cfgPath := filepath.Join(repo, ".specpin", "config.json")
+	// Point the agent at the fake-agent harness instead of a real CLI.
+	cfgPath := filepath.Join(repo.Dir, ".specpin", "config.json")
 	var cfg map[string]any
 	b, _ := os.ReadFile(cfgPath)
 	json.Unmarshal(b, &cfg)
-	cfg["agent"] = map[string]any{"name": "claude", "command": []string{"sh", "-c", "cat >/dev/null; cat " + reply}}
+	cfg["agent"] = map[string]any{"name": "claude", "command": agenttest.Command(t, fakeReply)}
 	b, _ = json.Marshal(cfg)
 	os.WriteFile(cfgPath, b, 0o644)
 

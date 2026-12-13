@@ -1,6 +1,29 @@
 package agent
 
-import "testing"
+import (
+	"context"
+	"testing"
+	"time"
+
+	"specpin.dev/specpin/internal/agent/agenttest"
+)
+
+// TestFakeAgentHelper lets this package's test binary act as a fake agent;
+// see internal/agent/agenttest. It does nothing in an ordinary test run.
+func TestFakeAgentHelper(t *testing.T) { agenttest.Helper(t) }
+
+// TestRunUsesFakeAgent is a smoke test for the fake-agent harness itself:
+// Run should return exactly the configured reply.
+func TestRunUsesFakeAgent(t *testing.T) {
+	cmd := agenttest.Command(t, "hello from the fake agent")
+	got, err := Run(context.Background(), cmd, "a prompt", 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "hello from the fake agent" {
+		t.Fatalf("got %q", got)
+	}
+}
 
 // TestPresetsAreNonInteractive checks that no preset command contains a flag
 // known to require a TTY or otherwise block waiting for interactive input.
