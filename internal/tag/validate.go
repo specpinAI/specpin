@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -123,10 +124,16 @@ func Validate(reqs []store.Requirement, source string, prev []store.Requirement,
 	}
 	src := Normalize(source)
 	prevByID := map[string]store.Requirement{}
-	prevByQuote := map[string]string{}
+	// prevByQuote maps a baseline quote to every ID that carried it. Two
+	// baseline requirements can legitimately share one quote (the agent
+	// sometimes splits one sentence into two IDs, both pointing at the
+	// same words) -- a single-valued map here would silently keep only
+	// the last ID written and wrongly reject the other on every re-tag.
+	prevByQuote := map[string][]string{}
 	for _, r := range prev {
 		prevByID[r.ID] = r
-		prevByQuote[Normalize(r.Quote)] = r.ID
+		q := Normalize(r.Quote)
+		prevByQuote[q] = append(prevByQuote[q], r.ID)
 	}
 	seen := map[string]bool{}
 	for i, r := range reqs {
@@ -168,8 +175,12 @@ func Validate(reqs []store.Requirement, source string, prev []store.Requirement,
 			add("the quote is too short to show where this came from; copy a longer run of words")
 		}
 
-		if old, ok := prevByQuote[q]; ok && q != "" && old != r.ID {
-			add("this is the same text as %s in the approved version; keep the ID %s", old, old)
+		if ids, ok := prevByQuote[q]; ok && q != "" && !slices.Contains(ids, r.ID) {
+			if len(ids) == 1 {
+				add("this is the same text as %s in the approved version; keep the ID %s", ids[0], ids[0])
+			} else {
+				add("this is the same text as %s in the approved version; keep one of those IDs", strings.Join(ids, " or "))
+			}
 		}
 		if _, inPrev := prevByID[r.ID]; ever[r.ID] && !inPrev {
 			add("%s was used before and retired; give this requirement the next free number", r.ID)

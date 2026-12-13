@@ -78,6 +78,35 @@ func TestChangedRequirementMayKeepItsID(t *testing.T) {
 	}
 }
 
+// TestValidateAllowsEitherIDWhenBaselineHasDuplicateQuote is a
+// regression test for a real bug found in use: when two baseline
+// requirements legitimately share the exact same quote (the agent
+// sometimes splits one sentence into two IDs that both point at the
+// same words -- "Refreshing or revoking a token before it expires."
+// became both NG-1 and NG-2 in a real run), a single-valued
+// quote->ID map kept only the last one written, so re-tagging that
+// correctly reused the other original ID was wrongly rejected as
+// "belongs to a different ID."
+func TestValidateAllowsEitherIDWhenBaselineHasDuplicateQuote(t *testing.T) {
+	dup := "Refreshing or revoking a token before it expires."
+	source := "## Not in this release\n- " + dup
+	prev := []store.Requirement{
+		req("NG-1", "nongoal", dup),
+		req("NG-2", "nongoal", dup),
+	}
+	ever := map[string]bool{"NG-1": true, "NG-2": true}
+
+	if ps := Validate([]store.Requirement{req("NG-1", "nongoal", dup)}, source, prev, ever); len(ps) != 0 {
+		t.Fatalf("NG-1 should be accepted for a quote it shared in the baseline: %v", ps)
+	}
+	if ps := Validate([]store.Requirement{req("NG-2", "nongoal", dup)}, source, prev, ever); len(ps) != 0 {
+		t.Fatalf("NG-2 should be accepted for a quote it shared in the baseline: %v", ps)
+	}
+	if ps := Validate([]store.Requirement{req("NG-3", "nongoal", dup)}, source, prev, ever); len(ps) == 0 {
+		t.Fatal("a brand-new ID for an already-used quote should still be rejected")
+	}
+}
+
 func TestNormalizeLinks(t *testing.T) {
 	a := Normalize("see the [Email codes](https://x.y/z) page")
 	b := Normalize("see the Email codes page")
