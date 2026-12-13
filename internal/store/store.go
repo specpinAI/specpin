@@ -15,6 +15,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,6 +28,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const DirName = ".specpin"
@@ -252,12 +254,48 @@ type ImportResult struct {
 	Replaced  bool // an unapproved latest version was replaced
 }
 
+// ErrNotText means the data is not a Markdown/plain-text document: it is
+// binary, or contains bytes no text file would.
+var ErrNotText = errors.New("this is not a text file. Export the page as Markdown and import that.")
+
+// binarySignatures are the first bytes of file formats SpecPin does not
+// read: PK\x03\x04 covers .docx/.xlsx/.zip (they are all zip containers),
+// %PDF covers PDF, and the OLE signature covers legacy .doc/.xls.
+var binarySignatures = [][]byte{
+	[]byte("PK\x03\x04"),
+	[]byte("%PDF"),
+	{0xD0, 0xCF, 0x11, 0xE0},
+}
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+// prepareText rejects data that is not a text document and otherwise
+// normalizes it: a UTF-8 BOM is stripped and CRLF line endings become LF,
+// so the same page exported from Windows hashes the same as from a Mac.
+func prepareText(data []byte) ([]byte, error) {
+	for _, sig := range binarySignatures {
+		if bytes.HasPrefix(data, sig) {
+			return nil, ErrNotText
+		}
+	}
+	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return nil, ErrNotText
+	}
+	data = bytes.TrimPrefix(data, utf8BOM)
+	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	return data, nil
+}
+
 // Import stores text as the next version of a doc, creating the doc if needed.
 // A doc keeps at most one unapproved version: importing again before approval
 // replaces it, so history only holds versions someone accepted plus the draft.
 func (s *Store) Import(data []byte, slug, title, kind, origin string, now time.Time) (*ImportResult, error) {
 	if !slugRe.MatchString(slug) {
 		return nil, fmt.Errorf("%q is not a valid doc name: use lower-case letters, digits and dashes", slug)
+	}
+	data, err := prepareText(data)
+	if err != nil {
+		return nil, err
 	}
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil, errors.New("the file is empty")

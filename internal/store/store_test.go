@@ -1,9 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -118,4 +120,90 @@ func TestSlugifyKeepsShortHex(t *testing.T) {
 	if got := Slugify("release cafe.md"); got != "release-cafe" {
 		t.Errorf("Slugify(%q) = %q, want %q", "release cafe.md", got, "release-cafe")
 	}
+}
+
+func TestImportRejectsDocx(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	data := append([]byte("PK\x03\x04"), []byte("fake docx bytes for testing")...)
+	if _, err := st.Import(data, "a", "A", "functional", "a.docx", t0); !errors.Is(err, ErrNotText) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestImportRejectsPDF(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	data := append([]byte("%PDF-1.4\n"), []byte("fake pdf bytes")...)
+	if _, err := st.Import(data, "a", "A", "functional", "a.pdf", t0); !errors.Is(err, ErrNotText) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestImportRejectsInvalidUTF8(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	data := []byte("# Title\n\xff\xfe invalid bytes")
+	if _, err := st.Import(data, "a", "A", "functional", "a.md", t0); !errors.Is(err, ErrNotText) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestImportRejectsNUL(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	data := []byte("# Title\x00with a nul byte")
+	if _, err := st.Import(data, "a", "A", "functional", "a.md", t0); !errors.Is(err, ErrNotText) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestImportCRLFSameAsLF(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	if _, err := st.Import([]byte("# A\none\n"), "a", "A", "functional", "a.md", t0); err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.Import([]byte("# A\r\none\r\n"), "a", "", "functional", "a.md", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Unchanged {
+		t.Fatalf("CRLF version should hash the same as LF, got %+v", r)
+	}
+}
+
+func TestImportStripsBOM(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	bom := []byte{0xEF, 0xBB, 0xBF}
+	r, err := st.Import(append(bom, []byte("# A\none\n")...), "a", "A", "functional", "a.md", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := st.Source(r.Version.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.HasPrefix(src, bom) {
+		t.Fatalf("BOM should have been stripped, got %q", src)
+	}
+	if !strings.HasPrefix(string(src), "# A") {
+		t.Fatalf("got %q", src)
+	}
+}
+
+func FuzzPrepareText(f *testing.F) {
+	for _, s := range []string{
+		"", "plain text", "PK\x03\x04junk", "%PDFjunk",
+		"\x00", "\xff\xfe", "\xEF\xBB\xBFhello\r\nworld\r\n",
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		out, err := prepareText(data)
+		if err != nil {
+			return
+		}
+		if bytes.Contains(out, []byte("\r\n")) {
+			t.Fatalf("CRLF survived: %q", out)
+		}
+		if bytes.HasPrefix(out, utf8BOM) {
+			t.Fatalf("BOM survived: %q", out)
+		}
+	})
 }
