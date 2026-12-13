@@ -226,6 +226,45 @@ func TestReimportBaselineNoDraft(t *testing.T) {
 	}
 }
 
+func TestLinkItemsRoundTrip(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	st.Import([]byte("# A\none"), "a", "A", "functional", "a.md", t0)
+	items := []LinkItem{
+		{Req: "O-1", Status: Implemented, How: "Does the thing.", Symbols: []SymbolRef{
+			{ID: "x.F", Role: Implements, File: "f.go", Lines: [2]int{1, 3}, Fingerprint: "abc"},
+		}},
+		{Req: "NG-1", Status: NotApplicable, How: "Out of scope."},
+	}
+	if err := st.SaveLinkItems("a", 1, 1, items); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.LinkItems("a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Req != "O-1" || got[0].Symbols[0].Fingerprint != "abc" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestDocLinkSetHelpers(t *testing.T) {
+	d := &Doc{Slug: "a", LinkSets: []LinkSetMeta{
+		{K: 1, Status: LinkApproved},
+		{K: 2, Status: LinkProposed},
+	}}
+	if latest := d.LatestLinkSet(); latest == nil || latest.K != 2 {
+		t.Fatalf("got %+v", latest)
+	}
+	if approved := d.ApprovedLinkSet(); approved == nil || approved.K != 1 {
+		t.Fatalf("got %+v", approved)
+	}
+
+	none := &Doc{Slug: "b"}
+	if none.LatestLinkSet() != nil || none.ApprovedLinkSet() != nil {
+		t.Fatal("a doc with no link sets should return nil from both")
+	}
+}
+
 func TestSetParent(t *testing.T) {
 	st, _, _ := Init(t.TempDir(), AgentConfig{})
 	st.Import([]byte("# A\none"), "a", "A", "functional", "a.md", t0)

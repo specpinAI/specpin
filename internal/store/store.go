@@ -74,12 +74,31 @@ type Version struct {
 }
 
 type Doc struct {
-	Slug     string    `json:"slug"`
-	Title    string    `json:"title"`
-	Kind     string    `json:"kind"`
-	Origin   string    `json:"origin"`           // where the latest import came from
-	Parent   string    `json:"parent,omitempty"` // another doc's slug, for the future doc map
-	Versions []Version `json:"versions"`
+	Slug     string        `json:"slug"`
+	Title    string        `json:"title"`
+	Kind     string        `json:"kind"`
+	Origin   string        `json:"origin"`           // where the latest import came from
+	Parent   string        `json:"parent,omitempty"` // another doc's slug, for the future doc map
+	Versions []Version     `json:"versions"`
+	LinkSets []LinkSetMeta `json:"linksets,omitempty"`
+}
+
+// LatestLinkSet returns the newest link set, or nil.
+func (d *Doc) LatestLinkSet() *LinkSetMeta {
+	if len(d.LinkSets) == 0 {
+		return nil
+	}
+	return &d.LinkSets[len(d.LinkSets)-1]
+}
+
+// ApprovedLinkSet returns the newest approved link set, or nil.
+func (d *Doc) ApprovedLinkSet() *LinkSetMeta {
+	for i := len(d.LinkSets) - 1; i >= 0; i-- {
+		if d.LinkSets[i].Status == LinkApproved {
+			return &d.LinkSets[i]
+		}
+	}
+	return nil
 }
 
 // Latest returns the newest version, or nil.

@@ -17,6 +17,7 @@ import (
 
 	"specpin.dev/specpin/internal/agent"
 	"specpin.dev/specpin/internal/gitx"
+	"specpin.dev/specpin/internal/link"
 	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/tag"
 )
@@ -39,6 +40,9 @@ Usage:
   specpin diff <doc> [vA] [vB]             change list between two versions (default: the last two)
   specpin docs                            list every doc and its versions
   specpin doc set-parent <doc> <parent|none>  set a doc's parent, for the future doc map
+  specpin link <doc> [--path dir] [--only changed]  your agent maps requirements to Go code
+  specpin link <doc> --print-prompt       print the link prompt instead of running the agent
+  specpin link <doc> --from <reply.json>  use a reply you got from an agent yourself
   specpin version
 `
 
@@ -87,6 +91,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdDocs(out)
 	case "doc":
 		return cmdDoc(rest, out)
+	case "link":
+		return cmdLink(rest, out, errOut)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil
@@ -777,4 +783,128 @@ func cmdDocSetParent(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "%s's parent is now %s.\n", pos[0], parent)
 	}
 	return nil
+}
+
+// repeatedFlag collects every occurrence of a flag into a slice, for
+// flags the standard library's flag package does not support repeating
+// on its own (--path a --path b).
+type repeatedFlag []string
+
+func (r *repeatedFlag) String() string { return strings.Join(*r, ",") }
+func (r *repeatedFlag) Set(v string) error {
+	*r = append(*r, v)
+	return nil
+}
+
+func cmdLink(args []string, out, errOut io.Writer) error {
+	fs := flag.NewFlagSet("link", flag.ContinueOnError)
+	var paths repeatedFlag
+	fs.Var(&paths, "path", "limit the outline and index to this directory (repeatable)")
+	printPrompt := fs.Bool("print-prompt", false, "print the prompt instead of running the agent")
+	from := fs.String("from", "", "read the agent's reply from this file (- for stdin)")
+	timeout := fs.Duration("timeout", 5*time.Minute, "how long to wait for the agent")
+	only := fs.String("only", "", `relink only what changed since the approved link set (pass "changed")`)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usageError("link takes one doc name")
+	}
+	if *only != "" && *only != "changed" {
+		return usageError(`--only must be "changed"`)
+	}
+	slug := pos[0]
+	st, err := open()
+	if err != nil {
+		return err
+	}
+	opts := link.Options{Paths: []string(paths), OnlyChanged: *only == "changed"}
+
+	if *printPrompt {
+		p, err := link.PromptFor(st, slug, opts)
+		if err != nil {
+			return err
+		}
+		fmt.Fprint(out, p)
+		return nil
+	}
+
+	commit := gitx.Head(st.Root)
+
+	var res *link.Result
+	if *from != "" {
+		var data []byte
+		if *from == "-" {
+			data, err = io.ReadAll(os.Stdin)
+		} else {
+			data, err = os.ReadFile(*from)
+		}
+		if err != nil {
+			return err
+		}
+		res, err = link.Accept(st, slug, string(data), "you", commit, opts, now())
+		return reportLink(out, slug, "The reply", res, err)
+	}
+
+	cfg, err := st.Config()
+	if err != nil {
+		return err
+	}
+	who := displayName(cfg.Agent.Name)
+	fmt.Fprintf(errOut, "Asking %s to map %s to code. This usually takes under a minute.\n", who, slug)
+	res, err = link.Link(st, slug, func(prompt string) (string, error) {
+		return agent.Run(context.Background(), cfg.Agent.Command, prompt, *timeout)
+	}, cfg.Agent.Name, commit, opts, now())
+	return reportLink(out, slug, who, res, err)
+}
+
+func reportLink(out io.Writer, slug, who string, res *link.Result, err error) error {
+	if errors.Is(err, link.ErrRejected) {
+		fmt.Fprintf(out, "Nothing was saved. %s did not pass these checks", who)
+		if res.Attempts > 1 {
+			fmt.Fprintf(out, " after %d tries", res.Attempts)
+		}
+		fmt.Fprintln(out, ":")
+		for _, p := range res.Problems {
+			fmt.Fprintln(out, "  -", p)
+		}
+		return errors.New("linking failed")
+	}
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	counts := map[store.LinkStatus]int{}
+	for _, it := range res.Items {
+		counts[it.Status]++
+		fmt.Fprintf(w, "  %s\t%s\t%s\n", it.Req, it.Status, shortSymbolIDs(it.Symbols))
+	}
+	w.Flush()
+	fmt.Fprintf(out, "\n%d implemented, %d partial, %d not implemented, %d not applicable\n",
+		counts[store.Implemented], counts[store.Partial], counts[store.NotImplemented], counts[store.NotApplicable])
+	fmt.Fprintf(out, "\nCheck them with `specpin links %s`, then run `specpin approve %s --links`.\n", slug, slug)
+	return nil
+}
+
+func shortSymbolIDs(syms []store.SymbolRef) string {
+	parts := make([]string, len(syms))
+	for i, s := range syms {
+		parts[i] = shortSymbolID(s.ID)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// shortSymbolID shortens an import-path-qualified symbol ID to
+// pkg.Name, e.g. example.com/app/otp.codeTTL -> otp.codeTTL.
+func shortSymbolID(id string) string {
+	dot := strings.LastIndexByte(id, '.')
+	if dot < 0 {
+		return id
+	}
+	pkgPath, name := id[:dot], id[dot:]
+	if slash := strings.LastIndexByte(pkgPath, '/'); slash >= 0 {
+		pkgPath = pkgPath[slash+1:]
+	}
+	return pkgPath + name
 }

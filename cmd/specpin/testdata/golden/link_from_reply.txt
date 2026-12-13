@@ -1,0 +1,5 @@
+  O-1  implemented  otp.Verify, otp.TestVerify
+
+1 implemented, 0 partial, 0 not implemented, 0 not applicable
+
+Check them with `specpin links doc`, then run `specpin approve doc --links`.

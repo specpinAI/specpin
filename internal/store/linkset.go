@@ -1,5 +1,35 @@
 package store
 
+import (
+	"fmt"
+	"path/filepath"
+	"time"
+)
+
+// LinkSetStatus is a link set's lifecycle stage. Named distinctly from
+// Status (Imported/Tagged/Approved): a link set has no "imported" stage,
+// it goes straight from proposed to approved.
+type LinkSetStatus string
+
+const (
+	LinkProposed LinkSetStatus = "proposed"
+	LinkApproved LinkSetStatus = "approved"
+)
+
+// LinkSetMeta is one entry in doc.json's "linksets" array: lifecycle
+// metadata about a link set. Its content (the actual links) lives
+// separately, in links/l<K>.json.
+type LinkSetMeta struct {
+	K          int           `json:"k"`
+	DocVersion int           `json:"doc_version"`
+	Status     LinkSetStatus `json:"status"`
+	Commit     string        `json:"commit,omitempty"`
+	CreatedAt  time.Time     `json:"created_at"`
+	ApprovedAt *time.Time    `json:"approved_at,omitempty"`
+	ApprovedBy string        `json:"approved_by,omitempty"`
+	By         string        `json:"by,omitempty"` // which agent proposed it
+}
+
 // SymbolRole says whether a symbol implements a requirement's behavior
 // or verifies it with a test.
 type SymbolRole string
@@ -38,4 +68,25 @@ type LinkItem struct {
 	Status  LinkStatus  `json:"status"`
 	How     string      `json:"how"`
 	Symbols []SymbolRef `json:"symbols"`
+}
+
+func (s *Store) linkSetPath(slug string, k int) string {
+	return filepath.Join(s.docDir(slug), "links", fmt.Sprintf("l%d.json", k))
+}
+
+type linkSetFile struct {
+	DocVersion int        `json:"doc_version"`
+	Items      []LinkItem `json:"items"`
+}
+
+// SaveLinkItems writes link set k's items for slug.
+func (s *Store) SaveLinkItems(slug string, k int, docVersion int, items []LinkItem) error {
+	return writeJSON(s.linkSetPath(slug, k), linkSetFile{DocVersion: docVersion, Items: items})
+}
+
+// LinkItems reads link set k's items for slug.
+func (s *Store) LinkItems(slug string, k int) ([]LinkItem, error) {
+	var f linkSetFile
+	err := readJSON(s.linkSetPath(slug, k), &f)
+	return f.Items, err
 }
