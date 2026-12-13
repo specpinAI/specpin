@@ -1,0 +1,408 @@
+// Package codeindex builds a deterministic list of every Go symbol in a
+// repository, each with a fingerprint that changes only when the symbol's
+// actual code changes -- never for a rename of something else, a
+// reformat, or a comment edit. Drift detection (M3) compares these
+// fingerprints over time; this package only produces them.
+package codeindex
+
+import (
+	"bytes"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+
+	"specpin.dev/specpin/internal/gitx"
+)
+
+// Kind is the sort of declaration a Symbol represents.
+type Kind string
+
+const (
+	KindFunc   Kind = "func"
+	KindMethod Kind = "method"
+	KindType   Kind = "type"
+	KindConst  Kind = "const"
+	KindVar    Kind = "var"
+)
+
+// Symbol is one indexed Go declaration.
+type Symbol struct {
+	ID          string `json:"id"`
+	Kind        Kind   `json:"kind"`
+	File        string `json:"file"` // repo-relative, forward slashes
+	StartLine   int    `json:"start_line"`
+	EndLine     int    `json:"end_line"`
+	IsTest      bool   `json:"is_test"`
+	Signature   string `json:"signature"`
+	Doc         string `json:"doc,omitempty"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// Options controls what Build indexes.
+type Options struct {
+	// Paths restricts indexing to these repo-relative directories (and
+	// their subdirectories). Empty means the whole repository.
+	Paths []string
+}
+
+// Index is the result of Build or BuildAt.
+type Index struct {
+	Symbols []Symbol
+	// Errors holds one message per file that failed to parse; those
+	// files contribute no symbols, but indexing continues past them.
+	Errors []string
+
+	byID map[string]*Symbol
+	byFP map[string][]*Symbol
+	src  map[string]string
+}
+
+// Lookup returns the symbol with this exact ID.
+func (ix *Index) Lookup(id string) (Symbol, bool) {
+	s, ok := ix.byID[id]
+	if !ok {
+		return Symbol{}, false
+	}
+	return *s, true
+}
+
+// ByFingerprint returns every symbol with this exact fingerprint, sorted
+// by ID. Usually zero or one; more than one is ambiguous on purpose --
+// callers (drift's "moved" detection) must not guess among them.
+func (ix *Index) ByFingerprint(fp string) []Symbol {
+	var out []Symbol
+	for _, s := range ix.byFP[fp] {
+		out = append(out, *s)
+	}
+	return out
+}
+
+// Source returns the exact text of id's declaration.
+func (ix *Index) Source(id string) (string, error) {
+	s, ok := ix.src[id]
+	if !ok {
+		return "", fmt.Errorf("no such symbol: %q", id)
+	}
+	return s, nil
+}
+
+func newIndex() *Index {
+	return &Index{byID: map[string]*Symbol{}, byFP: map[string][]*Symbol{}, src: map[string]string{}}
+}
+
+func (ix *Index) finalize(symbols []Symbol, errs []string, src map[string]string) {
+	sort.Slice(symbols, func(i, j int) bool { return symbols[i].ID < symbols[j].ID })
+	sort.Strings(errs)
+	ix.Symbols, ix.Errors, ix.src = symbols, errs, src
+	for i := range ix.Symbols {
+		s := &ix.Symbols[i]
+		ix.byID[s.ID] = s
+		ix.byFP[s.Fingerprint] = append(ix.byFP[s.Fingerprint], s)
+	}
+}
+
+// Build indexes the live working tree rooted at root.
+func Build(root string, opts Options) (*Index, error) {
+	files, err := gatherLive(root)
+	if err != nil {
+		return nil, err
+	}
+	return buildFromFiles(files, opts)
+}
+
+// BuildAt indexes the repository as it was at commit, using git show
+// rather than the working tree -- used by drift to compare today's code
+// against the code at a doc's baseline commit.
+func BuildAt(root, commit string) (*Index, error) {
+	paths, err := gitx.ListFilesAt(root, commit)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{}
+	for _, p := range paths {
+		if !wantFile(p) {
+			continue
+		}
+		data, err := gitx.ShowFileAt(root, commit, p)
+		if err != nil {
+			return nil, err
+		}
+		files[p] = data
+	}
+	return buildFromFiles(files, Options{})
+}
+
+// wantFile reports whether p (a repo-relative path with forward slashes)
+// is a file this package ever indexes or reads for module resolution,
+// before even considering its content.
+func wantFile(p string) bool {
+	for _, part := range strings.Split(p, "/") {
+		if skipDir(part) {
+			return false
+		}
+	}
+	return strings.HasSuffix(p, ".go") || path.Base(p) == "go.mod"
+}
+
+func skipDir(name string) bool {
+	switch name {
+	case "vendor", "testdata", "node_modules":
+		return true
+	}
+	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
+}
+
+func gatherLive(root string) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, relErr := filepath.Rel(root, p)
+		if relErr != nil {
+			return relErr
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel != "." && skipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !wantFile(rel) {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		files[rel] = data
+		return nil
+	})
+	return files, err
+}
+
+type modRoot struct {
+	dir  string // "" for the repo root, else a repo-relative directory
+	path string
+}
+
+func resolveModules(files map[string][]byte) []modRoot {
+	var roots []modRoot
+	for p, data := range files {
+		if path.Base(p) != "go.mod" {
+			continue
+		}
+		mp, err := parseModulePath(bytes.NewReader(data))
+		if err != nil || mp == "" {
+			continue
+		}
+		dir := strings.TrimSuffix(p, "go.mod")
+		dir = strings.TrimSuffix(dir, "/")
+		roots = append(roots, modRoot{dir: dir, path: mp})
+	}
+	sort.Slice(roots, func(i, j int) bool { return len(roots[i].dir) > len(roots[j].dir) })
+	return roots
+}
+
+func importPathFor(fileDir string, roots []modRoot) (modRoot, bool) {
+	for _, r := range roots {
+		if r.dir == "" || fileDir == r.dir || strings.HasPrefix(fileDir, r.dir+"/") {
+			rel := strings.TrimPrefix(fileDir, r.dir)
+			rel = strings.TrimPrefix(rel, "/")
+			base := r.path
+			if rel != "" {
+				base = r.path + "/" + rel
+			}
+			return modRoot{dir: r.dir, path: base}, true
+		}
+	}
+	return modRoot{}, false
+}
+
+// isGenerated reports whether the comment text before the package clause
+// marks data as a generated file, per the standard convention.
+func isGenerated(data []byte) bool {
+	if i := bytes.Index(data, []byte("package ")); i >= 0 {
+		data = data[:i]
+	}
+	return bytes.Contains(data, []byte("Code generated")) && bytes.Contains(data, []byte("DO NOT EDIT"))
+}
+
+type fileResult struct {
+	path    string
+	symbols []Symbol
+	src     map[string]string
+	err     string
+}
+
+func buildFromFiles(files map[string][]byte, opts Options) (*Index, error) {
+	roots := resolveModules(files)
+
+	var goFiles []string
+	for p := range files {
+		if strings.HasSuffix(p, ".go") && pathAllowed(p, opts.Paths) {
+			goFiles = append(goFiles, p)
+		}
+	}
+	sort.Strings(goFiles)
+
+	results := make([]fileResult, len(goFiles))
+	sem := make(chan struct{}, max(1, runtime.GOMAXPROCS(0)))
+	var wg sync.WaitGroup
+	for i, p := range goFiles {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, p string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			results[i] = parseFile(p, files[p], roots)
+		}(i, p)
+	}
+	wg.Wait()
+
+	var symbols []Symbol
+	var errs []string
+	src := map[string]string{}
+	for _, r := range results {
+		if r.err != "" {
+			errs = append(errs, r.err)
+			continue
+		}
+		symbols = append(symbols, r.symbols...)
+		for k, v := range r.src {
+			src[k] = v
+		}
+	}
+
+	ix := newIndex()
+	ix.finalize(symbols, errs, src)
+	return ix, nil
+}
+
+func pathAllowed(p string, paths []string) bool {
+	if len(paths) == 0 {
+		return true
+	}
+	dir := path.Dir(p)
+	for _, want := range paths {
+		want = strings.Trim(filepath.ToSlash(want), "/")
+		if dir == want || strings.HasPrefix(dir, want+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func parseFile(p string, data []byte, roots []modRoot) fileResult {
+	if isGenerated(data) {
+		return fileResult{path: p}
+	}
+	fset := token.NewFileSet()
+	// SkipObjectResolution: the legacy Ident.Obj resolution creates a
+	// self-referential cycle (a declaring node's name Ident points at an
+	// Object whose Decl points back at the same node), which sends a
+	// generic AST deep-copy like stripNode's into infinite recursion.
+	// SpecPin never needs identifier resolution, only structural printing.
+	f, err := parser.ParseFile(fset, p, data, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return fileResult{path: p, err: fmt.Sprintf("%s: %v", p, err)}
+	}
+
+	dir := path.Dir(p)
+	if dir == "." {
+		dir = ""
+	}
+	mod, ok := importPathFor(dir, roots)
+	if !ok {
+		return fileResult{path: p, err: fmt.Sprintf("%s: no go.mod found for this file's module", p)}
+	}
+	importPath := mod.path
+	if strings.HasSuffix(f.Name.Name, "_test") {
+		importPath += "_test"
+	}
+	isTest := strings.HasSuffix(p, "_test.go")
+
+	var symbols []Symbol
+	src := map[string]string{}
+	text := func(start, end token.Pos) string {
+		sp, ep := fset.Position(start), fset.Position(end)
+		if sp.Offset < 0 || ep.Offset > len(data) || sp.Offset > ep.Offset {
+			return ""
+		}
+		return string(data[sp.Offset:ep.Offset])
+	}
+	lines := func(start, end token.Pos) (int, int) {
+		return fset.Position(start).Line, fset.Position(end).Line
+	}
+	add := func(id string, kind Kind, start, end token.Pos, sig, doc, fp string) {
+		s := Symbol{ID: id, Kind: kind, File: p, IsTest: isTest, Signature: sig, Doc: doc, Fingerprint: fp}
+		s.StartLine, s.EndLine = lines(start, end)
+		symbols = append(symbols, s)
+		src[id] = text(start, end)
+	}
+
+	for _, decl := range f.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			id, kind := funcSymbolID(importPath, d)
+			if id == "" {
+				continue
+			}
+			add(id, kind, d.Pos(), d.End(), funcSignature(d), firstDocLine(d.Doc), fingerprintFunc(d))
+
+		case *ast.GenDecl:
+			switch d.Tok {
+			case token.TYPE:
+				for _, spec := range d.Specs {
+					ts, ok := spec.(*ast.TypeSpec)
+					if !ok || ts.Name.Name == "_" {
+						continue
+					}
+					id := importPath + "." + ts.Name.Name
+					add(id, KindType, ts.Pos(), ts.End(), typeSignature(ts), firstDocLine(ts.Doc), fingerprintType(ts))
+				}
+			case token.CONST, token.VAR:
+				kind := KindConst
+				if d.Tok == token.VAR {
+					kind = KindVar
+				}
+				var lastType ast.Expr
+				for _, spec := range d.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					if vs.Type != nil {
+						lastType = vs.Type
+					}
+					fpSpec := vs
+					if vs.Type == nil && lastType != nil {
+						cp := *vs
+						cp.Type = lastType
+						fpSpec = &cp
+					}
+					sig := truncate(strings.TrimSpace(printNode(fpSpec)), 200)
+					for _, name := range vs.Names {
+						if name.Name == "_" {
+							continue
+						}
+						id := importPath + "." + name.Name
+						add(id, kind, vs.Pos(), vs.End(), sig, firstDocLine(vs.Doc), fingerprintValue(fpSpec, name))
+					}
+				}
+			}
+		}
+	}
+
+	return fileResult{path: p, symbols: symbols, src: src}
+}

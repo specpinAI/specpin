@@ -1,0 +1,450 @@
+package codeindex
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"specpin.dev/specpin/internal/testrepo"
+)
+
+const fixtureMod1 = "testdata/mod1"
+
+// writeModule creates a temporary Go module with files, keyed by
+// repo-relative path (forward slashes), and returns its root directory.
+func writeModule(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func symbolIDs(ix *Index) map[string]Symbol {
+	m := map[string]Symbol{}
+	for _, s := range ix.Symbols {
+		m[s.ID] = s
+	}
+	return m
+}
+
+func TestSymbolIDs(t *testing.T) {
+	ix, err := Build(fixtureMod1, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ix.Errors) != 0 {
+		t.Fatalf("unexpected parse errors: %v", ix.Errors)
+	}
+	want := map[Kind]string{
+		KindConst:  "example.com/app/otp.codeTTL",
+		KindVar:    "example.com/app/otp.defaultRetries",
+		KindType:   "example.com/app/otp.Service",
+		KindMethod: "example.com/app/otp.Service.Verify",
+		KindFunc:   "example.com/app/otp.NewService",
+	}
+	byID := symbolIDs(ix)
+	for kind, id := range want {
+		s, ok := byID[id]
+		if !ok {
+			t.Errorf("missing symbol %q", id)
+			continue
+		}
+		if s.Kind != kind {
+			t.Errorf("%s: got kind %s, want %s", id, s.Kind, kind)
+		}
+	}
+	for _, id := range []string{
+		"example.com/app/otp.maxAttempts",     // second const in the same group
+		"example.com/app/otp.Service.Len",     // value-receiver method
+		"example.com/app/otp.First",           // generic func
+		"example.com/app/otp_test.TestExpiry", // test func in an external test package
+	} {
+		if _, ok := byID[id]; !ok {
+			t.Errorf("missing symbol %q", id)
+		}
+	}
+	if s, ok := byID["example.com/app/otp.Service.Verify"]; ok && !s.IsTest {
+		// fine; Verify itself is not a test. Sanity on the flag instead:
+		_ = s
+	}
+	if s, ok := byID["example.com/app/otp_test.TestExpiry"]; !ok || !s.IsTest {
+		t.Errorf("TestExpiry should be marked IsTest: %+v", s)
+	}
+}
+
+func TestFingerprintIgnoresComments(t *testing.T) {
+	a := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go":   "package x\n\n// Original doc.\nfunc F() int { return 1 } // trailing\n",
+	})
+	b := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go":   "package x\n\n// Totally different doc comment, much longer.\nfunc F() int { return 1 } // a different trailing comment\n",
+	})
+	ixA, err := Build(a, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ixB, err := Build(b, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fa, _ := ixA.Lookup("x.F")
+	fb, _ := ixB.Lookup("x.F")
+	if fa.Fingerprint == "" || fa.Fingerprint != fb.Fingerprint {
+		t.Fatalf("got %q and %q, want equal", fa.Fingerprint, fb.Fingerprint)
+	}
+}
+
+func TestFingerprintIgnoresFormatting(t *testing.T) {
+	a := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go":   "package x\n\nfunc F(a, b int) int {\n\treturn a + b\n}\n",
+	})
+	b := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go":   "package x\n\n\nfunc F(a, b int) int {\n\n\treturn a + b\n\n}\n\n",
+	})
+	ixA, _ := Build(a, Options{})
+	ixB, _ := Build(b, Options{})
+	fa, _ := ixA.Lookup("x.F")
+	fb, _ := ixB.Lookup("x.F")
+	if fa.Fingerprint == "" || fa.Fingerprint != fb.Fingerprint {
+		t.Fatalf("got %q and %q, want equal", fa.Fingerprint, fb.Fingerprint)
+	}
+}
+
+func TestFingerprintChangesWithCode(t *testing.T) {
+	a := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go":   "package x\n\nimport \"time\"\n\nconst TTL = 5 * time.Minute\n",
+	})
+	b := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go":   "package x\n\nimport \"time\"\n\nconst TTL = 10 * time.Minute\n",
+	})
+	ixA, _ := Build(a, Options{})
+	ixB, _ := Build(b, Options{})
+	fa, _ := ixA.Lookup("x.TTL")
+	fb, _ := ixB.Lookup("x.TTL")
+	if fa.Fingerprint == "" || fa.Fingerprint == fb.Fingerprint {
+		t.Fatalf("got equal fingerprints %q, want different", fa.Fingerprint)
+	}
+}
+
+func TestFingerprintStableAcrossFiles(t *testing.T) {
+	a := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"a.go":   "package x\n\nfunc F() int { return 1 }\n",
+	})
+	b := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"b.go":   "package x\n\nfunc F() int { return 1 }\n",
+	})
+	ixA, _ := Build(a, Options{})
+	ixB, _ := Build(b, Options{})
+	fa, _ := ixA.Lookup("x.F")
+	fb, _ := ixB.Lookup("x.F")
+	if fa.Fingerprint != fb.Fingerprint {
+		t.Fatalf("fingerprint changed when moved to another file: %q vs %q", fa.Fingerprint, fb.Fingerprint)
+	}
+	if fb.File != "b.go" {
+		t.Fatalf("got file %q, want b.go", fb.File)
+	}
+}
+
+func TestConstGroupFingerprintsPerName(t *testing.T) {
+	a := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go":   "package x\n\nconst (\n\tA = 1\n\tB = 2\n)\n",
+	})
+	b := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go":   "package x\n\nconst (\n\tA = 1\n\tB = 20\n)\n",
+	})
+	ixA, _ := Build(a, Options{})
+	ixB, _ := Build(b, Options{})
+	aA, _ := ixA.Lookup("x.A")
+	aB, _ := ixA.Lookup("x.B")
+	bA, _ := ixB.Lookup("x.A")
+	bB, _ := ixB.Lookup("x.B")
+	if aA.Fingerprint != bA.Fingerprint {
+		t.Errorf("A's fingerprint changed even though A did not: %q vs %q", aA.Fingerprint, bA.Fingerprint)
+	}
+	if aB.Fingerprint == bB.Fingerprint {
+		t.Errorf("B's fingerprint did not change even though B did")
+	}
+}
+
+func TestSkipsVendorTestdataGenerated(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod":                  "module x\n\ngo 1.22\n",
+		"real.go":                 "package x\n\nfunc Real() {}\n",
+		"vendor/dep/dep.go":       "package dep\n\nfunc Vendored() {}\n",
+		"testdata/fixture.go":     "package testdata\n\nfunc Fixture() {}\n",
+		"node_modules/pkg/pkg.go": "package pkg\n\nfunc NodeModule() {}\n",
+		".hidden/h.go":            "package hidden\n\nfunc Hidden() {}\n",
+		"_underscore/u.go":        "package underscore\n\nfunc Underscored() {}\n",
+		"gen.go":                  "// Code generated by some tool. DO NOT EDIT.\npackage x\n\nfunc Generated() {}\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := symbolIDs(ix)
+	if _, ok := byID["x.Real"]; !ok {
+		t.Error("Real should be indexed")
+	}
+	for _, id := range []string{"x.Vendored", "x.Fixture", "x.NodeModule", "x.Hidden", "x.Underscored", "x.Generated"} {
+		if _, ok := byID[id]; ok {
+			t.Errorf("%s should have been skipped", id)
+		}
+	}
+}
+
+func TestNestedModules(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod":       "module root.example\n\ngo 1.22\n",
+		"pkg/a.go":     "package pkg\n\nfunc A() {}\n",
+		"sub/go.mod":   "module sub.example\n\ngo 1.22\n",
+		"sub/pkg/b.go": "package pkg\n\nfunc B() {}\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := symbolIDs(ix)
+	if _, ok := byID["root.example/pkg.A"]; !ok {
+		t.Error("missing root.example/pkg.A")
+	}
+	if _, ok := byID["sub.example/pkg.B"]; !ok {
+		t.Error("missing sub.example/pkg.B")
+	}
+	if _, ok := byID["root.example/sub/pkg.B"]; ok {
+		t.Error("B should belong to the nested module, not the root module")
+	}
+}
+
+func TestParseErrorsDoNotStopIndexing(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"ok.go":  "package x\n\nfunc OK() {}\n",
+		"bad.go": "package x\n\nfunc broken( {\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ix.Errors) != 1 {
+		t.Fatalf("want exactly 1 parse error, got %v", ix.Errors)
+	}
+	if _, ok := symbolIDs(ix)["x.OK"]; !ok {
+		t.Error("OK should still be indexed despite bad.go failing to parse")
+	}
+}
+
+func TestDeterministicOrder(t *testing.T) {
+	ixA, err := Build(fixtureMod1, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ixB, err := Build(fixtureMod1, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ja, err := json.Marshal(ixA.Symbols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jb, err := json.Marshal(ixB.Symbols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(ja) != string(jb) {
+		t.Fatal("two builds of the same fixture produced different JSON")
+	}
+}
+
+func TestByFingerprintAndSource(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go":   "package x\n\nfunc F() int {\n\treturn 42\n}\n\nfunc G() int {\n\treturn 42\n}\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, _ := ix.Lookup("x.F")
+	g, _ := ix.Lookup("x.G")
+	if f.Fingerprint != g.Fingerprint {
+		t.Fatalf("F and G should fingerprint identically (same code, different name): %q vs %q", f.Fingerprint, g.Fingerprint)
+	}
+	matches := ix.ByFingerprint(f.Fingerprint)
+	if len(matches) != 2 {
+		t.Fatalf("got %d matches, want 2 (F and G)", len(matches))
+	}
+
+	src, err := ix.Source("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src != "func F() int {\n\treturn 42\n}" {
+		t.Fatalf("got %q", src)
+	}
+
+	if _, err := ix.Source("x.NoSuchSymbol"); err == nil {
+		t.Fatal("want an error for an unknown symbol")
+	}
+}
+
+// TestFingerprintIgnoresOwnNameForTypesAndConsts extends
+// TestByFingerprintAndSource's func coverage to type and const: M3's
+// drift detection finds a pure rename by matching an old fingerprint
+// against a new ID, which only works if a symbol's own declared name
+// never participates in its own fingerprint.
+func TestFingerprintIgnoresOwnNameForTypesAndConsts(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"type Old struct {\n\tN int\n}\n\n" +
+			"type New struct {\n\tN int\n}\n\n" +
+			"const OldC = 5\nconst NewC = 5\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldT, _ := ix.Lookup("x.Old")
+	newT, _ := ix.Lookup("x.New")
+	if oldT.Fingerprint != newT.Fingerprint {
+		t.Errorf("a renamed type's fingerprint changed: %q vs %q", oldT.Fingerprint, newT.Fingerprint)
+	}
+	oldC, _ := ix.Lookup("x.OldC")
+	newC, _ := ix.Lookup("x.NewC")
+	if oldC.Fingerprint != newC.Fingerprint {
+		t.Errorf("a renamed const's fingerprint changed: %q vs %q", oldC.Fingerprint, newC.Fingerprint)
+	}
+}
+
+func TestOptionsPathsFiltersIndexing(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod":   "module x\n\ngo 1.22\n",
+		"a/a.go":   "package a\n\nfunc A() {}\n",
+		"b/b.go":   "package b\n\nfunc B() {}\n",
+		"b/c/c.go": "package c\n\nfunc C() {}\n",
+	})
+	ix, err := Build(root, Options{Paths: []string{"b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := symbolIDs(ix)
+	if _, ok := byID["x/a.A"]; ok {
+		t.Error("x/a.A should have been excluded by Options.Paths")
+	}
+	if _, ok := byID["x/b.B"]; !ok {
+		t.Error("x/b.B should have been included")
+	}
+	if _, ok := byID["x/b/c.C"]; !ok {
+		t.Error("x/b/c.C (a subdirectory of an allowed path) should have been included")
+	}
+}
+
+func TestBuildAtCommit(t *testing.T) {
+	r := testrepo.New(t)
+	r.Write("go.mod", "module x\n\ngo 1.22\n")
+	r.Write("f.go", "package x\n\nimport \"time\"\n\nconst TTL = 5 * time.Minute\n")
+	old := r.Commit("first")
+
+	r.Write("f.go", "package x\n\nimport \"time\"\n\nconst TTL = 10 * time.Minute\n")
+	r.Commit("second")
+
+	ixOld, err := BuildAt(r.Dir, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ixNew, err := Build(r.Dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fOld, ok := ixOld.Lookup("x.TTL")
+	if !ok {
+		t.Fatal("TTL missing from the old index")
+	}
+	fNew, ok := ixNew.Lookup("x.TTL")
+	if !ok {
+		t.Fatal("TTL missing from the new index")
+	}
+	if fOld.Fingerprint == fNew.Fingerprint {
+		t.Fatal("BuildAt should show the old fingerprint, not today's")
+	}
+}
+
+func BenchmarkBuild(b *testing.B) {
+	files := map[string]string{"go.mod": "module bench\n\ngo 1.22\n"}
+	for i := 0; i < 2000; i++ {
+		files[fmt.Sprintf("pkg%d/f.go", i)] = fmt.Sprintf("package pkg%d\n\nfunc F%d() int { return %d }\n", i, i, i)
+	}
+	root := b.TempDir()
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		os.MkdirAll(filepath.Dir(full), 0o755)
+		os.WriteFile(full, []byte(content), 0o644)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := Build(root, Options{}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// FuzzBuildSingleFile is not in the plan's named test list, but after
+// deepCopy stack-overflowed on a real self-referential AST produced by
+// go/parser's legacy object resolution (fixed by parsing with
+// parser.SkipObjectResolution, plus a seen-pointer guard in deepCopy as
+// a second layer), it is worth stress-testing the actual parse-and-index
+// path itself, not just go.mod parsing, for any other crash on unusual
+// but syntactically-parseable Go source.
+func FuzzBuildSingleFile(f *testing.F) {
+	for _, s := range []string{
+		"func F() {}\n",
+		"const (\n\tA = iota\n\tB\n)\n",
+		"type T[K comparable, V any] struct {\n\tm map[K]V\n}\n",
+		"type T struct{}\nfunc (t *T) M() {}\n",
+		"var _ = struct{ A, B int }{}\n",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, src string) {
+		root := writeModule(t, map[string]string{
+			"go.mod": "module x\n\ngo 1.22\n",
+			"f.go":   "package x\n\n" + src,
+		})
+		_, _ = Build(root, Options{}) // must never panic, whatever the error
+	})
+}
+
+func FuzzParseGoMod(f *testing.F) {
+	for _, s := range []string{
+		"module example.com/app\n\ngo 1.22\n",
+		"module \"example.com/app\"\n",
+		"// a comment\nmodule x\n",
+		"", "module", "module\n", "modulex\n",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		_, _ = parseModulePath(strings.NewReader(s))
+	})
+}

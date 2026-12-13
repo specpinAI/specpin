@@ -107,6 +107,28 @@ func isSpecpinPath(path string) bool {
 	return path == ".specpin" || strings.HasPrefix(path, ".specpin/")
 }
 
+// ListFilesAt lists every file that existed at commit, repo-relative with
+// forward slashes, as git itself names them.
+func ListFilesAt(root, commit string) ([]string, error) {
+	out, err := run(root, "ls-tree", "-r", "--name-only", commit)
+	if err != nil {
+		return nil, err
+	}
+	if out == "" {
+		return nil, nil
+	}
+	return strings.Split(out, "\n"), nil
+}
+
+// ShowFileAt returns path's content as it was at commit.
+func ShowFileAt(root, commit, path string) ([]byte, error) {
+	out, err := runRaw(root, "show", commit+":"+path)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(out), nil
+}
+
 // Exclude adds pattern to the repo's local exclude file (.git/info/exclude),
 // which git honours like .gitignore but never commits. That keeps .specpin/
 // out of the repo without changing a single tracked file.

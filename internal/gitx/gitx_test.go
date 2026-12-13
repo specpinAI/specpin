@@ -78,6 +78,39 @@ func TestApproveUserFallback(t *testing.T) {
 	}
 }
 
+func TestListAndShowFileAt(t *testing.T) {
+	r := testrepo.New(t)
+	r.Write("a.go", "package a\n")
+	r.Write("sub/b.go", "package sub\n")
+	old := r.Commit("first")
+
+	r.Write("a.go", "package a\n\nconst X = 1\n")
+	r.Write("c.go", "package a\n") // added after `old`
+	r.Commit("second")
+
+	files, err := ListFilesAt(r.Dir, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"a.go": true, "sub/b.go": true}
+	if len(files) != len(want) {
+		t.Fatalf("got %v", files)
+	}
+	for _, f := range files {
+		if !want[f] {
+			t.Errorf("unexpected file %q at old commit", f)
+		}
+	}
+
+	data, err := ShowFileAt(r.Dir, old, "a.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "package a\n" {
+		t.Fatalf("got %q, want the content as of the old commit", data)
+	}
+}
+
 func TestDirtyIgnoresSpecpinDir(t *testing.T) {
 	r := testrepo.New(t)
 	r.Write("main.go", "package main\n")

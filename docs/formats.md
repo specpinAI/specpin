@@ -1,0 +1,99 @@
+# File and data formats
+
+Every format SpecPin reads or writes, in one place. Nothing here is
+committed to a user's repo; it all lives under `.specpin/` (see
+[docs/decisions/0001](decisions/0001-docs-live-outside-the-repo.md)).
+
+## Symbol ID
+
+`<import path>.<Name>` for a top-level func, type, const or var.
+`<import path>.<Type>.<Method>` for a method (pointer receivers are
+written without the leading `*`).
+
+A file in an external test package (`package foo_test`, as opposed to an
+internal `_test.go` file still in `package foo`) uses `<import path>_test`
+as its import path.
+
+Examples:
+
+```
+example.com/app/otp.codeTTL
+example.com/app/otp.Service.Verify
+example.com/app/otp_test.TestExpiry
+```
+
+Built by `internal/codeindex` (L1).
+
+## Fingerprint
+
+`sha256` (hex) of the declaration printed with `go/printer`, after:
+
+- stripping every `token.Pos` in the subtree (so layout -- blank lines,
+  indentation -- never affects it);
+- clearing every `Doc` and `Comment` field in the subtree (so editing a
+  doc comment or a trailing comment never affects it).
+
+Printing an isolated declaration (rather than the whole file) already
+excludes ordinary comments living inside a function body, since those
+are only ever attached via the file's separate comment list, never to
+the node itself.
+
+Any change to the actual code changes the fingerprint. Comments and
+formatting never do.
+
+For a `const` or `var` group, each `ValueSpec` (one "line" of the group)
+gets its own fingerprint, not the whole group's. A spec with no type of
+its own (the common `iota` continuation-line pattern) borrows the most
+recent explicit type from earlier in the same group, so the fingerprint
+reflects the effective type even when it isn't written out.
+
+## Link set file
+
+`.specpin/docs/<doc>/links/l<K>.json`:
+
+```json
+{
+  "doc_version": 2,
+  "items": [
+    {
+      "req": "O-2",
+      "status": "implemented",
+      "how": "codeTTL sets how long a code stays valid; Verify rejects codes older than it.",
+      "symbols": [
+        {"id": "example.com/app/otp.codeTTL", "role": "implements", "file": "otp/expiry.go", "lines": [14, 14], "fingerprint": "9c1e…"},
+        {"id": "example.com/app/otp_test.TestExpiry", "role": "verifies", "file": "otp/expiry_test.go", "lines": [8, 30], "fingerprint": "41aa…"}
+      ]
+    },
+    {"req": "NG-1", "status": "not_applicable", "how": "Out of scope for this release.", "symbols": []}
+  ]
+}
+```
+
+`status` is one of `implemented`, `partial`, `not_implemented`,
+`not_applicable`. `role` is `implements` for code, `verifies` for tests.
+
+`file`, `lines` and `fingerprint` always come from SpecPin's own code
+index, never from the agent's reply -- an agent's values for these, if
+it supplies any, are ignored.
+
+`doc.json` gains a `linksets` array:
+
+```json
+"linksets": [
+  {"k": 1, "doc_version": 2, "status": "approved", "commit": "1a2b…", "created_at": "…", "approved_at": "…", "approved_by": "Aashish", "by": "claude"}
+]
+```
+
+At most one unapproved link set per doc, the same rule as doc versions.
+
+## Decision log
+
+`.specpin/decisions.jsonl`, one JSON object per line, append-only, never
+edited:
+
+```json
+{"at":"…","by":"Aashish","kind":"ack","doc":"passwordless-login","req":"O-2","commit":"…","symbols":[{"id":"…","from":"9c1e…","to":"77b0…"}],"note":"test-only change"}
+```
+
+`kind` is one of `approve_doc`, `approve_links`, `ack`, `relink`,
+`fix_requested`.
