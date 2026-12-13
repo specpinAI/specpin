@@ -1,0 +1,10 @@
+# Force LF line endings regardless of platform or a developer's local
+# core.autocrlf setting. Without this, checking out on Windows converts
+# every .go file to CRLF, and gofmt -l (which is line-ending-sensitive)
+# then reports every file as unformatted -- caught on real Windows CI,
+# not locally on macOS/Linux.
+* text=auto eol=lf
+
+# Test fixtures that must stay exactly as their bytes are, untouched by
+# any line-ending normalization.
+testdata/docs/binary.docx binary
