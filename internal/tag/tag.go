@@ -240,6 +240,6 @@ func Approve(st *store.Store, slug, commit string, acceptRenumbers, allowDirty b
 		}
 	}
 	t := now.UTC()
-	v.Status, v.ApprovedAt, v.BaselineCommit, v.Dirty = store.Approved, &t, commit, dirty
+	v.Status, v.ApprovedAt, v.ApprovedBy, v.BaselineCommit, v.Dirty = store.Approved, &t, gitx.User(st.Root), commit, dirty
 	return v, st.SaveDoc(d)
 }

@@ -55,6 +55,22 @@ func Head(dir string) string {
 	return out
 }
 
+// User returns the name to credit for an action taken in root: git's
+// user.name, falling back to $USER (or $USERNAME on Windows), then
+// "unknown" if neither is set.
+func User(root string) string {
+	if name, err := run(root, "config", "user.name"); err == nil && name != "" {
+		return name
+	}
+	if u := os.Getenv("USER"); u != "" {
+		return u
+	}
+	if u := os.Getenv("USERNAME"); u != "" {
+		return u
+	}
+	return "unknown"
+}
+
 // Dirty reports whether any tracked file (other than .specpin/) has
 // uncommitted changes. Untracked files are ignored: a baseline only needs
 // the code it's about to be committed, and most repos always have some

@@ -433,7 +433,11 @@ func cmdShow(args []string, out io.Writer) error {
 func describe(v *store.Version) string {
 	switch v.Status {
 	case store.Approved:
-		s := "approved " + v.ApprovedAt.Local().Format("2 Jan 2006")
+		s := "approved"
+		if v.ApprovedBy != "" {
+			s += " by " + v.ApprovedBy
+		}
+		s += " on " + v.ApprovedAt.Local().Format("2 Jan 2006")
 		if v.BaselineCommit != "" {
 			s += " at commit " + v.BaselineCommit[:min(7, len(v.BaselineCommit))]
 		}

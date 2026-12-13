@@ -68,6 +68,7 @@ type Version struct {
 	TaggedAt       *time.Time `json:"tagged_at,omitempty"`
 	TaggedBy       string     `json:"tagged_by,omitempty"`
 	ApprovedAt     *time.Time `json:"approved_at,omitempty"`
+	ApprovedBy     string     `json:"approved_by,omitempty"`
 	BaselineCommit string     `json:"baseline_commit,omitempty"`
 	Dirty          bool       `json:"dirty,omitempty"` // approved with uncommitted changes
 }

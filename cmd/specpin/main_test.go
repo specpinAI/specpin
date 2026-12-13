@@ -21,6 +21,7 @@ func TestFakeAgentHelper(t *testing.T) { agenttest.Helper(t) }
 // Claude so the test needs no network, no account, and no shell.
 func TestCLIFlow(t *testing.T) {
 	repo := testrepo.New(t)
+	repo.SetConfig("user.name", "Aashish")
 	repo.Write("main.go", "package main\n")
 	repo.Commit("first")
 
@@ -93,6 +94,7 @@ func TestCLIFlow(t *testing.T) {
 // draft instead of adding a version.
 func TestImportMatchesByTitle(t *testing.T) {
 	repo := testrepo.New(t)
+	repo.SetConfig("user.name", "Aashish")
 	repo.Write("main.go", "package main\n")
 	repo.Commit("first")
 	repo.Chdir(t)
@@ -211,6 +213,7 @@ func TestApproveRefusesDirty(t *testing.T) {
 
 func TestApproveDirtyFlagRecords(t *testing.T) {
 	repo := testrepo.New(t)
+	repo.SetConfig("user.name", "Aashish")
 	repo.Write("main.go", "package main\n")
 	repo.Commit("first")
 	repo.Chdir(t)

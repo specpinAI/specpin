@@ -39,6 +39,13 @@ func (r *Repo) git(args ...string) string {
 		"GIT_AUTHOR_EMAIL=test@specpin.invalid",
 		"GIT_COMMITTER_NAME=SpecPin Test",
 		"GIT_COMMITTER_EMAIL=test@specpin.invalid",
+		// Isolate from the real developer's global/system git config
+		// (identity, signing, aliases, ...): a nonexistent path reads as
+		// no config, not an error. Without this, something like
+		// `git config user.name` here would leak the host's real
+		// identity into a test that expects a clean slate.
+		"GIT_CONFIG_GLOBAL="+filepath.Join(r.Dir, "unused-global-gitconfig"),
+		"GIT_CONFIG_SYSTEM="+filepath.Join(r.Dir, "unused-system-gitconfig"),
 	)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -74,6 +81,14 @@ func (r *Repo) Commit(msg string) string {
 func (r *Repo) Remove(path string) {
 	r.t.Helper()
 	r.git("rm", "-q", filepath.ToSlash(path))
+}
+
+// SetConfig sets a local (repo-only) git config value, for tests that
+// need to check behavior driven by it (gitx.User and `git config
+// user.name`, for one).
+func (r *Repo) SetConfig(key, value string) {
+	r.t.Helper()
+	r.git("config", key, value)
 }
 
 // Status returns the trimmed output of `git status --porcelain`, empty
