@@ -1,0 +1,18 @@
+# Doc
+
+Doc version: v1
+Link set: l1 (approved)
+
+## O-1
+
+A code is 6 digits and can be verified.
+
+> quote: "A code is 6 digits and can be verified."
+
+Status: implemented
+
+Checks that a code is 6 digits long.
+
+Symbols:
+- otp.Verify (implements) — otp/expiry.go:3-5
+- otp.TestVerify (verifies) — otp/expiry_test.go:3-3

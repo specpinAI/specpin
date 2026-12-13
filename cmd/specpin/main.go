@@ -45,6 +45,7 @@ Usage:
   specpin link <doc> --from <reply.json>  use a reply you got from an agent yourself
   specpin links <doc> [--k N]              show a link set's requirements, how, and symbols
   specpin approve <doc> --links           approve the latest proposed link set
+  specpin export <doc> [--format md|json] [--out file]  a readable implementation spec
   specpin version
 `
 
@@ -97,6 +98,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdLink(rest, out, errOut)
 	case "links":
 		return cmdLinks(rest, out)
+	case "export":
+		return cmdExport(rest, out)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil
