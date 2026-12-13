@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,9 +13,7 @@ import (
 // see internal/agent/agenttest. It does nothing in an ordinary test run.
 func TestFakeAgentHelper(t *testing.T) { agenttest.Helper(t) }
 
-// TestRunUsesFakeAgent is a smoke test for the fake-agent harness itself:
-// Run should return exactly the configured reply.
-func TestRunUsesFakeAgent(t *testing.T) {
+func TestRunReturnsStdout(t *testing.T) {
 	cmd := agenttest.Command(t, "hello from the fake agent")
 	got, err := Run(context.Background(), cmd, "a prompt", 10*time.Second)
 	if err != nil {
@@ -22,6 +21,58 @@ func TestRunUsesFakeAgent(t *testing.T) {
 	}
 	if got != "hello from the fake agent" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestRunPassesPromptOnStdin(t *testing.T) {
+	cmd := agenttest.Command(t, "!echo-prompt")
+	got, err := Run(context.Background(), cmd, "the exact prompt text", 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "the exact prompt text" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestRunMissingBinary(t *testing.T) {
+	_, err := Run(context.Background(), []string{"specpin-no-such-binary-xyz"}, "p", time.Second)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if !strings.Contains(err.Error(), "specpin-no-such-binary-xyz") || !strings.Contains(err.Error(), "config.json") {
+		t.Fatalf("error should name the binary and config.json, got: %v", err)
+	}
+}
+
+func TestRunNonZeroExit(t *testing.T) {
+	cmd := agenttest.Command(t, "!exit 3")
+	_, err := Run(context.Background(), cmd, "p", 10*time.Second)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("error should include the stderr tail, got: %v", err)
+	}
+}
+
+func TestRunTimeout(t *testing.T) {
+	cmd := agenttest.Command(t, "!sleep 10s")
+	_, err := Run(context.Background(), cmd, "p", 200*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRunOutputCap(t *testing.T) {
+	big := strings.Repeat("x", outputCap+1024)
+	cmd := agenttest.Command(t, big)
+	got, err := Run(context.Background(), cmd, "p", 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != outputCap {
+		t.Fatalf("got %d bytes, want exactly the %d-byte cap", len(got), outputCap)
 	}
 }
 
