@@ -164,6 +164,8 @@ func Validate(reqs []store.Requirement, source string, prev []store.Requirement,
 			add("the quote is empty; copy the words from the doc that state this requirement")
 		case !strings.Contains(src, q):
 			add("the quote does not appear in the doc; copy the words exactly, without rewording")
+		case len(strings.Fields(q)) < 4 && strings.Count(src, q) > 1:
+			add("the quote is too short to show where this came from; copy a longer run of words")
 		}
 
 		if old, ok := prevByQuote[q]; ok && q != "" && old != r.ID {

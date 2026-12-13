@@ -208,6 +208,31 @@ func TestQuoteFromNotionFixture(t *testing.T) {
 	}
 }
 
+func TestShortQuoteRejectedWhenAmbiguous(t *testing.T) {
+	source := "Email codes are a thing. Later we removed Email codes support."
+	r := req("NG-1", "nongoal", "Email codes")
+	ps := Validate([]store.Requirement{r}, source, nil, nil)
+	if len(ps) != 1 || !strings.Contains(ps[0].Msg, "too short") {
+		t.Fatalf("got %v", ps)
+	}
+}
+
+func TestShortQuoteAcceptedWhenUnique(t *testing.T) {
+	source := "## Not in this release\n- Email codes. We will look at them next quarter."
+	r := req("NG-1", "nongoal", "Email codes")
+	if ps := Validate([]store.Requirement{r}, source, nil, nil); len(ps) != 0 {
+		t.Fatalf("got %v", ps)
+	}
+}
+
+func TestFourWordQuoteAccepted(t *testing.T) {
+	source := "Email codes are a thing. Later we removed Email codes support."
+	r := req("NG-1", "nongoal", "Later we removed Email")
+	if ps := Validate([]store.Requirement{r}, source, nil, nil); len(ps) != 0 {
+		t.Fatalf("got %v", ps)
+	}
+}
+
 func TestParse(t *testing.T) {
 	cases := map[string]string{
 		"fenced": "Here you go:\n```json\n{\"requirements\":[{\"id\":\"O-1\"}]}\n```\nDone.",
