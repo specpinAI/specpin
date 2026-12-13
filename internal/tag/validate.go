@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"regexp"
 	"strconv"
 	"strings"
@@ -36,17 +37,80 @@ func (p Problem) String() string {
 	return p.ID + ": " + p.Msg
 }
 
+var (
+	imageRe      = regexp.MustCompile(`!\[([^\]]*)\]\([^)]*\)`)
+	linkRe       = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	refLinkRe    = regexp.MustCompile(`\[([^\]]*)\]\[[^\]]*\]`)
+	htmlTagRe    = regexp.MustCompile(`</?[a-zA-Z][a-zA-Z0-9]*[^>]*>`)
+	tableSepRe   = regexp.MustCompile(`^[\s|:-]+$`)
+	listMarkerRe = regexp.MustCompile(`^(\s*)(?:[-*]|[0-9]+\.)\s+`)
+	checkboxRe   = regexp.MustCompile(`^(\s*)\[[ xX]\]\s*`)
+)
+
+// normalizeReplacer handles curly quotes, dashes and the leftover
+// Markdown punctuation (*, _, `, #, >) once case and entities are settled.
+var normalizeReplacer = strings.NewReplacer(
+	"‘", "'", "’", "'", "“", `"`, "”", `"`,
+	"–", "-", "—", "-", " ", " ",
+	"*", "", "_", "", "`", "", "#", "", ">", "",
+)
+
+// normalizeMaxPasses bounds the fixed-point loop in Normalize. Stripping
+// one layer of markup can reveal another (a heading marker right before a
+// checkbox marker, say), so a single pass is not always enough; a handful
+// of passes converges for any realistic document, and this cap just keeps
+// a pathological input from looping forever.
+const normalizeMaxPasses = 20
+
 // Normalize makes two pieces of text comparable when they differ only in
-// Markdown marks, curly quotes, case or spacing. The agent copies quotes
-// out of Markdown and often drops the ** and smart quotes; that is not a
-// different quote.
+// Markdown marks, HTML, Notion export noise, curly quotes, case or
+// spacing. The agent copies quotes out of rendered Markdown, where links,
+// tables, callouts and list markers look nothing like the raw source;
+// none of that makes it a different quote.
+//
+// It runs its single-pass logic to a fixed point, so Normalize is always
+// idempotent: Normalize(Normalize(s)) == Normalize(s).
 func Normalize(s string) string {
-	r := strings.NewReplacer(
-		"‘", "'", "’", "'", "“", `"`, "”", `"`,
-		"–", "-", "—", "-", " ", " ",
-		"*", "", "_", "", "`", "", "#", "", ">", "",
-	)
-	return strings.Join(strings.Fields(strings.ToLower(r.Replace(s))), " ")
+	out := normalizeOnce(s)
+	for i := 0; i < normalizeMaxPasses; i++ {
+		next := normalizeOnce(out)
+		if next == out {
+			break
+		}
+		out = next
+	}
+	return out
+}
+
+func normalizeOnce(s string) string {
+	s = imageRe.ReplaceAllString(s, "$1")
+	s = linkRe.ReplaceAllString(s, "$1")
+	s = refLinkRe.ReplaceAllString(s, "$1")
+	s = htmlTagRe.ReplaceAllString(s, "")
+
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if tableSepRe.MatchString(line) && strings.ContainsAny(line, "|-") {
+			lines[i] = ""
+			continue
+		}
+		line = strings.ReplaceAll(line, "|", " ")
+		line = listMarkerRe.ReplaceAllString(line, "$1")
+		line = checkboxRe.ReplaceAllString(line, "$1")
+		lines[i] = line
+	}
+	s = strings.Join(lines, "\n")
+
+	// Lowercase before decoding entities: HTML entity names are
+	// case-sensitive (and some, like "&amp", are valid even without a
+	// trailing ";"), so decoding mixed-case text can produce a result
+	// that decodes *again*, differently, on a second pass. Normalizing
+	// case first keeps Normalize idempotent.
+	s = strings.ToLower(s)
+	s = html.UnescapeString(s)
+	s = normalizeReplacer.Replace(s)
+
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // Validate checks proposed requirements against the source text and the

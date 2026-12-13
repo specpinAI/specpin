@@ -1,6 +1,7 @@
 package tag
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -74,6 +75,136 @@ func TestChangedRequirementMayKeepItsID(t *testing.T) {
 	cur := []store.Requirement{req("O-2", "outcome", "After 3 wrong codes, the account is locked for 15 minutes")}
 	if ps := Validate(cur, src, prev, map[string]bool{"O-2": true}); len(ps) != 0 {
 		t.Fatalf("got %v", ps)
+	}
+}
+
+func TestNormalizeLinks(t *testing.T) {
+	a := Normalize("see the [Email codes](https://x.y/z) page")
+	b := Normalize("see the Email codes page")
+	if a != b {
+		t.Fatalf("%q != %q", a, b)
+	}
+}
+
+func TestNormalizeRefLinks(t *testing.T) {
+	a := Normalize("see the [Email codes][1] page")
+	b := Normalize("see the Email codes page")
+	if a != b {
+		t.Fatalf("%q != %q", a, b)
+	}
+}
+
+func TestNormalizeImages(t *testing.T) {
+	a := Normalize("![Flow chart](a.png) shows it")
+	b := Normalize("Flow chart shows it")
+	if a != b {
+		t.Fatalf("%q != %q", a, b)
+	}
+}
+
+func TestNormalizeBareURLStays(t *testing.T) {
+	if !strings.Contains(Normalize("see https://x.y/z for details"), "https://x.y/z") {
+		t.Fatal("a bare URL should not be stripped")
+	}
+}
+
+func TestNormalizeTable(t *testing.T) {
+	table := "| Limit | Value | Notes |\n|---|---|---|\n| Codes per phone | 1 / 30s | Same number |"
+	a := Normalize(table)
+	b := Normalize("Codes per phone 1 / 30s Same number")
+	if !strings.Contains(a, b) {
+		t.Fatalf("%q does not contain %q", a, b)
+	}
+	if strings.Contains(a, "---") {
+		t.Fatalf("separator row leaked through: %q", a)
+	}
+}
+
+func TestNormalizeHTML(t *testing.T) {
+	a := Normalize("<aside>💡 Codes expire</aside>")
+	b := Normalize("💡 Codes expire")
+	if a != b {
+		t.Fatalf("%q != %q", a, b)
+	}
+}
+
+func TestNormalizeEntities(t *testing.T) {
+	a := Normalize("Terms &amp; limits")
+	b := Normalize("Terms & limits")
+	if a != b {
+		t.Fatalf("%q != %q", a, b)
+	}
+}
+
+func TestNormalizeListMarkers(t *testing.T) {
+	a := Normalize("1. Codes expire")
+	b := Normalize("- [x] Codes expire")
+	want := "codes expire"
+	if a != want || b != want {
+		t.Fatalf("got %q and %q, want both %q", a, b, want)
+	}
+}
+
+func TestNormalizeIdempotent(t *testing.T) {
+	lines := []string{
+		"see the [Email codes](https://x.y/z) page",
+		"![Flow chart](a.png) shows it",
+		"| Codes per phone | 1 / 30s | Same number |",
+		"|---|---|---|",
+		"<aside>💡 Codes expire</aside>",
+		"Terms &amp; limits",
+		"1. Codes expire",
+		"- [x] Codes expire",
+		"**5 minutes** after they're sent",
+	}
+	for _, l := range lines {
+		a, b := Normalize(l), Normalize(Normalize(l))
+		if a != b {
+			t.Errorf("not idempotent for %q: %q != %q", l, a, b)
+		}
+	}
+}
+
+func FuzzNormalize(f *testing.F) {
+	for _, s := range []string{
+		"", "plain text", "**bold**", "[a](b)", "![a](b)", "| a | b |",
+		"<aside>x</aside>", "&amp;", "1. item", "- [x] item", "\x00\xff",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		out := Normalize(s)
+		if strings.Contains(out, "  ") {
+			t.Fatalf("output has a double space for input %q: %q", s, out)
+		}
+		if again := Normalize(out); again != out {
+			t.Fatalf("not idempotent for input %q: %q != %q", s, out, again)
+		}
+	})
+}
+
+func TestQuoteFromNotionFixture(t *testing.T) {
+	data, err := os.ReadFile("../../testdata/docs/notion-export/Passwordless login 9f8e7d6c5b4a4f3e8d2c1b0a9f8e7d6c.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quotes := []string{
+		"A customer can sign in with only their phone number and a 6-digit code",
+		"Codes stop working 5 minutes after they're sent",
+		"Expired codes return a \"code expired\" error",
+		"Unused codes are deleted after 24 hours",
+		"A code can be used once",
+		"After 3 wrong codes, the account is locked for 15 minutes",
+		"Codes are never written to logs or analytics",
+		"Codes per phone 1 / 30s Same number",
+		"Max attempts 3 Before lock",
+		"Email codes",
+	}
+	for _, q := range quotes {
+		rs := []store.Requirement{req("O-1", "outcome", q)}
+		if ps := Validate(rs, string(data), nil, nil); len(ps) != 0 {
+			t.Errorf("quote %q failed validation: %v", q, ps)
+		}
 	}
 }
 
