@@ -35,6 +35,7 @@ Usage:
   specpin history <doc>                   one line per version, with change counts
   specpin diff <doc> [vA] [vB]             change list between two versions (default: baseline, latest)
   specpin docs                            list every doc and its versions
+  specpin doc set-parent <doc> <parent|none>  set a doc's parent, for the future doc map
   specpin version
 `
 
@@ -81,6 +82,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdDiff(rest, out)
 	case "docs":
 		return cmdDocs(out)
+	case "doc":
+		return cmdDoc(rest, out)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil
@@ -160,6 +163,7 @@ func cmdImport(args []string, out io.Writer) error {
 	title := fs.String("title", "", "doc title (default: first heading)")
 	kind := fs.String("kind", "functional", "what the doc is: roadmap, functional, design, limits, other")
 	isNew := fs.Bool("new", false, "create a new doc even if the title matches an existing one")
+	parent := fs.String("parent", "", "set this doc's parent, for the future doc map (new docs only)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -193,6 +197,11 @@ func cmdImport(args []string, out io.Writer) error {
 	res, err := st.Import(data, *slug, *title, *kind, abs, now())
 	if err != nil {
 		return err
+	}
+	if res.New && *parent != "" {
+		if err := st.SetParent(res.Doc.Slug, *parent); err != nil {
+			return err
+		}
 	}
 	v := res.Version
 	switch {
@@ -720,4 +729,43 @@ func cmdDocs(out io.Writer) error {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", d.Slug, d.Title, base, latest)
 	}
 	return w.Flush()
+}
+
+func cmdDoc(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return usageError("doc requires a subcommand: set-parent")
+	}
+	switch args[0] {
+	case "set-parent":
+		return cmdDocSetParent(args[1:], out)
+	}
+	return usageError(fmt.Sprintf("unknown doc subcommand %q", args[0]))
+}
+
+func cmdDocSetParent(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("doc set-parent", flag.ContinueOnError)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return usageError(`doc set-parent takes a doc name and a parent name (or "none")`)
+	}
+	st, err := open()
+	if err != nil {
+		return err
+	}
+	parent := pos[1]
+	if parent == "none" {
+		parent = ""
+	}
+	if err := st.SetParent(pos[0], parent); err != nil {
+		return err
+	}
+	if parent == "" {
+		fmt.Fprintf(out, "%s no longer has a parent.\n", pos[0])
+	} else {
+		fmt.Fprintf(out, "%s's parent is now %s.\n", pos[0], parent)
+	}
+	return nil
 }

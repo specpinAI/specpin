@@ -77,7 +77,8 @@ type Doc struct {
 	Slug     string    `json:"slug"`
 	Title    string    `json:"title"`
 	Kind     string    `json:"kind"`
-	Origin   string    `json:"origin"` // where the latest import came from
+	Origin   string    `json:"origin"`           // where the latest import came from
+	Parent   string    `json:"parent,omitempty"` // another doc's slug, for the future doc map
 	Versions []Version `json:"versions"`
 }
 
@@ -254,6 +255,43 @@ func (s *Store) Docs() ([]*Doc, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
 	return out, nil
+}
+
+// SetParent sets slug's parent to another doc's slug, for the future doc
+// map, refusing if parent does not exist or would create a cycle. An
+// empty parent clears it.
+func (s *Store) SetParent(slug, parent string) error {
+	d, err := s.Doc(slug)
+	if err != nil {
+		return err
+	}
+	if parent == "" {
+		d.Parent = ""
+		return s.SaveDoc(d)
+	}
+	if parent == slug {
+		return fmt.Errorf("%q cannot be its own parent", slug)
+	}
+	if _, err := s.Doc(parent); err != nil {
+		return err
+	}
+	// Walk up from parent; if slug appears again, setting it would close
+	// a loop. Seeding with slug itself catches both this direct case and
+	// any longer chain that eventually leads back to it.
+	seen := map[string]bool{slug: true}
+	for cur := parent; cur != ""; {
+		if seen[cur] {
+			return fmt.Errorf("setting %q's parent to %q would create a cycle", slug, parent)
+		}
+		seen[cur] = true
+		pd, err := s.Doc(cur)
+		if err != nil {
+			break // a damaged or already-missing ancestor; nothing more to check
+		}
+		cur = pd.Parent
+	}
+	d.Parent = parent
+	return s.SaveDoc(d)
 }
 
 // ImportResult says what Import did.

@@ -381,6 +381,50 @@ func TestDiffUnknownVersion(t *testing.T) {
 	}
 }
 
+func TestImportParentAndSetParent(t *testing.T) {
+	repo := testrepo.New(t)
+	repo.Write("main.go", "package main\n")
+	repo.Commit("first")
+	repo.Chdir(t)
+	now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }
+
+	sh := func(args ...string) string {
+		t.Helper()
+		var out, errb bytes.Buffer
+		if err := run(args, &out, &errb); err != nil {
+			t.Fatalf("specpin %v: %v\n%s%s", args, err, out.String(), errb.String())
+		}
+		return out.String()
+	}
+	sh("init")
+
+	roadmap := filepath.Join(t.TempDir(), "roadmap.md")
+	spec := filepath.Join(t.TempDir(), "spec.md")
+	os.WriteFile(roadmap, []byte("# Roadmap\n\n- Something.\n"), 0o644)
+	os.WriteFile(spec, []byte("# Spec\n\n- Something else.\n"), 0o644)
+	sh("import", roadmap)
+	sh("import", spec, "--parent", "roadmap")
+
+	docJSON, err := os.ReadFile(filepath.Join(repo.Dir, ".specpin", "docs", "spec", "doc.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(docJSON), `"parent": "roadmap"`) {
+		t.Fatalf("doc.json should record the parent set at import:\n%s", docJSON)
+	}
+
+	sh("doc", "set-parent", "spec", "none")
+	docJSON, _ = os.ReadFile(filepath.Join(repo.Dir, ".specpin", "docs", "spec", "doc.json"))
+	if strings.Contains(string(docJSON), `"parent"`) {
+		t.Fatalf("parent should be cleared:\n%s", docJSON)
+	}
+
+	var out bytes.Buffer
+	if err := run([]string{"doc", "set-parent", "spec", "spec"}, &out, &out); err == nil {
+		t.Fatal("setting a doc as its own parent should be refused")
+	}
+}
+
 const fakeReply = "Here are the requirements:\n```json\n" + `{"requirements":[
  {"id":"O-1","kind":"outcome","text":"A customer signs in with a phone number and a 6-digit code.","quote":"A customer can sign in with only their phone number and a 6-digit code","section":"Outcomes"},
  {"id":"O-2","kind":"outcome","text":"Codes stop working 5 minutes after they are sent.","quote":"Codes stop working 5 minutes after they are sent","section":"Outcomes"},

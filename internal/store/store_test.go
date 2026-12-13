@@ -226,6 +226,64 @@ func TestReimportBaselineNoDraft(t *testing.T) {
 	}
 }
 
+func TestSetParent(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	st.Import([]byte("# A\none"), "a", "A", "functional", "a.md", t0)
+	st.Import([]byte("# B\none"), "b", "B", "functional", "b.md", t0)
+
+	if err := st.SetParent("b", "a"); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := st.Doc("b")
+	if d.Parent != "a" {
+		t.Fatalf("got %q", d.Parent)
+	}
+
+	if err := st.SetParent("b", ""); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = st.Doc("b")
+	if d.Parent != "" {
+		t.Fatalf("want cleared, got %q", d.Parent)
+	}
+}
+
+func TestParentMustExist(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	st.Import([]byte("# A\none"), "a", "A", "functional", "a.md", t0)
+	if err := st.SetParent("a", "no-such-doc"); !errors.Is(err, ErrNoDoc) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestParentCycleRejected(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	st.Import([]byte("# A\none"), "a", "A", "functional", "a.md", t0)
+	st.Import([]byte("# B\none"), "b", "B", "functional", "b.md", t0)
+
+	// a -> a: a direct self-cycle.
+	if err := st.SetParent("a", "a"); err == nil {
+		t.Fatal("want an error for a self-parent")
+	}
+
+	// a -> b, then try b -> a: a longer cycle.
+	if err := st.SetParent("a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetParent("b", "a"); err == nil {
+		t.Fatal("want an error for a->b->a")
+	}
+	// The first (valid) relation must survive the rejected attempt.
+	d, _ := st.Doc("a")
+	if d.Parent != "b" {
+		t.Fatalf("got %q", d.Parent)
+	}
+	d, _ = st.Doc("b")
+	if d.Parent != "" {
+		t.Fatalf("b should not have gained a parent, got %q", d.Parent)
+	}
+}
+
 func FuzzPrepareText(f *testing.F) {
 	for _, s := range []string{
 		"", "plain text", "PK\x03\x04junk", "%PDFjunk",
