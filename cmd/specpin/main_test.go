@@ -256,6 +256,131 @@ func TestApproveDirtyFlagRecords(t *testing.T) {
 	checkGolden(t, "approve_dirty_flag_show", sh("show", "doc"))
 }
 
+// setupThreeVersionDoc builds a doc with v1 and v2 approved and v3 a
+// tagged (unapproved) draft, for history and diff to exercise:
+//
+//	v1: O-1
+//	v2: O-1, O-2 added
+//	v3 (draft): O-1, O-2 removed, O-3 added
+func setupThreeVersionDoc(t *testing.T) *testrepo.Repo {
+	t.Helper()
+	repo := testrepo.New(t)
+	repo.SetConfig("user.name", "Aashish")
+	repo.Write("main.go", "package main\n")
+	repo.Commit("first")
+	repo.Chdir(t)
+	now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }
+
+	if err := run([]string{"init"}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	reply1 := `{"requirements":[{"id":"O-1","kind":"outcome","text":"A customer can sign in with a 6-digit code.","quote":"A customer can sign in with a 6-digit code"}]}`
+	reply2 := `{"requirements":[
+ {"id":"O-1","kind":"outcome","text":"A customer can sign in with a 6-digit code.","quote":"A customer can sign in with a 6-digit code"},
+ {"id":"O-2","kind":"outcome","text":"A code expires after 5 minutes.","quote":"A code expires after 5 minutes"}
+]}`
+	reply3 := `{"requirements":[
+ {"id":"O-1","kind":"outcome","text":"A customer can sign in with a 6-digit code.","quote":"A customer can sign in with a 6-digit code"},
+ {"id":"O-3","kind":"outcome","text":"A locked customer gets an SMS.","quote":"A locked customer gets an SMS"}
+]}`
+	cfgPath := filepath.Join(repo.Dir, ".specpin", "config.json")
+	var cfg map[string]any
+	b, _ := os.ReadFile(cfgPath)
+	json.Unmarshal(b, &cfg)
+	cfg["agent"] = map[string]any{"name": "claude", "command": agenttest.Command(t, reply1, reply2, reply3)}
+	b, _ = json.Marshal(cfg)
+	os.WriteFile(cfgPath, b, 0o644)
+
+	doc := filepath.Join(t.TempDir(), "doc.md")
+	run2 := func(args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(args, &out, &out); err != nil {
+			t.Fatalf("specpin %v: %v\n%s", args, err, out.String())
+		}
+	}
+	os.WriteFile(doc, []byte("# Doc\n\n## Outcomes\n\n- A customer can sign in with a 6-digit code.\n"), 0o644)
+	run2("import", doc)
+	run2("tag", "doc")
+	run2("approve", "doc")
+
+	os.WriteFile(doc, []byte("# Doc\n\n## Outcomes\n\n- A customer can sign in with a 6-digit code.\n- A code expires after 5 minutes.\n"), 0o644)
+	run2("import", doc)
+	run2("tag", "doc")
+	now = func() time.Time { return time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC) }
+	run2("approve", "doc")
+
+	os.WriteFile(doc, []byte("# Doc\n\n## Outcomes\n\n- A customer can sign in with a 6-digit code.\n- A locked customer gets an SMS.\n"), 0o644)
+	run2("import", doc)
+	now = func() time.Time { return time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC) }
+	run2("tag", "doc") // left as an unapproved draft
+
+	return repo
+}
+
+func TestHistoryGolden(t *testing.T) {
+	setupThreeVersionDoc(t)
+	var out bytes.Buffer
+	if err := run([]string{"history", "doc"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "history_three_versions", out.String())
+}
+
+func TestHistoryJSONSchema(t *testing.T) {
+	setupThreeVersionDoc(t)
+	var out bytes.Buffer
+	if err := run([]string{"history", "doc", "--json"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	var ho historyOutput
+	if err := json.Unmarshal(out.Bytes(), &ho); err != nil {
+		t.Fatalf("decoding: %v\n%s", err, out.String())
+	}
+	if ho.Doc != "doc" || len(ho.Versions) != 3 {
+		t.Fatalf("got %+v", ho)
+	}
+	want := []historyEntry{
+		{V: 1, Status: "approved", Added: 1},
+		{V: 2, Status: "approved", Added: 1},
+		{V: 3, Status: "tagged", Added: 1, Removed: 1},
+	}
+	for i, w := range want {
+		got := ho.Versions[i]
+		if got.V != w.V || got.Status != w.Status || got.Added != w.Added || got.Removed != w.Removed || got.Changed != w.Changed {
+			t.Errorf("version %d: got %+v, want %+v", w.V, got, w)
+		}
+	}
+}
+
+func TestDiffDefaults(t *testing.T) {
+	setupThreeVersionDoc(t)
+	var out bytes.Buffer
+	if err := run([]string{"diff", "doc"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	// Defaults to baseline (v2) against latest (v3 draft): O-3 added, O-2 removed.
+	checkGolden(t, "diff_defaults", out.String())
+}
+
+func TestDiffExplicitVersions(t *testing.T) {
+	setupThreeVersionDoc(t)
+	var out bytes.Buffer
+	if err := run([]string{"diff", "doc", "1", "2"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "diff_v1_v2", out.String())
+}
+
+func TestDiffUnknownVersion(t *testing.T) {
+	setupThreeVersionDoc(t)
+	var out bytes.Buffer
+	err := run([]string{"diff", "doc", "1", "99"}, &out, &out)
+	if err == nil || !strings.Contains(err.Error(), "no v99") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 const fakeReply = "Here are the requirements:\n```json\n" + `{"requirements":[
  {"id":"O-1","kind":"outcome","text":"A customer signs in with a phone number and a 6-digit code.","quote":"A customer can sign in with only their phone number and a 6-digit code","section":"Outcomes"},
  {"id":"O-2","kind":"outcome","text":"Codes stop working 5 minutes after they are sent.","quote":"Codes stop working 5 minutes after they are sent","section":"Outcomes"},

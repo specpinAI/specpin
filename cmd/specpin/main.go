@@ -3,12 +3,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -30,6 +32,8 @@ Usage:
   specpin tag <doc> --from <reply.json>   use a reply you got from an agent yourself
   specpin show <doc> [--v N]              list a version's requirements
   specpin approve <doc>                   make the tagged version the baseline
+  specpin history <doc>                   one line per version, with change counts
+  specpin diff <doc> [vA] [vB]             change list between two versions (default: baseline, latest)
   specpin docs                            list every doc and its versions
   specpin version
 `
@@ -71,6 +75,10 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdShow(rest, out)
 	case "approve":
 		return cmdApprove(rest, out)
+	case "history":
+		return cmdHistory(rest, out)
+	case "diff":
+		return cmdDiff(rest, out)
 	case "docs":
 		return cmdDocs(out)
 	case "version", "--version":
@@ -343,7 +351,7 @@ func report(out io.Writer, slug, who string, res *tag.Result, err error) error {
 	if res.Changes == nil {
 		printReqs(out, res.Reqs, false)
 	} else {
-		printChanges(out, res.Changes)
+		printChanges(out, res.Changes, false)
 	}
 	if len(res.Suspects) > 0 {
 		fmt.Fprintln(out, "\nCheck these:")
@@ -355,7 +363,7 @@ func report(out io.Writer, slug, who string, res *tag.Result, err error) error {
 	return nil
 }
 
-func printChanges(out io.Writer, cs []tag.Change) {
+func printChanges(out io.Writer, cs []tag.Change, quotes bool) {
 	count := map[string]int{}
 	for _, c := range cs {
 		count[c.Kind]++
@@ -363,15 +371,23 @@ func printChanges(out io.Writer, cs []tag.Change) {
 	fmt.Fprintf(out, "Compared with the baseline: %d changed, %d added, %d removed, %d the same.\n\n",
 		count["changed"], count["added"], count["removed"], count["same"])
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	quote := func(q string) {
+		if quotes {
+			fmt.Fprintf(w, "  \t\tfrom the doc: %q\n", q)
+		}
+	}
 	for _, c := range cs {
 		switch c.Kind {
 		case "changed":
 			fmt.Fprintf(w, "  changed\t%s\t%s\n", c.New.ID, c.New.Text)
 			fmt.Fprintf(w, "  \t\twas: %s\n", c.Old.Text)
+			quote(c.New.Quote)
 		case "added":
 			fmt.Fprintf(w, "  added\t%s\t%s\n", c.New.ID, c.New.Text)
+			quote(c.New.Quote)
 		case "removed":
 			fmt.Fprintf(w, "  removed\t%s\t%s\n", c.Old.ID, c.Old.Text)
+			quote(c.Old.Quote)
 		}
 	}
 	w.Flush()
@@ -407,11 +423,9 @@ func cmdShow(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var v *store.Version
-	for i := range d.Versions {
-		if *n == 0 || d.Versions[i].N == *n {
-			v = &d.Versions[i]
-		}
+	v := d.Version(*n)
+	if *n == 0 {
+		v = d.Latest()
 	}
 	if v == nil {
 		return fmt.Errorf("%s has no v%d", d.Slug, *n)
@@ -481,6 +495,198 @@ func cmdApprove(args []string, out io.Writer) error {
 		fmt.Fprintf(out, " The code was at commit %s.", commit[:7])
 	}
 	fmt.Fprintln(out)
+	return nil
+}
+
+// historyEntry and historyOutput are the documented JSON shape of
+// `specpin history --json`.
+type historyEntry struct {
+	V       int    `json:"v"`
+	Status  string `json:"status"`
+	Date    string `json:"date,omitempty"`
+	By      string `json:"by,omitempty"`
+	Commit  string `json:"commit,omitempty"`
+	Changed int    `json:"changed"`
+	Added   int    `json:"added"`
+	Removed int    `json:"removed"`
+}
+
+type historyOutput struct {
+	Doc      string         `json:"doc"`
+	Versions []historyEntry `json:"versions"`
+}
+
+func cmdHistory(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("history", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print as JSON")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usageError("history takes one doc name")
+	}
+	st, err := open()
+	if err != nil {
+		return err
+	}
+	d, err := st.Doc(pos[0])
+	if err != nil {
+		return err
+	}
+
+	ho := historyOutput{Doc: d.Slug}
+	var lastApprovedReqs []store.Requirement
+	for i := range d.Versions {
+		v := &d.Versions[i]
+		e := historyEntry{V: v.N, Status: string(v.Status)}
+		switch v.Status {
+		case store.Approved:
+			e.Date = v.ApprovedAt.Local().Format("2 Jan 2006")
+			e.By = v.ApprovedBy
+			if v.BaselineCommit != "" {
+				e.Commit = v.BaselineCommit[:min(7, len(v.BaselineCommit))]
+			}
+		case store.Tagged:
+			if v.TaggedAt != nil {
+				e.Date = v.TaggedAt.Local().Format("2 Jan 2006")
+			}
+			e.By = displayName(v.TaggedBy)
+		default:
+			e.Date = v.ImportedAt.Local().Format("2 Jan 2006")
+		}
+		if v.Status != store.Imported {
+			if reqs, err := st.Requirements(d.Slug, v.N); err == nil {
+				for _, c := range tag.Diff(lastApprovedReqs, reqs) {
+					switch c.Kind {
+					case "changed":
+						e.Changed++
+					case "added":
+						e.Added++
+					case "removed":
+						e.Removed++
+					}
+				}
+				if v.Status == store.Approved {
+					lastApprovedReqs = reqs
+				}
+			}
+		}
+		ho.Versions = append(ho.Versions, e)
+	}
+
+	if *asJSON {
+		b, err := json.MarshalIndent(ho, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, string(b))
+		return nil
+	}
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "V\tSTATUS\tDATE\tBY\tCOMMIT\tCHANGES")
+	for _, e := range ho.Versions {
+		by, commit := e.By, e.Commit
+		if by == "" {
+			by = "-"
+		}
+		if commit == "" {
+			commit = "-"
+		}
+		changes := "-"
+		if parts := changeParts(e.Changed, e.Added, e.Removed); len(parts) > 0 {
+			changes = strings.Join(parts, ", ")
+		}
+		fmt.Fprintf(w, "v%d\t%s\t%s\t%s\t%s\t%s\n", e.V, e.Status, e.Date, by, commit, changes)
+	}
+	return w.Flush()
+}
+
+func changeParts(changed, added, removed int) []string {
+	var parts []string
+	if changed > 0 {
+		parts = append(parts, fmt.Sprintf("%d changed", changed))
+	}
+	if added > 0 {
+		parts = append(parts, fmt.Sprintf("%d added", added))
+	}
+	if removed > 0 {
+		parts = append(parts, fmt.Sprintf("%d removed", removed))
+	}
+	return parts
+}
+
+func cmdDiff(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
+	quotes := fs.Bool("quotes", false, "show the words each changed requirement came from")
+	asJSON := fs.Bool("json", false, "print as JSON")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) < 1 || len(pos) > 3 {
+		return usageError("diff takes one doc name and up to two version numbers")
+	}
+	st, err := open()
+	if err != nil {
+		return err
+	}
+	d, err := st.Doc(pos[0])
+	if err != nil {
+		return err
+	}
+
+	version := func(s string) (*store.Version, error) {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return nil, usageError(fmt.Sprintf("%q is not a version number", s))
+		}
+		if v := d.Version(n); v != nil {
+			return v, nil
+		}
+		return nil, fmt.Errorf("%s has no v%d (check with `specpin history %s`)", d.Slug, n, d.Slug)
+	}
+
+	var vA, vB *store.Version
+	switch len(pos) {
+	case 1:
+		vA, vB = d.Baseline(), d.Latest()
+		if vA == nil {
+			return fmt.Errorf("%s has no approved baseline yet", d.Slug)
+		}
+	case 2:
+		vA = d.Baseline()
+		if vA == nil {
+			return fmt.Errorf("%s has no approved baseline yet", d.Slug)
+		}
+		if vB, err = version(pos[1]); err != nil {
+			return err
+		}
+	case 3:
+		if vA, err = version(pos[1]); err != nil {
+			return err
+		}
+		if vB, err = version(pos[2]); err != nil {
+			return err
+		}
+	}
+	if vA == nil || vB == nil {
+		return fmt.Errorf("%s does not have both versions to compare (check with `specpin history %s`)", d.Slug, d.Slug)
+	}
+
+	reqsA, _ := st.Requirements(d.Slug, vA.N)
+	reqsB, _ := st.Requirements(d.Slug, vB.N)
+	changes := tag.Diff(reqsA, reqsB)
+
+	if *asJSON {
+		b, err := json.MarshalIndent(changes, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, string(b))
+		return nil
+	}
+	printChanges(out, changes, *quotes)
 	return nil
 }
 

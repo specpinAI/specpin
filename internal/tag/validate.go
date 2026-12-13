@@ -231,9 +231,9 @@ func Parse(reply string) ([]store.Requirement, error) {
 
 // Change describes how one requirement differs from the baseline.
 type Change struct {
-	Kind string // "added", "changed", "removed", "same"
-	Old  *store.Requirement
-	New  *store.Requirement
+	Kind string             `json:"kind"` // "added", "changed", "removed", "same"
+	Old  *store.Requirement `json:"old,omitempty"`
+	New  *store.Requirement `json:"new,omitempty"`
 }
 
 // Diff compares requirements by ID.

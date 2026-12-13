@@ -99,6 +99,16 @@ func (d *Doc) Baseline() *Version {
 	return nil
 }
 
+// Version returns version n, or nil if the doc has no such version.
+func (d *Doc) Version(n int) *Version {
+	for i := range d.Versions {
+		if d.Versions[i].N == n {
+			return &d.Versions[i]
+		}
+	}
+	return nil
+}
+
 // Requirement is one checkable statement taken from a doc.
 type Requirement struct {
 	ID      string `json:"id"`
