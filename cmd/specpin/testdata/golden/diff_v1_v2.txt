@@ -1,3 +1,3 @@
-Compared with the baseline: 0 changed, 1 added, 0 removed, 1 the same.
+Compared with v1: 0 changed, 1 added, 0 removed, 1 the same.
 
   added  O-2  A code expires after 5 minutes.

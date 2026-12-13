@@ -36,7 +36,7 @@ Usage:
   specpin show <doc> [--v N]              list a version's requirements
   specpin approve <doc>                   make the tagged version the baseline
   specpin history <doc>                   one line per version, with change counts
-  specpin diff <doc> [vA] [vB]             change list between two versions (default: baseline, latest)
+  specpin diff <doc> [vA] [vB]             change list between two versions (default: the last two)
   specpin docs                            list every doc and its versions
   specpin doc set-parent <doc> <parent|none>  set a doc's parent, for the future doc map
   specpin version
@@ -363,7 +363,7 @@ func report(out io.Writer, slug, who string, res *tag.Result, err error) error {
 	if res.Changes == nil {
 		printReqs(out, res.Reqs, false)
 	} else {
-		printChanges(out, res.Changes, false)
+		printChanges(out, res.Changes, "the baseline", false)
 	}
 	if len(res.Suspects) > 0 {
 		fmt.Fprintln(out, "\nCheck these:")
@@ -375,13 +375,13 @@ func report(out io.Writer, slug, who string, res *tag.Result, err error) error {
 	return nil
 }
 
-func printChanges(out io.Writer, cs []tag.Change, quotes bool) {
+func printChanges(out io.Writer, cs []tag.Change, label string, quotes bool) {
 	count := map[string]int{}
 	for _, c := range cs {
 		count[c.Kind]++
 	}
-	fmt.Fprintf(out, "Compared with the baseline: %d changed, %d added, %d removed, %d the same.\n\n",
-		count["changed"], count["added"], count["removed"], count["same"])
+	fmt.Fprintf(out, "Compared with %s: %d changed, %d added, %d removed, %d the same.\n\n",
+		label, count["changed"], count["added"], count["removed"], count["same"])
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	quote := func(q string) {
 		if quotes {
@@ -662,10 +662,16 @@ func cmdDiff(args []string, out io.Writer) error {
 	var vA, vB *store.Version
 	switch len(pos) {
 	case 1:
-		vA, vB = d.Baseline(), d.Latest()
-		if vA == nil {
-			return fmt.Errorf("%s has no approved baseline yet", d.Slug)
+		// Default to the most recent change (the last two versions),
+		// not baseline vs latest: once every version is approved,
+		// baseline and latest are the same version, and that diff is
+		// always empty. "What changed most recently" stays meaningful
+		// no matter how many versions are approved.
+		if len(d.Versions) < 2 {
+			return fmt.Errorf("%s has only one version; nothing to diff yet (check with `specpin history %s`)", d.Slug, d.Slug)
 		}
+		vA = &d.Versions[len(d.Versions)-2]
+		vB = d.Latest()
 	case 2:
 		vA = d.Baseline()
 		if vA == nil {
@@ -698,7 +704,7 @@ func cmdDiff(args []string, out io.Writer) error {
 		fmt.Fprintln(out, string(b))
 		return nil
 	}
-	printChanges(out, changes, *quotes)
+	printChanges(out, changes, fmt.Sprintf("v%d", vA.N), *quotes)
 	return nil
 }
 

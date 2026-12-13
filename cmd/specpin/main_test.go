@@ -359,8 +359,42 @@ func TestDiffDefaults(t *testing.T) {
 	if err := run([]string{"diff", "doc"}, &out, &out); err != nil {
 		t.Fatal(err)
 	}
-	// Defaults to baseline (v2) against latest (v3 draft): O-3 added, O-2 removed.
+	// Defaults to the last two versions, v2 against v3 (the draft): O-3
+	// added, O-2 removed. v2 also happens to be the baseline here, so
+	// this alone doesn't distinguish "last two" from the old "baseline
+	// vs latest" default -- see TestDiffDefaultsAfterEverythingApproved
+	// for the case where they actually differ.
 	checkGolden(t, "diff_defaults", out.String())
+}
+
+// TestDiffDefaultsAfterEverythingApproved is a regression test for a
+// real usability problem found in use: once every version of a doc is
+// approved, baseline == latest, so a "baseline vs latest" default
+// diff is always empty and useless. The default must instead compare
+// the last two versions, which stays meaningful regardless of
+// approval state.
+func TestDiffDefaultsAfterEverythingApproved(t *testing.T) {
+	setupThreeVersionDoc(t)
+	sh := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(args, &out, &out); err != nil {
+			t.Fatalf("specpin %v: %v\n%s", args, err, out.String())
+		}
+		return out.String()
+	}
+	// Approve the v3 draft too, so baseline and latest are now the same
+	// version (v3) and a "baseline vs latest" diff would be empty.
+	sh("approve", "doc")
+
+	var out bytes.Buffer
+	if err := run([]string{"diff", "doc"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "0 changed, 0 added, 0 removed") {
+		t.Fatalf("default diff went stale after approving everything: %s", out.String())
+	}
+	checkGolden(t, "diff_defaults_after_approve", out.String())
 }
 
 func TestDiffExplicitVersions(t *testing.T) {

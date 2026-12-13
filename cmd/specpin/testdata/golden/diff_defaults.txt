@@ -1,4 +1,4 @@
-Compared with the baseline: 0 changed, 1 added, 1 removed, 1 the same.
+Compared with v2: 0 changed, 1 added, 1 removed, 1 the same.
 
   added    O-3  A locked customer gets an SMS.
   removed  O-2  A code expires after 5 minutes.
