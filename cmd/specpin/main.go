@@ -43,6 +43,8 @@ Usage:
   specpin link <doc> [--path dir] [--only changed]  your agent maps requirements to Go code
   specpin link <doc> --print-prompt       print the link prompt instead of running the agent
   specpin link <doc> --from <reply.json>  use a reply you got from an agent yourself
+  specpin links <doc> [--k N]              show a link set's requirements, how, and symbols
+  specpin approve <doc> --links           approve the latest proposed link set
   specpin version
 `
 
@@ -93,6 +95,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdDoc(rest, out)
 	case "link":
 		return cmdLink(rest, out, errOut)
+	case "links":
+		return cmdLinks(rest, out)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil
@@ -487,6 +491,7 @@ func cmdApprove(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
 	acceptRenumbers := fs.Bool("accept-renumbers", false, "approve even though a requirement looks renumbered rather than kept stable")
 	dirty := fs.Bool("dirty", false, "approve even though the work tree has uncommitted changes")
+	links := fs.Bool("links", false, "approve the latest proposed link set instead of a doc version")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -498,6 +503,16 @@ func cmdApprove(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+
+	if *links {
+		ls, err := link.ApproveLinks(st, pos[0], *dirty, now())
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s's link set l%d is now approved.\n", pos[0], ls.K)
+		return nil
+	}
+
 	commit := gitx.Head(st.Root)
 	v, err := tag.Approve(st, pos[0], commit, *acceptRenumbers, *dirty, now())
 	if err != nil {
@@ -907,4 +922,68 @@ func shortSymbolID(id string) string {
 		pkgPath = pkgPath[slash+1:]
 	}
 	return pkgPath + name
+}
+
+func cmdLinks(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("links", flag.ContinueOnError)
+	k := fs.Int("k", 0, "link set number (default: latest)")
+	asJSON := fs.Bool("json", false, "print as JSON")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usageError("links takes one doc name")
+	}
+	st, err := open()
+	if err != nil {
+		return err
+	}
+	d, err := st.Doc(pos[0])
+	if err != nil {
+		return err
+	}
+
+	var ls *store.LinkSetMeta
+	if *k == 0 {
+		ls = d.LatestLinkSet()
+	} else {
+		for i := range d.LinkSets {
+			if d.LinkSets[i].K == *k {
+				ls = &d.LinkSets[i]
+			}
+		}
+	}
+	if ls == nil {
+		if *k == 0 {
+			return fmt.Errorf("%s has no link set yet; run `specpin link %s` first", pos[0], pos[0])
+		}
+		return fmt.Errorf("%s has no link set l%d", pos[0], *k)
+	}
+	items, err := st.LinkItems(pos[0], ls.K)
+	if err != nil {
+		return err
+	}
+
+	if *asJSON {
+		b, err := json.MarshalIndent(items, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, string(b))
+		return nil
+	}
+
+	status := "proposed"
+	if ls.Status == store.LinkApproved {
+		status = "approved"
+	}
+	fmt.Fprintf(out, "%s, link set l%d (%s, doc v%d):\n\n", d.Title, ls.K, status, ls.DocVersion)
+	for _, it := range items {
+		fmt.Fprintf(out, "  %s  %s  %s\n", it.Req, it.Status, it.How)
+		for _, s := range it.Symbols {
+			fmt.Fprintf(out, "      %s:%d-%d %s (%s)\n", s.File, s.Lines[0], s.Lines[1], shortSymbolID(s.ID), s.Role)
+		}
+	}
+	return nil
 }

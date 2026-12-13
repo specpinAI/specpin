@@ -199,6 +199,32 @@ func TestLinkOnlyChangedCarriesOver(t *testing.T) {
 	}
 }
 
+func TestLinksShow(t *testing.T) {
+	repo := setupApprovedDocForLink(t)
+	setAgentReply(t, repo, linkReplyGood)
+	mustRun(t, "link", "doc")
+	checkGolden(t, "links_show", mustRun(t, "links", "doc"))
+}
+
+func TestLinksShowJSON(t *testing.T) {
+	repo := setupApprovedDocForLink(t)
+	setAgentReply(t, repo, linkReplyGood)
+	mustRun(t, "link", "doc")
+	checkGolden(t, "links_show_json", mustRun(t, "links", "doc", "--json"))
+}
+
+func TestApproveLinksCLI(t *testing.T) {
+	repo := setupApprovedDocForLink(t)
+	setAgentReply(t, repo, linkReplyGood)
+	mustRun(t, "link", "doc")
+	checkGolden(t, "approve_links", mustRun(t, "approve", "doc", "--links"))
+
+	var out bytes.Buffer
+	if err := run([]string{"approve", "doc", "--links"}, &out, &out); err == nil {
+		t.Fatal("approving an already-approved link set should fail")
+	}
+}
+
 func approveLatestLinkSet(t *testing.T, repo *testrepo.Repo, slug string) {
 	t.Helper()
 	st, err := store.Open(repo.Dir)

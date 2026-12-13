@@ -1,0 +1,5 @@
+Doc, link set l1 (proposed, doc v1):
+
+  O-1  implemented  Checks that a code is 6 digits long.
+      otp/expiry.go:3-5 otp.Verify (implements)
+      otp/expiry_test.go:3-3 otp.TestVerify (verifies)

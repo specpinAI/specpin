@@ -1,0 +1,29 @@
+[
+  {
+    "req": "O-1",
+    "status": "implemented",
+    "how": "Checks that a code is 6 digits long.",
+    "symbols": [
+      {
+        "id": "x/otp.Verify",
+        "role": "implements",
+        "file": "otp/expiry.go",
+        "lines": [
+          3,
+          5
+        ],
+        "fingerprint": "4a39ebb095a504518b1a45b6cf0d6f284489f8ed1d70cf0bc8c8ca91f3e543a5"
+      },
+      {
+        "id": "x/otp.TestVerify",
+        "role": "verifies",
+        "file": "otp/expiry_test.go",
+        "lines": [
+          3,
+          3
+        ],
+        "fingerprint": "0d51eb2f43fb5824c6ef798258ad09ebbd83e121c10c04525109b1a7a44d1921"
+      }
+    ]
+  }
+]

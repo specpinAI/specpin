@@ -265,6 +265,27 @@ func TestDocLinkSetHelpers(t *testing.T) {
 	}
 }
 
+func TestDecisionsAppendAndRead(t *testing.T) {
+	st, _, _ := Init(t.TempDir(), AgentConfig{})
+	if decs, err := st.Decisions(); err != nil || decs != nil {
+		t.Fatalf("a missing log should read as nil, not an error: %v %v", decs, err)
+	}
+	if err := st.AppendDecision(Decision{At: t0, By: "Aashish", Kind: "approve_links", Doc: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendDecision(Decision{At: t0, By: "Aashish", Kind: "ack", Doc: "a", Req: "O-1",
+		Symbols: []FingerprintChange{{ID: "x.F", From: "aaa", To: "bbb"}}, Note: "test-only change"}); err != nil {
+		t.Fatal(err)
+	}
+	decs, err := st.Decisions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decs) != 2 || decs[0].Kind != "approve_links" || decs[1].Kind != "ack" || decs[1].Symbols[0].To != "bbb" {
+		t.Fatalf("got %+v", decs)
+	}
+}
+
 func TestSetParent(t *testing.T) {
 	st, _, _ := Init(t.TempDir(), AgentConfig{})
 	st.Import([]byte("# A\none"), "a", "A", "functional", "a.md", t0)
