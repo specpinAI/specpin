@@ -1,0 +1,4 @@
+Matched the existing doc "Passwordless login" by title.
+Imported a new version of passwordless-login: v2. The baseline stays v1 until you approve.
+
+Next: specpin tag passwordless-login

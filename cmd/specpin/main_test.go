@@ -86,6 +86,87 @@ func TestCLIFlow(t *testing.T) {
 	}
 }
 
+// TestImportMatchesByTitle covers the Notion re-export case H2 exists
+// for: a page exported twice lands in different files with unrelated
+// names, but the same title, and should still be one doc. v1 must be
+// approved first, or the second import would just replace its unapproved
+// draft instead of adding a version.
+func TestImportMatchesByTitle(t *testing.T) {
+	repo := testrepo.New(t)
+	repo.Write("main.go", "package main\n")
+	repo.Commit("first")
+	repo.Chdir(t)
+	now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }
+
+	sh := func(args ...string) string {
+		t.Helper()
+		var out, errb bytes.Buffer
+		if err := run(args, &out, &errb); err != nil {
+			t.Fatalf("specpin %v: %v\n%s%s", args, err, out.String(), errb.String())
+		}
+		return out.String()
+	}
+	sh("init")
+
+	cfgPath := filepath.Join(repo.Dir, ".specpin", "config.json")
+	var cfg map[string]any
+	b, _ := os.ReadFile(cfgPath)
+	json.Unmarshal(b, &cfg)
+	reply := `{"requirements":[{"id":"O-1","kind":"outcome","text":"A customer can sign in with a 6-digit code.","quote":"A customer can sign in with a 6-digit code","section":"Outcomes"}]}`
+	cfg["agent"] = map[string]any{"name": "claude", "command": agenttest.Command(t, reply)}
+	b, _ = json.Marshal(cfg)
+	os.WriteFile(cfgPath, b, 0o644)
+
+	dir := t.TempDir()
+	v1 := filepath.Join(dir, "Passwordless login.md")
+	v2 := filepath.Join(dir, "export-2026-12-09-passwordless.md")
+	os.WriteFile(v1, []byte("# Passwordless login\n\n## Outcomes\n\n- A customer can sign in with a 6-digit code.\n"), 0o644)
+	os.WriteFile(v2, []byte("# Passwordless login\n\n## Outcomes\n\n- A customer can sign in with a 6-digit code.\n- A code expires after 5 minutes.\n"), 0o644)
+
+	checkGolden(t, "import_matches_by_title_v1", sh("import", v1))
+	sh("tag", "passwordless-login")
+	checkGolden(t, "import_matches_by_title_approve", sh("approve", "passwordless-login"))
+	checkGolden(t, "import_matches_by_title_v2", sh("import", v2))
+	checkGolden(t, "import_matches_by_title_docs", sh("docs"))
+}
+
+// TestImportNewFlag checks that --new opts out of title matching.
+func TestImportNewFlag(t *testing.T) {
+	repo := testrepo.New(t)
+	repo.Write("main.go", "package main\n")
+	repo.Commit("first")
+	repo.Chdir(t)
+	now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }
+
+	if err := run([]string{"init"}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	v1 := filepath.Join(dir, "Passwordless login.md")
+	v2 := filepath.Join(dir, "export-2026-12-09-passwordless.md")
+	os.WriteFile(v1, []byte("# Passwordless login\n\nA customer signs in with a code.\n"), 0o644)
+	os.WriteFile(v2, []byte("# Passwordless login\n\nA different document, same title.\n"), 0o644)
+
+	var out bytes.Buffer
+	if err := run([]string{"import", v1}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := run([]string{"import", v2, "--new"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "Matched the existing doc") {
+		t.Fatalf("--new should not match by title:\n%s", out.String())
+	}
+	out.Reset()
+	if err := run([]string{"docs"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(out.String(), "Passwordless login"); n != 2 {
+		t.Fatalf("want 2 separate docs titled Passwordless login, got:\n%s", out.String())
+	}
+}
+
 const fakeReply = "Here are the requirements:\n```json\n" + `{"requirements":[
  {"id":"O-1","kind":"outcome","text":"A customer signs in with a phone number and a 6-digit code.","quote":"A customer can sign in with only their phone number and a 6-digit code","section":"Outcomes"},
  {"id":"O-2","kind":"outcome","text":"Codes stop working 5 minutes after they are sent.","quote":"Codes stop working 5 minutes after they are sent","section":"Outcomes"},

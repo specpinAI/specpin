@@ -173,9 +173,16 @@ func (s *Store) Source(hash string) ([]byte, error) {
 
 var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
+// notionIDRe matches a trailing 32-character hex Notion page ID, with an
+// optional single space or dash before it, so re-exporting a page under a
+// new ID still slugifies to the same name.
+var notionIDRe = regexp.MustCompile(`(?i)[ -]?[0-9a-f]{32}$`)
+
 // Slugify turns a title or file name into a doc slug.
 func Slugify(s string) string {
-	s = strings.ToLower(strings.TrimSuffix(s, filepath.Ext(s)))
+	s = strings.TrimSuffix(s, filepath.Ext(s))
+	s = notionIDRe.ReplaceAllString(s, "")
+	s = strings.ToLower(s)
 	var b strings.Builder
 	dash := false
 	for _, r := range s {

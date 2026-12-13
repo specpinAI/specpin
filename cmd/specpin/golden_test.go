@@ -13,6 +13,17 @@ import (
 // after a deliberate output change. Read the diff before committing it.
 var updateGolden = flag.Bool("update", false, "update golden files in testdata/golden")
 
+// pkgDir is this package's directory, captured before any test can chdir
+// into a throwaway repo (several tests do, to run the CLI there).
+// testdata/golden is always resolved relative to this, never to cwd.
+var pkgDir = func() string {
+	wd, err := os.Getwd()
+	if err != nil {
+		panic(err)
+	}
+	return wd
+}()
+
 var shaRe = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
 
 // dateRe matches the "2 Jan 2006" style dates this CLI prints (see
@@ -35,7 +46,7 @@ func checkGolden(t *testing.T, name, got string, scrub ...string) {
 	got = shaRe.ReplaceAllString(got, "<sha>")
 	got = dateRe.ReplaceAllString(got, "<date>")
 
-	path := filepath.Join("testdata", "golden", name+".txt")
+	path := filepath.Join(pkgDir, "testdata", "golden", name+".txt")
 	if *updateGolden {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)

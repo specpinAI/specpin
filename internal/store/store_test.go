@@ -100,3 +100,22 @@ func TestSlugify(t *testing.T) {
 		}
 	}
 }
+
+func TestSlugifyStripsNotionID(t *testing.T) {
+	cases := map[string]string{
+		"Passwordless login 9f8e7d6c5b4a4f3e8d2c1b0a9f8e7d6c.md": "passwordless-login",
+		"Passwordless login-9f8e7d6c5b4a4f3e8d2c1b0a9f8e7d6c.md": "passwordless-login",
+		"Passwordless login 9F8E7D6C5B4A4F3E8D2C1B0A9F8E7D6C.md": "passwordless-login",
+	}
+	for in, want := range cases {
+		if got := Slugify(in); got != want {
+			t.Errorf("Slugify(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSlugifyKeepsShortHex(t *testing.T) {
+	if got := Slugify("release cafe.md"); got != "release-cafe" {
+		t.Errorf("Slugify(%q) = %q, want %q", "release cafe.md", got, "release-cafe")
+	}
+}

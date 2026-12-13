@@ -148,9 +148,10 @@ func open() (*store.Store, error) {
 
 func cmdImport(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
-	slug := fs.String("doc", "", "doc name (default: from the file name)")
+	slug := fs.String("doc", "", "doc name (default: from the file name, or matched by title)")
 	title := fs.String("title", "", "doc title (default: first heading)")
 	kind := fs.String("kind", "functional", "what the doc is: roadmap, functional, design, limits, other")
+	isNew := fs.Bool("new", false, "create a new doc even if the title matches an existing one")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -166,11 +167,19 @@ func cmdImport(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if *title == "" {
+		*title = firstHeading(string(data), store.Slugify(filepath.Base(pos[0])))
+	}
 	if *slug == "" {
 		*slug = store.Slugify(filepath.Base(pos[0]))
-	}
-	if *title == "" {
-		*title = firstHeading(string(data), *slug)
+		if !*isNew {
+			if m, err := matchByTitle(st, *title); err != nil {
+				return err
+			} else if m != "" && m != *slug {
+				fmt.Fprintf(out, "Matched the existing doc %q by title.\n", *title)
+				*slug = m
+			}
+		}
 	}
 	abs, _ := filepath.Abs(pos[0])
 	res, err := st.Import(data, *slug, *title, *kind, abs, now())
@@ -191,6 +200,28 @@ func cmdImport(args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "\nNext: specpin tag %s\n", *slug)
 	return nil
+}
+
+// matchByTitle returns the slug of an existing doc whose title matches,
+// case-insensitively and with whitespace collapsed, or "" if none does.
+// This is how a re-exported Notion page (new file name, same title) lands
+// back on the same doc instead of creating a new one.
+func matchByTitle(st *store.Store, title string) (string, error) {
+	docs, err := st.Docs()
+	if err != nil {
+		return "", err
+	}
+	want := normalizeTitle(title)
+	for _, d := range docs {
+		if normalizeTitle(d.Title) == want {
+			return d.Slug, nil
+		}
+	}
+	return "", nil
+}
+
+func normalizeTitle(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
 }
 
 func firstHeading(text, fallback string) string {
