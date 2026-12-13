@@ -1,0 +1,3 @@
+Doc, v1: approved <date> at commit <sha> (uncommitted changes)
+
+  O-1  A customer can sign in with a 6-digit code.

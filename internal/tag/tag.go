@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"specpin.dev/specpin/internal/gitx"
 	"specpin.dev/specpin/internal/store"
 )
 
@@ -195,10 +196,16 @@ func split(id string) (string, int) {
 	return m[1], n
 }
 
+// ErrDirty means the work tree has uncommitted changes, so the commit
+// being recorded does not actually reflect what's on disk.
+var ErrDirty = errors.New("you have uncommitted changes, so the code is not at any commit yet. Commit or stash them, or pass --dirty to approve anyway")
+
 // Approve makes the latest tagged version the baseline and records the
 // commit the code is at. It refuses if tagging left suspected renumbers
-// unresolved, unless acceptRenumbers is true.
-func Approve(st *store.Store, slug, commit string, acceptRenumbers bool, now time.Time) (*store.Version, error) {
+// unresolved (unless acceptRenumbers is true) or if the work tree has
+// uncommitted changes (unless allowDirty is true, in which case the
+// version is recorded as dirty).
+func Approve(st *store.Store, slug, commit string, acceptRenumbers, allowDirty bool, now time.Time) (*store.Version, error) {
 	d, err := st.Doc(slug)
 	if err != nil {
 		return nil, err
@@ -211,6 +218,13 @@ func Approve(st *store.Store, slug, commit string, acceptRenumbers bool, now tim
 		return nil, fmt.Errorf("%s v%d is already approved", slug, v.N)
 	case v.Status != store.Tagged:
 		return nil, fmt.Errorf("%s v%d has no requirements yet; run `specpin tag %s` first", slug, v.N, slug)
+	}
+	dirty, err := gitx.Dirty(st.Root)
+	if err != nil {
+		return nil, err
+	}
+	if dirty && !allowDirty {
+		return nil, ErrDirty
 	}
 	if !acceptRenumbers {
 		suspects, err := st.Suspects(slug, v.N)
@@ -226,6 +240,6 @@ func Approve(st *store.Store, slug, commit string, acceptRenumbers bool, now tim
 		}
 	}
 	t := now.UTC()
-	v.Status, v.ApprovedAt, v.BaselineCommit = store.Approved, &t, commit
+	v.Status, v.ApprovedAt, v.BaselineCommit, v.Dirty = store.Approved, &t, commit, dirty
 	return v, st.SaveDoc(d)
 }

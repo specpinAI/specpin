@@ -434,6 +434,9 @@ func describe(v *store.Version) string {
 		if v.BaselineCommit != "" {
 			s += " at commit " + v.BaselineCommit[:min(7, len(v.BaselineCommit))]
 		}
+		if v.Dirty {
+			s += " (uncommitted changes)"
+		}
 		return s
 	case store.Tagged:
 		return "tagged by " + displayName(v.TaggedBy) + ", waiting for approval"
@@ -444,6 +447,7 @@ func describe(v *store.Version) string {
 func cmdApprove(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
 	acceptRenumbers := fs.Bool("accept-renumbers", false, "approve even though a requirement looks renumbered rather than kept stable")
+	dirty := fs.Bool("dirty", false, "approve even though the work tree has uncommitted changes")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -456,14 +460,17 @@ func cmdApprove(args []string, out io.Writer) error {
 		return err
 	}
 	commit := gitx.Head(st.Root)
-	v, err := tag.Approve(st, pos[0], commit, *acceptRenumbers, now())
+	v, err := tag.Approve(st, pos[0], commit, *acceptRenumbers, *dirty, now())
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%s v%d is now the baseline.", pos[0], v.N)
-	if commit == "" {
+	switch {
+	case commit == "":
 		fmt.Fprint(out, " The repo has no commits yet, so it is not tied to one.")
-	} else {
+	case v.Dirty:
+		fmt.Fprintf(out, " The code was at commit %s (uncommitted changes).", commit[:7])
+	default:
 		fmt.Fprintf(out, " The code was at commit %s.", commit[:7])
 	}
 	fmt.Fprintln(out)
@@ -489,6 +496,9 @@ func cmdDocs(out io.Writer) error {
 		base := "none yet"
 		if b := d.Baseline(); b != nil {
 			base = fmt.Sprintf("v%d", b.N)
+			if b.Dirty {
+				base += " (uncommitted changes)"
+			}
 		}
 		latest := "-"
 		if l := d.Latest(); l != nil && l.Status != store.Approved {

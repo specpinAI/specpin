@@ -8,13 +8,19 @@ import (
 	"time"
 
 	"specpin.dev/specpin/internal/store"
+	"specpin.dev/specpin/internal/testrepo"
 )
 
 var t0 = time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 
+// newStore gives Approve a real (clean) git repo to check with
+// gitx.Dirty, since specpin always runs inside one in practice.
 func newStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, _, err := store.Init(t.TempDir(), store.AgentConfig{Name: "fake"})
+	r := testrepo.New(t)
+	r.Write(".gitkeep", "")
+	r.Commit("initial commit")
+	st, _, err := store.Init(r.Dir, store.AgentConfig{Name: "fake"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +93,7 @@ func TestReimportKeepsIDsStable(t *testing.T) {
 	if _, err := Accept(st, "login", v1Reply, "you", t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Approve(st, "login", "abc1234def", false, t0); err != nil {
+	if _, err := Approve(st, "login", "abc1234def", false, false, t0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -155,7 +161,7 @@ func TestReimportKeepsIDsStable(t *testing.T) {
 	}
 
 	// Approving v2 retires NFR-1 for good.
-	if _, err := Approve(st, "login", "fff9999", false, t0); err != nil {
+	if _, err := Approve(st, "login", "fff9999", false, false, t0); err != nil {
 		t.Fatal(err)
 	}
 	st.Import([]byte("# Passwordless login\n- Codes are encrypted at rest."), "login", "", "functional", "x", t0)
@@ -171,7 +177,7 @@ func TestReimportKeepsIDsStable(t *testing.T) {
 func TestApproveNeedsTaggedVersion(t *testing.T) {
 	st := newStore(t)
 	st.Import([]byte("# D\n- x"), "d", "D", "functional", "x", t0)
-	if _, err := Approve(st, "d", "abc", false, t0); err == nil || !strings.Contains(err.Error(), "specpin tag d") {
+	if _, err := Approve(st, "d", "abc", false, false, t0); err == nil || !strings.Contains(err.Error(), "specpin tag d") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -203,7 +209,7 @@ func TestSuspectedRenumberGoesBackToAgent(t *testing.T) {
 	if _, err := Accept(st, "login", v1Reply, "you", t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Approve(st, "login", "abc1234def", false, t0); err != nil {
+	if _, err := Approve(st, "login", "abc1234def", false, false, t0); err != nil {
 		t.Fatal(err)
 	}
 	st.Import(mustRead(t, "../../examples/passwordless-login-v2.md"), "login", "", "functional", "x", t0.Add(24*time.Hour))
@@ -250,7 +256,7 @@ func TestSuspectedRenumberBlocksApprove(t *testing.T) {
 	if _, err := Accept(st, "login", v1Reply, "you", t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Approve(st, "login", "abc1234def", false, t0); err != nil {
+	if _, err := Approve(st, "login", "abc1234def", false, false, t0); err != nil {
 		t.Fatal(err)
 	}
 	st.Import(mustRead(t, "../../examples/passwordless-login-v2.md"), "login", "", "functional", "x", t0.Add(24*time.Hour))
@@ -272,11 +278,11 @@ func TestSuspectedRenumberBlocksApprove(t *testing.T) {
 		t.Fatalf("want a suspect O-4/O-6, got %v", res.Suspects)
 	}
 
-	_, err = Approve(st, "login", "fff9999", false, t0.Add(24*time.Hour))
+	_, err = Approve(st, "login", "fff9999", false, false, t0.Add(24*time.Hour))
 	if err == nil || !strings.Contains(err.Error(), "O-4 and O-6") {
 		t.Fatalf("approve should refuse naming the suspects, got %v", err)
 	}
-	if _, err := Approve(st, "login", "fff9999", true, t0.Add(24*time.Hour)); err != nil {
+	if _, err := Approve(st, "login", "fff9999", true, false, t0.Add(24*time.Hour)); err != nil {
 		t.Fatalf("--accept-renumbers should let it through: %v", err)
 	}
 }

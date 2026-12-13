@@ -18,6 +18,15 @@ import (
 var ErrNotRepo = errors.New("not inside a git repository")
 
 func run(dir string, args ...string) (string, error) {
+	out, err := runRaw(dir, args...)
+	return strings.TrimSpace(out), err
+}
+
+// runRaw is like run but does not trim the output. Some formats (git
+// status --porcelain's leading status columns, for one) carry meaning in
+// leading whitespace that TrimSpace would silently eat from the first
+// line.
+func runRaw(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	var out, errb bytes.Buffer
@@ -25,7 +34,7 @@ func run(dir string, args ...string) (string, error) {
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
 	}
-	return strings.TrimSpace(out.String()), nil
+	return out.String(), nil
 }
 
 // Root returns the top of the work tree that contains dir.
@@ -44,6 +53,42 @@ func Head(dir string) string {
 		return ""
 	}
 	return out
+}
+
+// Dirty reports whether any tracked file (other than .specpin/) has
+// uncommitted changes. Untracked files are ignored: a baseline only needs
+// the code it's about to be committed, and most repos always have some
+// untracked scratch file lying around.
+func Dirty(root string) (bool, error) {
+	out, err := runRaw(root, "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if len(line) < 4 {
+			continue
+		}
+		path := strings.TrimSpace(line[3:])
+		path = strings.Trim(path, `"`)
+		if old, new, ok := strings.Cut(path, " -> "); ok {
+			// a rename: "old -> new"; either side outside .specpin counts.
+			if isSpecpinPath(old) && isSpecpinPath(new) {
+				continue
+			}
+			return true, nil
+		}
+		if isSpecpinPath(path) {
+			continue
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func isSpecpinPath(path string) bool {
+	path = strings.Trim(path, `"`)
+	return path == ".specpin" || strings.HasPrefix(path, ".specpin/")
 }
 
 // Exclude adds pattern to the repo's local exclude file (.git/info/exclude),

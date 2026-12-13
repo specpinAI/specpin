@@ -167,6 +167,92 @@ func TestImportNewFlag(t *testing.T) {
 	}
 }
 
+func TestApproveRefusesDirty(t *testing.T) {
+	repo := testrepo.New(t)
+	repo.Write("main.go", "package main\n")
+	repo.Commit("first")
+	repo.Chdir(t)
+	now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }
+
+	sh := func(args ...string) string {
+		t.Helper()
+		var out, errb bytes.Buffer
+		if err := run(args, &out, &errb); err != nil {
+			t.Fatalf("specpin %v: %v\n%s%s", args, err, out.String(), errb.String())
+		}
+		return out.String()
+	}
+	sh("init")
+
+	cfgPath := filepath.Join(repo.Dir, ".specpin", "config.json")
+	var cfg map[string]any
+	b, _ := os.ReadFile(cfgPath)
+	json.Unmarshal(b, &cfg)
+	reply := `{"requirements":[{"id":"O-1","kind":"outcome","text":"A customer can sign in with a 6-digit code.","quote":"A customer can sign in with a 6-digit code"}]}`
+	cfg["agent"] = map[string]any{"name": "claude", "command": agenttest.Command(t, reply)}
+	b, _ = json.Marshal(cfg)
+	os.WriteFile(cfgPath, b, 0o644)
+
+	doc := filepath.Join(t.TempDir(), "doc.md")
+	os.WriteFile(doc, []byte("# Doc\n\n- A customer can sign in with a 6-digit code.\n"), 0o644)
+	sh("import", doc)
+	sh("tag", "doc")
+
+	// Dirty a tracked file without committing it.
+	repo.Write("main.go", "package main\n// uncommitted\n")
+
+	var out bytes.Buffer
+	err := run([]string{"approve", "doc"}, &out, &out)
+	if err == nil {
+		t.Fatal("approve should refuse on a dirty tree")
+	}
+	checkGolden(t, "approve_refuses_dirty", err.Error())
+}
+
+func TestApproveDirtyFlagRecords(t *testing.T) {
+	repo := testrepo.New(t)
+	repo.Write("main.go", "package main\n")
+	repo.Commit("first")
+	repo.Chdir(t)
+	now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }
+
+	sh := func(args ...string) string {
+		t.Helper()
+		var out, errb bytes.Buffer
+		if err := run(args, &out, &errb); err != nil {
+			t.Fatalf("specpin %v: %v\n%s%s", args, err, out.String(), errb.String())
+		}
+		return out.String()
+	}
+	sh("init")
+
+	cfgPath := filepath.Join(repo.Dir, ".specpin", "config.json")
+	var cfg map[string]any
+	b, _ := os.ReadFile(cfgPath)
+	json.Unmarshal(b, &cfg)
+	reply := `{"requirements":[{"id":"O-1","kind":"outcome","text":"A customer can sign in with a 6-digit code.","quote":"A customer can sign in with a 6-digit code"}]}`
+	cfg["agent"] = map[string]any{"name": "claude", "command": agenttest.Command(t, reply)}
+	b, _ = json.Marshal(cfg)
+	os.WriteFile(cfgPath, b, 0o644)
+
+	doc := filepath.Join(t.TempDir(), "doc.md")
+	os.WriteFile(doc, []byte("# Doc\n\n- A customer can sign in with a 6-digit code.\n"), 0o644)
+	sh("import", doc)
+	sh("tag", "doc")
+	repo.Write("main.go", "package main\n// uncommitted\n")
+
+	checkGolden(t, "approve_dirty_flag", sh("approve", "doc", "--dirty"))
+
+	docJSON, err := os.ReadFile(filepath.Join(repo.Dir, ".specpin", "docs", "doc", "doc.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(docJSON), `"dirty": true`) {
+		t.Fatalf("doc.json should record dirty: true:\n%s", docJSON)
+	}
+	checkGolden(t, "approve_dirty_flag_show", sh("show", "doc"))
+}
+
 const fakeReply = "Here are the requirements:\n```json\n" + `{"requirements":[
  {"id":"O-1","kind":"outcome","text":"A customer signs in with a phone number and a 6-digit code.","quote":"A customer can sign in with only their phone number and a 6-digit code","section":"Outcomes"},
  {"id":"O-2","kind":"outcome","text":"Codes stop working 5 minutes after they are sent.","quote":"Codes stop working 5 minutes after they are sent","section":"Outcomes"},
