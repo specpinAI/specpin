@@ -38,7 +38,8 @@ const (
 type Symbol struct {
 	ID          string `json:"id"`
 	Kind        Kind   `json:"kind"`
-	File        string `json:"file"` // repo-relative, forward slashes
+	Package     string `json:"package"` // the symbol's import path, without its own name
+	File        string `json:"file"`    // repo-relative, forward slashes
 	StartLine   int    `json:"start_line"`
 	EndLine     int    `json:"end_line"`
 	IsTest      bool   `json:"is_test"`
@@ -345,7 +346,7 @@ func parseFile(p string, data []byte, roots []modRoot) fileResult {
 		return fset.Position(start).Line, fset.Position(end).Line
 	}
 	add := func(id string, kind Kind, start, end token.Pos, sig, doc, fp string) {
-		s := Symbol{ID: id, Kind: kind, File: p, IsTest: isTest, Signature: sig, Doc: doc, Fingerprint: fp}
+		s := Symbol{ID: id, Kind: kind, Package: importPath, File: p, IsTest: isTest, Signature: sig, Doc: doc, Fingerprint: fp}
 		s.StartLine, s.EndLine = lines(start, end)
 		symbols = append(symbols, s)
 		src[id] = text(start, end)
@@ -369,7 +370,7 @@ func parseFile(p string, data []byte, roots []modRoot) fileResult {
 						continue
 					}
 					id := importPath + "." + ts.Name.Name
-					add(id, KindType, ts.Pos(), ts.End(), typeSignature(ts), firstDocLine(ts.Doc), fingerprintType(ts))
+					add(id, KindType, ts.Pos(), ts.End(), typeSignature(ts), firstDocLine(docOf(ts.Doc, d.Doc)), fingerprintType(ts))
 				}
 			case token.CONST, token.VAR:
 				kind := KindConst
@@ -392,12 +393,13 @@ func parseFile(p string, data []byte, roots []modRoot) fileResult {
 						fpSpec = &cp
 					}
 					sig := truncate(strings.TrimSpace(printNode(fpSpec)), 200)
+					doc := firstDocLine(docOf(vs.Doc, d.Doc))
 					for _, name := range vs.Names {
 						if name.Name == "_" {
 							continue
 						}
 						id := importPath + "." + name.Name
-						add(id, kind, vs.Pos(), vs.End(), sig, firstDocLine(vs.Doc), fingerprintValue(fpSpec, name))
+						add(id, kind, vs.Pos(), vs.End(), sig, doc, fingerprintValue(fpSpec, name))
 					}
 				}
 			}

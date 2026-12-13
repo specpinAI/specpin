@@ -42,6 +42,18 @@ func receiverTypeName(expr ast.Expr) string {
 	}
 }
 
+// docOf returns a spec's own doc comment, or -- since a single
+// (ungrouped) declaration's comment attaches to the surrounding GenDecl,
+// not the one spec inside it, and a grouped declaration's leading
+// comment does too when no individual line has its own -- its
+// surrounding GenDecl's doc comment instead.
+func docOf(specDoc, declDoc *ast.CommentGroup) *ast.CommentGroup {
+	if specDoc != nil {
+		return specDoc
+	}
+	return declDoc
+}
+
 func firstDocLine(cg *ast.CommentGroup) string {
 	if cg == nil {
 		return ""

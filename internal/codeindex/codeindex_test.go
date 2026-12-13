@@ -276,6 +276,21 @@ func TestDeterministicOrder(t *testing.T) {
 	}
 }
 
+func TestPackageField(t *testing.T) {
+	ix, err := Build(fixtureMod1, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, ok := ix.Lookup("example.com/app/otp.Service.Verify")
+	if !ok || s.Package != "example.com/app/otp" {
+		t.Fatalf("got %+v", s)
+	}
+	s, ok = ix.Lookup("example.com/app/otp_test.TestExpiry")
+	if !ok || s.Package != "example.com/app/otp_test" {
+		t.Fatalf("got %+v", s)
+	}
+}
+
 func TestByFingerprintAndSource(t *testing.T) {
 	root := writeModule(t, map[string]string{
 		"go.mod": "module x\n\ngo 1.22\n",
@@ -357,6 +372,65 @@ func TestOptionsPathsFiltersIndexing(t *testing.T) {
 	}
 	if _, ok := byID["x/b/c.C"]; !ok {
 		t.Error("x/b/c.C (a subdirectory of an allowed path) should have been included")
+	}
+}
+
+func TestOutlineRespectsBudget(t *testing.T) {
+	ix, err := Build(fixtureMod1, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range []int{50, 500, 5000} {
+		out := Outline(ix, OutlineOptions{Budget: budget})
+		if n := len([]rune(out)); n > budget {
+			t.Errorf("budget %d: got %d runes", budget, n)
+		}
+	}
+}
+
+func TestOutlineRanksRelevantSymbolsFirst(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"// codeTTL sets how long a code stays valid before it must expire.\n" +
+			"const codeTTL = 5\n\n" +
+			"// Verify checks whether a code is about to expire.\n" +
+			"func Verify() bool { return true }\n\n" +
+			"// Unrelated does something else entirely.\n" +
+			"func Unrelated() bool { return false }\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := Outline(ix, OutlineOptions{Requirements: []string{"codes expire after 5 minutes"}})
+
+	idx := func(id string) int {
+		i := strings.Index(out, "\n"+id+":\n")
+		if i < 0 {
+			t.Fatalf("body for %s not found in outline:\n%s", id, out)
+		}
+		return i
+	}
+	unrelated := idx("x.Unrelated")
+	if got := idx("x.codeTTL"); got >= unrelated {
+		t.Errorf("codeTTL's body should rank before Unrelated's")
+	}
+	if got := idx("x.Verify"); got >= unrelated {
+		t.Errorf("Verify's body should rank before Unrelated's")
+	}
+}
+
+func TestOutlineDeterministic(t *testing.T) {
+	ix, err := Build(fixtureMod1, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := OutlineOptions{Requirements: []string{"code expires after 5 minutes"}}
+	a := Outline(ix, opts)
+	b := Outline(ix, opts)
+	if a != b {
+		t.Fatal("two calls with the same input produced different output")
 	}
 }
 
