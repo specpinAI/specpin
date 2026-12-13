@@ -19,8 +19,13 @@ import (
 
 // Presets are the commands `specpin init --agent` knows by name.
 // Check them against your installed CLI: flags change between versions.
+//
+// Each preset is checked against docs/decisions/0002-agent-commands.md.
 var Presets = map[string][]string{
-	"claude": {"claude", "-p"},
+	// -p/--print: non-interactive, reads the prompt on stdin, prints the
+	// reply and exits; no TTY is required. --tools "": the agent gets no
+	// tools at all (tagging and linking only need text in, JSON out).
+	"claude": {"claude", "-p", "--tools", ""},
 	"codex":  {"codex", "exec", "-"},
 }
 

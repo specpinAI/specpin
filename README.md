@@ -72,8 +72,8 @@ A doc has at most one unapproved version. Importing again before you approve rep
 
 | Agent | Command | Prompt goes in on |
 |---|---|---|
-| Claude Code | `claude -p` | stdin |
-| Codex | `codex exec -` | stdin |
+| Claude Code | `claude -p --tools ""` | stdin |
+| Codex | `codex exec -` | stdin (not yet verified, see [docs/decisions/0002](docs/decisions/0002-agent-commands.md)) |
 
 Any CLI that reads a prompt on stdin and prints the reply works. Edit `agent.command` to use another. Check the flags against your installed version.
 
