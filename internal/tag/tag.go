@@ -59,6 +59,7 @@ type Result struct {
 	Reqs     []store.Requirement
 	Changes  []Change // against the baseline; nil when there is none
 	Problems []Problem
+	Suspects []store.Suspect // removed/added pairs that look like a renumber
 	Attempts int
 }
 
@@ -111,22 +112,35 @@ func tag(st *store.Store, slug string, respond Respond, agentName string, now ti
 		} else {
 			res.Problems = Validate(reqs, string(src), prev, ever)
 		}
-		if len(res.Problems) == 0 {
-			res.Reqs = sortReqs(reqs)
-			break
+		if len(res.Problems) > 0 {
+			var fix strings.Builder
+			fix.WriteString(base)
+			fix.WriteString("\n\nYour previous reply was rejected for these reasons. Reply again with the complete corrected JSON:\n")
+			for _, p := range res.Problems {
+				fix.WriteString("- " + p.String() + "\n")
+			}
+			prompt = fix.String()
+			continue
 		}
-		var fix strings.Builder
-		fix.WriteString(base)
-		fix.WriteString("\n\nYour previous reply was rejected for these reasons. Reply again with the complete corrected JSON:\n")
-		for _, p := range res.Problems {
-			fix.WriteString("- " + p.String() + "\n")
+
+		sorted := sortReqs(reqs)
+		var suspects []store.Suspect
+		if prev != nil {
+			suspects = SuspectRenumbers(prev, sorted)
 		}
-		prompt = fix.String()
+		if len(suspects) > 0 && res.Attempts < attempts {
+			// Not a hard error: give the agent one chance to confirm or
+			// fix it before accepting the tagging with suspects noted.
+			prompt = suspectPrompt(base, suspects)
+			continue
+		}
+		res.Reqs, res.Suspects = sorted, suspects
+		break
 	}
 	if len(res.Problems) > 0 {
 		return res, ErrRejected
 	}
-	if err := st.SaveRequirements(slug, v.N, res.Reqs); err != nil {
+	if err := st.SaveRequirements(slug, v.N, res.Reqs, res.Suspects); err != nil {
 		return nil, err
 	}
 	t := now.UTC()
@@ -145,6 +159,16 @@ func tag(st *store.Store, slug string, respond Respond, agentName string, now ti
 func Accept(st *store.Store, slug, reply, by string, now time.Time) (*Result, error) {
 	// One attempt: there is no agent to ask for a correction.
 	return tag(st, slug, func(string) (string, error) { return reply, nil }, by, now, 1)
+}
+
+func suspectPrompt(base string, suspects []store.Suspect) string {
+	var b strings.Builder
+	b.WriteString(base)
+	b.WriteString("\n\nCheck these before replying again. If a requirement is really the same as before, just reworded, keep its old ID instead of giving it a new one:\n")
+	for _, s := range suspects {
+		fmt.Fprintf(&b, "- %s and %s look like the same requirement; if they are, keep %s\n", s.Old, s.New, s.Old)
+	}
+	return b.String()
 }
 
 func sortReqs(reqs []store.Requirement) []store.Requirement {
@@ -172,8 +196,9 @@ func split(id string) (string, int) {
 }
 
 // Approve makes the latest tagged version the baseline and records the
-// commit the code is at.
-func Approve(st *store.Store, slug, commit string, now time.Time) (*store.Version, error) {
+// commit the code is at. It refuses if tagging left suspected renumbers
+// unresolved, unless acceptRenumbers is true.
+func Approve(st *store.Store, slug, commit string, acceptRenumbers bool, now time.Time) (*store.Version, error) {
 	d, err := st.Doc(slug)
 	if err != nil {
 		return nil, err
@@ -186,6 +211,19 @@ func Approve(st *store.Store, slug, commit string, now time.Time) (*store.Versio
 		return nil, fmt.Errorf("%s v%d is already approved", slug, v.N)
 	case v.Status != store.Tagged:
 		return nil, fmt.Errorf("%s v%d has no requirements yet; run `specpin tag %s` first", slug, v.N, slug)
+	}
+	if !acceptRenumbers {
+		suspects, err := st.Suspects(slug, v.N)
+		if err != nil {
+			return nil, err
+		}
+		if len(suspects) > 0 {
+			var names []string
+			for _, s := range suspects {
+				names = append(names, fmt.Sprintf("%s and %s", s.Old, s.New))
+			}
+			return nil, fmt.Errorf("these look like the same requirement, renumbered: %s. If that's right, run `specpin approve %s --accept-renumbers`; otherwise re-tag keeping the old IDs", strings.Join(names, "; "), slug)
+		}
 	}
 	t := now.UTC()
 	v.Status, v.ApprovedAt, v.BaselineCommit = store.Approved, &t, commit

@@ -87,7 +87,7 @@ func TestReimportKeepsIDsStable(t *testing.T) {
 	if _, err := Accept(st, "login", v1Reply, "you", t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Approve(st, "login", "abc1234def", t0); err != nil {
+	if _, err := Approve(st, "login", "abc1234def", false, t0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -155,7 +155,7 @@ func TestReimportKeepsIDsStable(t *testing.T) {
 	}
 
 	// Approving v2 retires NFR-1 for good.
-	if _, err := Approve(st, "login", "fff9999", t0); err != nil {
+	if _, err := Approve(st, "login", "fff9999", false, t0); err != nil {
 		t.Fatal(err)
 	}
 	st.Import([]byte("# Passwordless login\n- Codes are encrypted at rest."), "login", "", "functional", "x", t0)
@@ -171,8 +171,123 @@ func TestReimportKeepsIDsStable(t *testing.T) {
 func TestApproveNeedsTaggedVersion(t *testing.T) {
 	st := newStore(t)
 	st.Import([]byte("# D\n- x"), "d", "D", "functional", "x", t0)
-	if _, err := Approve(st, "d", "abc", t0); err == nil || !strings.Contains(err.Error(), "specpin tag d") {
+	if _, err := Approve(st, "d", "abc", false, t0); err == nil || !strings.Contains(err.Error(), "specpin tag d") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSimilarity(t *testing.T) {
+	if s := Similarity("after 3 wrong codes the account locks", "after 3 wrong codes the account locks"); s != 1 {
+		t.Errorf("identical: got %v, want 1", s)
+	}
+	if s := Similarity("completely different words here", "nothing at all alike"); s != 0 {
+		t.Errorf("disjoint: got %v, want 0", s)
+	}
+	if s := Similarity("after 3 wrong codes the account locks", "after 5 wrong codes the account is locked"); s < 0.6 {
+		t.Errorf("reworded-with-changed-number: got %v, want >= 0.6", s)
+	}
+	// "the" and "is" are stop words; removing them should not change the
+	// comparison between otherwise-identical text.
+	a := Similarity("the account is locked", "account locked")
+	if a != 1 {
+		t.Errorf("stop words should not count: got %v, want 1", a)
+	}
+}
+
+// TestSuspectedRenumberGoesBackToAgent: a careless first reply renumbers
+// O-4 as O-6 with reworded text; the retry prompt should call this out,
+// and once the agent keeps O-4 the result has no suspects.
+func TestSuspectedRenumberGoesBackToAgent(t *testing.T) {
+	st := newStore(t)
+	st.Import(mustRead(t, "../../examples/passwordless-login.md"), "login", "Passwordless login", "functional", "x", t0)
+	if _, err := Accept(st, "login", v1Reply, "you", t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Approve(st, "login", "abc1234def", false, t0); err != nil {
+		t.Fatal(err)
+	}
+	st.Import(mustRead(t, "../../examples/passwordless-login-v2.md"), "login", "", "functional", "x", t0.Add(24*time.Hour))
+
+	renumbered := `{"requirements":[
+ {"id":"O-1","kind":"outcome","text":"A customer signs in with a phone number and a 6-digit code.","quote":"A customer can sign in with only their phone number and a 6-digit code"},
+ {"id":"O-2","kind":"outcome","text":"Codes stop working 5 minutes after they are sent.","quote":"Codes stop working 5 minutes after they are sent"},
+ {"id":"O-3","kind":"outcome","text":"A code works once.","quote":"A code can be used once"},
+ {"id":"O-6","kind":"outcome","text":"After 5 wrong codes the account locks for 15 minutes.","quote":"After 5 wrong codes, the account is locked for 15 minutes"},
+ {"id":"O-5","kind":"outcome","text":"A locked customer gets an SMS saying when they can try again.","quote":"A locked customer gets an SMS telling them when they can try again"},
+ {"id":"LIM-1","kind":"limit","text":"At most one code every 30 seconds per phone number.","quote":"at most one code every 30 seconds to the same phone number"},
+ {"id":"NG-1","kind":"nongoal","text":"Email codes are out of scope.","quote":"Email codes"}
+]}`
+	fixed := strings.Replace(renumbered, `"id":"O-6"`, `"id":"O-4"`, 1)
+
+	calls := 0
+	res, err := Tag(st, "login", func(p string) (string, error) {
+		calls++
+		if calls == 1 {
+			return renumbered, nil
+		}
+		if !strings.Contains(p, "look like the same requirement") {
+			t.Error("the retry prompt should call out the suspected renumber")
+		}
+		return fixed, nil
+	}, "fake", t0.Add(24*time.Hour))
+	if err != nil {
+		t.Fatalf("%v %v", err, res)
+	}
+	if calls != 2 {
+		t.Fatalf("want 2 calls, got %d", calls)
+	}
+	if len(res.Suspects) != 0 {
+		t.Fatalf("want no suspects once O-4 is kept, got %v", res.Suspects)
+	}
+}
+
+// TestSuspectedRenumberBlocksApprove: the agent insists on the renumber
+// twice, so tagging succeeds but flags a suspect; approve refuses unless
+// told to accept it.
+func TestSuspectedRenumberBlocksApprove(t *testing.T) {
+	st := newStore(t)
+	st.Import(mustRead(t, "../../examples/passwordless-login.md"), "login", "Passwordless login", "functional", "x", t0)
+	if _, err := Accept(st, "login", v1Reply, "you", t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Approve(st, "login", "abc1234def", false, t0); err != nil {
+		t.Fatal(err)
+	}
+	st.Import(mustRead(t, "../../examples/passwordless-login-v2.md"), "login", "", "functional", "x", t0.Add(24*time.Hour))
+
+	renumbered := `{"requirements":[
+ {"id":"O-1","kind":"outcome","text":"A customer signs in with a phone number and a 6-digit code.","quote":"A customer can sign in with only their phone number and a 6-digit code"},
+ {"id":"O-2","kind":"outcome","text":"Codes stop working 5 minutes after they are sent.","quote":"Codes stop working 5 minutes after they are sent"},
+ {"id":"O-3","kind":"outcome","text":"A code works once.","quote":"A code can be used once"},
+ {"id":"O-6","kind":"outcome","text":"After 5 wrong codes the account locks for 15 minutes.","quote":"After 5 wrong codes, the account is locked for 15 minutes"},
+ {"id":"O-5","kind":"outcome","text":"A locked customer gets an SMS saying when they can try again.","quote":"A locked customer gets an SMS telling them when they can try again"},
+ {"id":"LIM-1","kind":"limit","text":"At most one code every 30 seconds per phone number.","quote":"at most one code every 30 seconds to the same phone number"},
+ {"id":"NG-1","kind":"nongoal","text":"Email codes are out of scope.","quote":"Email codes"}
+]}`
+	res, err := Tag(st, "login", func(string) (string, error) { return renumbered, nil }, "fake", t0.Add(24*time.Hour))
+	if err != nil {
+		t.Fatalf("tag should succeed with a suspect noted: %v", err)
+	}
+	if len(res.Suspects) != 1 || res.Suspects[0].Old != "O-4" || res.Suspects[0].New != "O-6" {
+		t.Fatalf("want a suspect O-4/O-6, got %v", res.Suspects)
+	}
+
+	_, err = Approve(st, "login", "fff9999", false, t0.Add(24*time.Hour))
+	if err == nil || !strings.Contains(err.Error(), "O-4 and O-6") {
+		t.Fatalf("approve should refuse naming the suspects, got %v", err)
+	}
+	if _, err := Approve(st, "login", "fff9999", true, t0.Add(24*time.Hour)); err != nil {
+		t.Fatalf("--accept-renumbers should let it through: %v", err)
+	}
+}
+
+// TestNoSuspectForRealReplacement: a genuinely dropped requirement and an
+// unrelated new one should never be flagged as a renumber.
+func TestNoSuspectForRealReplacement(t *testing.T) {
+	prev := []store.Requirement{{ID: "NG-1", Text: "Email codes are out of scope."}}
+	cur := []store.Requirement{{ID: "O-9", Text: "Codes expire after 5 minutes."}}
+	if s := SuspectRenumbers(prev, cur); len(s) != 0 {
+		t.Fatalf("want no suspects, got %v", s)
 	}
 }
 

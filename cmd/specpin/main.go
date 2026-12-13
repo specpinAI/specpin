@@ -342,6 +342,12 @@ func report(out io.Writer, slug, who string, res *tag.Result, err error) error {
 	} else {
 		printChanges(out, res.Changes)
 	}
+	if len(res.Suspects) > 0 {
+		fmt.Fprintln(out, "\nCheck these:")
+		for _, s := range res.Suspects {
+			fmt.Fprintf(out, "  %s and %s look like the same requirement, renumbered.\n", s.Old, s.New)
+		}
+	}
 	fmt.Fprintf(out, "\nCheck them with `specpin show %s --quotes`, then run `specpin approve %s`.\n", slug, slug)
 	return nil
 }
@@ -437,6 +443,7 @@ func describe(v *store.Version) string {
 
 func cmdApprove(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
+	acceptRenumbers := fs.Bool("accept-renumbers", false, "approve even though a requirement looks renumbered rather than kept stable")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -449,7 +456,7 @@ func cmdApprove(args []string, out io.Writer) error {
 		return err
 	}
 	commit := gitx.Head(st.Root)
-	v, err := tag.Approve(st, pos[0], commit, now())
+	v, err := tag.Approve(st, pos[0], commit, *acceptRenumbers, now())
 	if err != nil {
 		return err
 	}

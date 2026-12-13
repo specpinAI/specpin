@@ -306,18 +306,35 @@ func (s *Store) reqPath(slug string, n int) string {
 	return filepath.Join(s.docDir(slug), fmt.Sprintf("v%d.json", n))
 }
 
-type reqFile struct {
-	Requirements []Requirement `json:"requirements"`
+// Suspect is a baseline requirement and a newly added one that look like
+// the same requirement under a different ID -- usually a rewording the
+// agent renumbered instead of keeping stable.
+type Suspect struct {
+	Old   string  `json:"old"`
+	New   string  `json:"new"`
+	Score float64 `json:"score"`
 }
 
-func (s *Store) SaveRequirements(slug string, n int, reqs []Requirement) error {
-	return writeJSON(s.reqPath(slug, n), reqFile{Requirements: reqs})
+type reqFile struct {
+	Requirements []Requirement `json:"requirements"`
+	Suspects     []Suspect     `json:"suspects,omitempty"`
+}
+
+func (s *Store) SaveRequirements(slug string, n int, reqs []Requirement, suspects []Suspect) error {
+	return writeJSON(s.reqPath(slug, n), reqFile{Requirements: reqs, Suspects: suspects})
 }
 
 func (s *Store) Requirements(slug string, n int) ([]Requirement, error) {
 	var f reqFile
 	err := readJSON(s.reqPath(slug, n), &f)
 	return f.Requirements, err
+}
+
+// Suspects returns the suspected renumbers recorded for version n, if any.
+func (s *Store) Suspects(slug string, n int) ([]Suspect, error) {
+	var f reqFile
+	err := readJSON(s.reqPath(slug, n), &f)
+	return f.Suspects, err
 }
 
 // IDsEverUsed returns every requirement ID that appears in any stored
