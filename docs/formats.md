@@ -64,6 +64,14 @@ reflects the effective type even when it isn't written out.
         {"id": "example.com/app/otp_test.TestExpiry", "role": "verifies", "file": "otp/expiry_test.go", "lines": [8, 30], "fingerprint": "41aa…"}
       ]
     },
+    {
+      "req": "O-3",
+      "status": "implemented",
+      "how": "Sets the token lifetime in main().",
+      "symbols": [
+        {"id": "example.com/app.main", "role": "implements", "file": "main.go", "lines": [40, 60], "fingerprint": "7bd2…", "sub_lines": [3, 3], "sub_fingerprint": "e014…"}
+      ]
+    },
     {"req": "NG-1", "status": "not_applicable", "how": "Out of scope for this release.", "symbols": []}
   ]
 }
@@ -71,6 +79,24 @@ reflects the effective type even when it isn't written out.
 
 `status` is one of `implemented`, `partial`, `not_implemented`,
 `not_applicable`. `role` is `implements` for code, `verifies` for tests.
+
+`sub_lines` is optional, only meaningful on a `func` or `method` symbol,
+and narrows the link to specific statements inside a larger function --
+useful when only a few lines of a big function actually carry the
+requirement (O-3 above: `main` is lines 40-60, but only line 42 sets the
+token lifetime). It is a 1-indexed, inclusive `[start, end]` pair
+**relative to the symbol's own `lines[0]`**, not an absolute file line:
+line 1 means the symbol's own first line (`func main() {` itself, in
+O-3's example), so `sub_lines: [3, 3]` above means file line 42
+(`lines[0]` is 40, so relative line 3 is `40 + 3 - 1`). Relative, not
+absolute, so the range survives the symbol itself moving to a different
+place in the file -- the same reason `fingerprint` hashes content, not
+position. `sub_fingerprint` is `sub_lines`'s own fingerprint, computed
+the same comment/formatting-tolerant way as `fingerprint`, over just the
+whole statements that range selects (never a partial statement, and
+never anything nested inside an `if`/`for`/`switch`). Drift only flags a
+sub-ranged symbol when `sub_fingerprint` itself changes, not when
+anything else in the function does.
 
 `file`, `lines` and `fingerprint` always come from SpecPin's own code
 index, never from the agent's reply -- an agent's values for these, if
@@ -134,6 +160,22 @@ extended by `specpin verify` (D3) with `generated_at`, `commit` and
             }
           ],
           "explanation": {"verdict": "drifted", "agreed": "Codes stop working after 5 minutes.", "built": "Codes now last 10 minutes.", "why": "codeTTL was changed from 5 to 10 minutes.", "by": "claude", "cached": false}
+        },
+        {
+          "id": "O-3",
+          "text": "A login token is valid for 30 days after it is issued.",
+          "state": "changed",
+          "how": "Sets the token lifetime in main().",
+          "symbols": [
+            {
+              "id": "example.com/app.main",
+              "state": "changed",
+              "file": "main.go",
+              "lines": [40, 60],
+              "sub_lines": [42, 42],
+              "commits": [{"sha": "2f9a7b3…", "author": "Dev M.", "date": "2026-12-14T11:00:00+00:00", "subject": "widen the token lifetime"}]
+            }
+          ]
         }
       ]
     }

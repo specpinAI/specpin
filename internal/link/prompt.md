@@ -17,11 +17,13 @@ Rules:
    - "not_applicable": the requirement is a non-goal with no code that needs to guard it, or otherwise has no code to point to.
 6. Prefer the smallest set of symbols that actually carries the behaviour. Do not list a symbol just because it is nearby.
 7. Do not link `main` or wiring/plumbing code (registering routes, wiring dependencies together) unless the requirement is specifically about that wiring.
+8. If a requirement is really about just a few lines inside a larger func or method (a specific value, assignment or check, not the whole function's behaviour), you may add "sub_lines": [start, end] to that symbol: a 1-indexed, inclusive line range counting from the symbol's own first line as line 1 (so for a func, line 1 is the `func ... {` line itself). This only works on a func or method, and the range must cover one or more whole statements exactly -- never cut through the middle of one. Use this when a requirement names a specific setting buried in a bigger function (a timeout, a limit, a default) rather than the function's behaviour as a whole; leave it out otherwise.
 {{PREVIOUS_LINKS}}
 Reply with JSON only, in this shape, and nothing else:
 
 {"items": [
-  {"req": "O-1", "status": "implemented", "how": "...", "symbols": [{"id": "...", "role": "implements"}, {"id": "...", "role": "verifies"}]}
+  {"req": "O-1", "status": "implemented", "how": "...", "symbols": [{"id": "...", "role": "implements"}, {"id": "...", "role": "verifies"}]},
+  {"req": "O-2", "status": "implemented", "how": "...", "symbols": [{"id": "...", "role": "implements", "sub_lines": [3, 3]}]}
 ]}
 
 Document: {{TITLE}}
