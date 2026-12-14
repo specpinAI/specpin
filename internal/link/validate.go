@@ -85,9 +85,18 @@ func Validate(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.In
 					implementsCount++
 				}
 			case store.Verifies:
-				if !sym.IsTest || !isTestName(symbolBaseName(s.ID)) {
+				isTestFunc := sym.Kind == codeindex.KindFunc || sym.Kind == codeindex.KindMethod
+				switch {
+				case !sym.IsTest:
+					add(`%s is not in a _test.go file, so it cannot have role "verifies"`, s.ID)
+				case isTestFunc && !isTestName(symbolBaseName(s.ID)):
 					add(`%s is not a test (Test…, Fuzz… or Example… in a _test.go file), so it cannot have role "verifies"`, s.ID)
 				}
+				// A const, var or type declared in a _test.go file (a
+				// test fixture value, not a runnable test itself) needs
+				// no name check -- it can still legitimately be part of
+				// what proves the behavior (a table-driven test's data,
+				// a configured limit used only in tests).
 			default:
 				add("%s has an unknown role %q", s.ID, s.Role)
 			}
@@ -100,9 +109,16 @@ func Validate(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.In
 		}
 
 		if req.Kind == "nongoal" {
-			switch item.Status {
-			case store.Partial, store.NotImplemented:
-				add(`a non-goal must be "not_applicable", or "implemented" if code guards the boundary, not %q`, item.Status)
+			// not_implemented is allowed here with its ordinary meaning
+			// ("nothing guards this boundary") -- which for a non-goal
+			// also covers an active violation: code that does exactly
+			// the forbidden thing, with nothing stopping it. Before
+			// this, that state had no way to be recorded at all: a
+			// non-goal could only be not_applicable (nothing addresses
+			// it, fine) or implemented (guarded) -- "the code actually
+			// does the forbidden thing" fell through the gap.
+			if item.Status == store.Partial {
+				add(`a non-goal must be "not_applicable", "not_implemented" (nothing guards it -- including an active violation), or "implemented" if code guards the boundary, not %q`, item.Status)
 			}
 		}
 

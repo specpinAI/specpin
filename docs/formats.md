@@ -78,7 +78,15 @@ reflects the effective type even when it isn't written out.
 ```
 
 `status` is one of `implemented`, `partial`, `not_implemented`,
-`not_applicable`. `role` is `implements` for code, `verifies` for tests.
+`not_applicable`. `role` is `implements` for code, `verifies` for tests --
+`verifies` also accepts a plain `const`/`var`/`type` declared in a
+`_test.go` file (test fixture data, not a runnable test itself), not only
+a `Test…`/`Fuzz…`/`Example…` function.
+
+A non-goal (`"kind": "nongoal"`) may be `not_applicable` (nothing needs to
+guard it), `implemented` (code actively guards the boundary), or
+`not_implemented` (nothing guards it -- including an active violation:
+code that does exactly the forbidden thing). It may not be `partial`.
 
 `sub_stmts` is optional, only meaningful on a `func` or `method` symbol,
 and narrows the link to specific statements inside a larger function --
@@ -201,6 +209,13 @@ first; a trailing entry with `"sha": ""` and
 differs from HEAD in that symbol's lines. It is empty when the doc has
 no approved link set tied to a commit (approved with `--dirty` on a
 repo with no history).
+
+A `missing` symbol's `parse_error`, when present, means its own file
+failed to parse (a syntax error, a leftover merge-conflict marker) --
+the symbol was never deleted, the file just could not be indexed.
+`state` is still `missing` (nothing can be found in a file that
+doesn't parse), but the real cause is different and worth knowing
+before assuming the code was removed.
 
 `explanation` is only present for a `changed` or `moved` requirement,
 and only when `specpin verify --explain` was used -- a plain `verify`

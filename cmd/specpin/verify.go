@@ -303,6 +303,9 @@ func reqDetail(doc string, r drift.ReqReport) string {
 }
 
 func symbolDetail(s drift.SymbolReport) string {
+	if s.ParseError != "" {
+		return s.ParseError + " -- shown as missing because this file doesn't parse right now, not because the symbol was deleted"
+	}
 	loc := s.ID
 	switch {
 	case s.SubLines != nil:

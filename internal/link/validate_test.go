@@ -13,14 +13,15 @@ import (
 // testIndex builds a small real index: x.Login and x.helper are
 // ordinary (non-test) funcs; x.TestLogin and x.notATest both live in a
 // _test.go file (IsTest == true), but only TestLogin's name actually
-// looks like a test.
+// looks like a test; x.MaxAttempts is a plain const declared in a
+// _test.go file (a test fixture value, not a runnable test).
 func testIndex(t *testing.T) *codeindex.Index {
 	t.Helper()
 	root := t.TempDir()
 	files := map[string]string{
 		"go.mod":    "module x\n\ngo 1.22\n",
 		"f.go":      "package x\n\nfunc Login() {}\n\nfunc helper() {}\n",
-		"f_test.go": "package x\n\nfunc TestLogin() {}\n\nfunc notATest() {}\n",
+		"f_test.go": "package x\n\nfunc TestLogin() {}\n\nfunc notATest() {}\n\nconst MaxAttempts = 5\n",
 	}
 	for rel, content := range files {
 		full := filepath.Join(root, filepath.FromSlash(rel))
@@ -115,6 +116,10 @@ func TestValidate(t *testing.T) {
 			{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{{ID: "x.Login", Role: store.Implements}}},
 			{Req: "NG-1", Status: store.Implemented, How: "Guarded.", Symbols: []store.SymbolRef{{ID: "x.helper", Role: store.Implements}}},
 		}, ""},
+		{"nongoal not_implemented is allowed (an unguarded or violated boundary)", []store.LinkItem{
+			{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{{ID: "x.Login", Role: store.Implements}}},
+			{Req: "NG-1", Status: store.NotImplemented, How: "Nothing stops this; it happens anyway."},
+		}, ""},
 		{"empty how", []store.LinkItem{
 			{Req: "O-1", Status: store.Implemented, How: "", Symbols: []store.SymbolRef{{ID: "x.Login", Role: store.Implements}}},
 			{Req: "NG-1", Status: store.NotApplicable, How: "x"},
@@ -166,6 +171,46 @@ func TestValidLinkSetPasses(t *testing.T) {
 	}
 	if ps := Validate(items, reqs, ix); len(ps) != 0 {
 		t.Fatalf("want a clean pass, got %v", ps)
+	}
+}
+
+// TestValidateAcceptsVerifiesOnTestFileConst is real field-testing's
+// exact ask: a plain const/var declared in a _test.go file (test
+// fixture data, not a runnable test) can legitimately be part of what
+// proves a requirement's behavior, so "verifies" must accept it --
+// before this it satisfied neither "implements" (it's in a test file)
+// nor "verifies" (it isn't a Test…/Fuzz…/Example… function), so it
+// could not be linked at all.
+func TestValidateAcceptsVerifiesOnTestFileConst(t *testing.T) {
+	ix := testIndex(t)
+	items := []store.LinkItem{
+		{
+			Req: "O-1", Status: store.Implemented, How: "Checks the password and signs the user in.",
+			Symbols: []store.SymbolRef{
+				{ID: "x.Login", Role: store.Implements},
+				{ID: "x.MaxAttempts", Role: store.Verifies},
+			},
+		},
+	}
+	if ps := Validate(items, []store.Requirement{{ID: "O-1", Kind: "outcome", Text: "t", Quote: "t"}}, ix); len(ps) != 0 {
+		t.Fatalf("want a clean pass, got %v", ps)
+	}
+}
+
+// TestValidateRejectsVerifiesOnNonTestSymbol checks the fix didn't
+// loosen things too far: an ordinary, non-test-file symbol still
+// cannot have role "verifies".
+func TestValidateRejectsVerifiesOnNonTestSymbol(t *testing.T) {
+	ix := testIndex(t)
+	items := []store.LinkItem{
+		{
+			Req: "O-1", Status: store.Implemented, How: "x",
+			Symbols: []store.SymbolRef{{ID: "x.Login", Role: store.Verifies}},
+		},
+	}
+	ps := Validate(items, []store.Requirement{{ID: "O-1", Kind: "outcome", Text: "t", Quote: "t"}}, ix)
+	if len(ps) == 0 {
+		t.Fatal("want a problem: x.Login is not in a _test.go file")
 	}
 }
 

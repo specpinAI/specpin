@@ -5,6 +5,7 @@ package drift
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"specpin.dev/specpin/internal/codeindex"
@@ -91,6 +92,14 @@ type SymbolReport struct {
 	// nil before this field existed.
 	SubLines *[2]int       `json:"sub_lines,omitempty"`
 	Commits  []gitx.Commit `json:"commits,omitempty"`
+	// ParseError, when non-empty, means this symbol's own file failed
+	// to parse (from codeindex.Index.Errors) -- State is still
+	// SymMissing (the symbol genuinely cannot be found), but the file
+	// was never deleted, it just could not be indexed. Without this, a
+	// syntax error or a leftover merge-conflict marker in one file
+	// makes every requirement linked anywhere in it look identically
+	// like a deletion, with no way to tell the two apart.
+	ParseError string `json:"parse_error,omitempty"`
 }
 
 // ReqReport is one requirement's drift state. Explanation is left nil
@@ -483,7 +492,30 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index) SymbolReport {
 		m := matches[0]
 		return SymbolReport{ID: m.ID, State: SymMoved, File: m.File, Lines: [2]int{m.StartLine, m.EndLine}, SubLines: currentSubLines(ref, m.ID, ix)}
 	}
-	return SymbolReport{ID: ref.ID, State: SymMissing, File: ref.File, Lines: ref.Lines}
+	return SymbolReport{ID: ref.ID, State: SymMissing, File: ref.File, Lines: ref.Lines, ParseError: parseErrorFor(ref.File, ix)}
+}
+
+// parseErrorFor returns ix's own recorded parse error for file, if any
+// (codeindex.Index.Errors entries are formatted "<file>: <message>").
+func parseErrorFor(file string, ix *codeindex.Index) string {
+	if file == "" {
+		return ""
+	}
+	prefix := file + ": "
+	for _, e := range ix.Errors {
+		if !strings.HasPrefix(e, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(e, prefix)
+		if strings.HasPrefix(rest, file+":") {
+			// go/parser's own error already names file:line:col itself
+			// (ix.Errors prefixes every entry with "file: " regardless,
+			// for matching); drop the outer, redundant repeat.
+			return rest
+		}
+		return e
+	}
+	return ""
 }
 
 // currentSubLines resolves ref.SubStmts against curID's current body

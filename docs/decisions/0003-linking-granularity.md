@@ -320,3 +320,68 @@ Three further findings, acted on where tractable:
    Nudged the link prompt (rule 8) to explicitly call out the shared-helper
    shape (several requirements, one function, each caring about a different
    check) as a case to use `sub_stmts` for.
+
+## Round 4: a real open-source repo at scale (gin, G8)
+
+The user tested against gin (99 files, ~26,000 lines) specifically to find
+scale problems auth-engine and the cart module were too small to surface:
+a broken build, uncommitted edits, a shallow clone, and the link prompt's
+character budget. Handled well, confirming existing work: verify stayed
+fast (0.1s), uncommitted changes, a shallow clone (commit and author still
+resolved), and a deleted file (reported missing) all worked correctly.
+
+Of the new findings, three were small and bounded, fixed directly:
+
+1. **A parse error looked identical to a deletion.** A syntax error or a
+   leftover merge-conflict marker in a linked symbol's file produced
+   `missing` with no way to tell it apart from the symbol having actually
+   been removed -- `codeindex.Index.Errors` already recorded the real
+   reason but nothing in `drift` ever looked at it. Fixed: `SymbolReport`
+   gains `ParseError`, set when a missing symbol's own file has a recorded
+   parse error, shown in `specpin verify`'s output and the UI instead of a
+   bare "missing". (The underlying `codeindex` error already carries its
+   own `file:line:col`, so the fix also strips the otherwise-doubled
+   filename rather than shipping `auth.go: auth.go:3:1: ...`.)
+2. **A test-file var/const had no valid role.** `implements` rejected
+   anything in a `_test.go` file; `verifies` required a
+   `Test…/Fuzz…/Example…` *function* specifically. A plain fixture constant
+   (gin's real example: a test-only `MaxHandlers`) satisfied neither, so it
+   could not be linked at all even though it legitimately supports what a
+   test proves. Fixed: `verifies` now also accepts a non-func/method
+   symbol (const/var/type) declared in a test file; the naming-convention
+   rule is unchanged for actual test functions.
+3. **A violated non-goal had no way to be recorded.** gin ships HTTP/3
+   unguarded, against a stated non-goal, but a non-goal could only be
+   `not_applicable` (nothing addresses it) or `implemented` (guarded) --
+   "nothing guards this, and the code does the forbidden thing anyway" had
+   no home. Fixed: `not_implemented` is now allowed for a non-goal too,
+   with that same ordinary meaning ("nothing guards this"), which already
+   covers an active violation; `partial` remains forbidden.
+
+Two findings are real and larger, deliberately not attempted here -- each
+is a new mechanism, not a fix to the one this decision already built:
+
+- **Verify only fingerprints what's linked.** A requirement linked to
+  function F does not notice a change to a package-level const/var F reads
+  (gin's real example: an abort-limit constant, a status code, a redirect
+  code). The user's own proposed fix -- fingerprint what a linked symbol
+  references, one level deep -- needs a new kind of analysis `codeindex`
+  does not do at all today (finding a function's own package-level
+  references without the weight of full `go/types`, which this project has
+  deliberately avoided so far). Real, and likely the highest-value next
+  piece of work, but a new design, not a quick patch.
+- **The link prompt's character budget doesn't scale to a large repo.**
+  gin's own outline exceeded the 60,000-character default, truncating
+  mid-file; the agent could not see most function bodies or several
+  sub-packages, which is also most of why two deliberately-planted wrong
+  defaults went uncaught at link time and why two real drifts landed under
+  the wrong requirement (the agent linked broadly to what little it could
+  see). `codeindex.Outline`'s existing budget-ranking (L2) is the right
+  layer to extend -- selecting by package relevance, or linking in rounds
+  -- but is its own design question, not attempted here.
+
+A smaller, related observation: a syntax error upstream of linking (not
+just at verify time) would make the budget problem worse, not better, so
+whichever design addresses the budget question should keep finding E's
+basic needs in mind -- a file that cannot be parsed should never silently
+consume prompt budget pretending to be real code either.

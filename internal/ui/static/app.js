@@ -77,8 +77,10 @@
     var commit = sym && sym.commits && sym.commits.length ? sym.commits[0] : null;
     var symLine = sym && sym.sub_lines ? sym.sub_lines[0] : (sym && sym.lines ? sym.lines[0] : "");
     var meta = sym
-      ? '<span class="mono">' + esc(sym.file) + ":" + symLine + "</span>" +
-        (commit && commit.sha ? ", changed in <span class=\"mono\">" + esc(commit.sha.slice(0, 7)) + "</span> by " + esc(commit.author) : "")
+      ? (sym.parse_error
+          ? esc(sym.parse_error) + " (shown as missing because this file doesn't parse right now, not because it was deleted)"
+          : '<span class="mono">' + esc(sym.file) + ":" + symLine + "</span>" +
+            (commit && commit.sha ? ", changed in <span class=\"mono\">" + esc(commit.sha.slice(0, 7)) + "</span> by " + esc(commit.author) : ""))
       : "no linked symbol";
     if (req.relink_hint) {
       meta += ' &mdash; code near this changed since it was linked; run <code>specpin link ' + esc(doc.doc) + ' --only changed</code> to check if it’s done now';

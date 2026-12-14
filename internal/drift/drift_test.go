@@ -279,6 +279,32 @@ func TestUnlinkedNotImplementedAndNotApplicable(t *testing.T) {
 	}
 }
 
+// TestViolatedNongoalIsNotImplemented checks a gap real field-testing
+// against a real repo found: a non-goal could only be not_applicable
+// (nothing addresses it) or implemented (code guards it) -- there was
+// no way to record "nothing guards this, and the code actually does
+// the forbidden thing." not_implemented now carries that meaning for
+// a non-goal too, and it needs attention exactly like any other
+// not_implemented requirement.
+func TestViolatedNongoalIsNotImplemented(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "NG-1", Kind: "nongoal", Text: "This service never serves plaintext HTTP.", Quote: "This service never serves plaintext HTTP."},
+	}
+	reply := `{"items":[{"req":"NG-1","status":"not_implemented","how":"A plaintext listener exists and nothing guards it.","symbols":[]}]}`
+	st, r, _ := setup(t, "package x\n\nconst unrelated = 1\n", reqs, reply)
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ng1 := reqByID(t, rep, "NG-1")
+	if ng1.State != ReqNotImplemented {
+		t.Fatalf("got %v, want not_implemented", ng1.State)
+	}
+	if !rep.Summary.NeedsAttention() {
+		t.Fatal("a violated non-goal must need attention, not pass as clean")
+	}
+}
+
 // TestPartialStaysPartialWhenCodeUnchanged is the exact bug field-
 // testing against a real repo found: a requirement linked as "partial"
 // (the agent found the code only half-satisfies it) fell through to
