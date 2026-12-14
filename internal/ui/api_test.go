@@ -167,6 +167,68 @@ func TestListDocsHasDriftAfterVerify(t *testing.T) {
 	}
 }
 
+// TestPartialRequirementNeedsDecision locks in the real fix found by
+// field-testing against a real repo: before it, a requirement linked
+// as "partial" fell through to being checked exactly like
+// "implemented", so as long as its linked symbol's own code never
+// changed again, it silently read as a plain match -- needs_decision
+// stayed 0 and has_drift stayed false even though the link itself is
+// an on-record admission of a known gap.
+func TestPartialRequirementNeedsDecision(t *testing.T) {
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("go.mod", "module x\n\ngo 1.22\n")
+	r.Write("f.go", "package x\n\nfunc Login() {}\n")
+	commit := r.Commit("first")
+
+	st, _, err := store.Init(r.Dir, store.AgentConfig{Name: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Import([]byte("# Doc\n- A password must be at least 10 characters."), "doc", "Doc", "functional", "x", t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveRequirements("doc", 1, []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A password must be at least 10 characters.", Quote: "A password must be at least 10 characters."},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Versions[0].Status, d.Versions[0].BaselineCommit = store.Approved, commit
+	if err := st.SaveDoc(d); err != nil {
+		t.Fatal(err)
+	}
+	reply := `{"items":[{"req":"O-1","status":"partial","how":"Checks 8 characters rather than the agreed 10.","symbols":[{"id":"x.Login","role":"implements"}]}]}`
+	res, err := link.Link(st, "doc", func(string) (string, error) { return reply, nil }, "fake", commit, link.Options{}, t0)
+	if err != nil {
+		t.Fatalf("%v %v", err, res.Problems)
+	}
+	if _, err := link.ApproveLinks(st, "doc", false, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &api{st: st, now: func() time.Time { return t0 }, jobs: newJobManager()}
+	if _, err := a.runVerify(); err != nil {
+		t.Fatal(err)
+	}
+	h := newHandler(st, "tok", testAddr)
+
+	sw := doReq(t, h, http.MethodGet, "/api/summary", "tok", nil)
+	summary := decodeBody[summaryResponse](t, sw)
+	if summary.NeedsDecision != 1 {
+		t.Fatalf("a partial requirement with unchanged code should still need a decision: got %+v", summary)
+	}
+
+	dw := doReq(t, h, http.MethodGet, "/api/docs", "tok", nil)
+	docs := decodeBody[[]docSummary](t, dw)
+	if len(docs) != 1 || !docs[0].HasDrift {
+		t.Fatalf("got %+v", docs)
+	}
+}
+
 func TestGetDoc(t *testing.T) {
 	st, _, _ := seedLinkedDoc(t)
 	h := newHandler(st, "tok", testAddr)

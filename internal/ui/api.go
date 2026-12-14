@@ -91,10 +91,15 @@ func (a *api) getSummary(w http.ResponseWriter, r *http.Request) {
 	var rep drift.Report
 	if hit, err := a.st.ReadCache("last-verify.json", &rep); err == nil && hit {
 		// "Needs a decision" means ack or fix is the next move, which is
-		// only meaningful for changed/moved/missing; stale is resolved
-		// by relinking instead, a different action entirely, and is
-		// surfaced via each doc's latest_status/link_set_status instead.
-		resp.NeedsDecision = rep.Summary.Changed + rep.Summary.Moved + rep.Summary.Missing
+		// only meaningful for changed/moved/missing/partial/
+		// not_implemented; stale is resolved by relinking instead, a
+		// different action entirely, and is surfaced via each doc's
+		// latest_status/link_set_status instead. Partial and
+		// not_implemented count here too: both are a linking agent's own
+		// on-record admission that a requirement is not fully carried,
+		// found to be silently invisible here by real field-testing.
+		resp.NeedsDecision = rep.Summary.Changed + rep.Summary.Moved + rep.Summary.Missing +
+			rep.Summary.Partial + rep.Summary.NotImplemented
 		if !rep.GeneratedAt.IsZero() {
 			t := rep.GeneratedAt
 			resp.LastVerifyAt = &t
@@ -116,10 +121,24 @@ type docSummary struct {
 	LinkSetStatus    string `json:"link_set_status,omitempty"`
 	RequirementCount int    `json:"requirement_count"`
 	// HasDrift is true when the last cached verify report found a
-	// changed, moved or missing requirement in this doc -- the doc
-	// map's (U6) only use for it. False (not just absent) when verify
-	// has never run, since the map can't claim drift it hasn't checked.
+	// changed, moved, missing, partial or not_implemented requirement
+	// in this doc -- the doc map's (U6) only use for it. False (not
+	// just absent) when verify has never run, since the map can't
+	// claim drift it hasn't checked.
 	HasDrift bool `json:"has_drift,omitempty"`
+}
+
+// needsDecisionStates are the ReqStates that mean a person has
+// something to act on: real drift (changed/moved/missing) and a
+// linking agent's own on-record admission of a gap (partial/
+// not_implemented). Shared by listDocs' HasDrift and the Today
+// screen's card filter so the two can't drift apart from each other.
+var needsDecisionStates = map[drift.ReqState]bool{
+	drift.ReqChanged:        true,
+	drift.ReqMoved:          true,
+	drift.ReqMissing:        true,
+	drift.ReqPartial:        true,
+	drift.ReqNotImplemented: true,
 }
 
 func (a *api) listDocs(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +152,7 @@ func (a *api) listDocs(w http.ResponseWriter, r *http.Request) {
 	if hit, err := a.st.ReadCache("last-verify.json", &rep); err == nil && hit {
 		for _, dr := range rep.Docs {
 			for _, rr := range dr.Requirements {
-				if rr.State == drift.ReqChanged || rr.State == drift.ReqMoved || rr.State == drift.ReqMissing {
+				if needsDecisionStates[rr.State] {
 					drifting[dr.Doc] = true
 				}
 			}

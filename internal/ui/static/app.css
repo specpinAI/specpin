@@ -208,12 +208,12 @@ button.primary:hover {
   border-radius: 999px;
 }
 
-.state-changed, .state-moved {
+.state-changed, .state-moved, .state-partial {
   background: var(--magenta-dim);
   color: var(--magenta-text);
 }
 
-.state-missing {
+.state-missing, .state-not_implemented {
   background: #fde2e2;
   color: #b42318;
 }

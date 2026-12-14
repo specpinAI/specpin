@@ -269,6 +269,9 @@ func printDocRequirements(out io.Writer, d drift.DocReport) {
 			}
 			fmt.Fprintf(out, "      %s\n", symbolDetail(s))
 		}
+		if (r.State == drift.ReqPartial || r.State == drift.ReqNotImplemented) && r.How != "" {
+			fmt.Fprintf(out, "      %s\n", r.How)
+		}
 		if e := r.Explanation; e != nil {
 			cached := ""
 			if e.Cached {
@@ -366,6 +369,8 @@ func summaryLine(s drift.Summary) string {
 	}
 	parts := []part{
 		{s.OK, "match"},
+		{s.Partial, "partial"},
+		{s.NotImplemented, "not implemented"},
 		{s.Changed, "changed"},
 		{s.Moved, "moved"},
 		{s.Missing, "missing"},

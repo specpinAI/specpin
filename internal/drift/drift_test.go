@@ -231,7 +231,16 @@ func TestStaleAfterDocChange(t *testing.T) {
 	}
 }
 
-func TestUnlinkedAndNotApplicable(t *testing.T) {
+// TestUnlinkedNotImplementedAndNotApplicable distinguishes three
+// states that field-testing against a real repo found conflated: a
+// requirement with no link item at all (ReqUnlinked) is a different
+// thing from one a linking agent explicitly marked not_implemented
+// (ReqNotImplemented, a known gap on record, not "nobody got to this
+// yet") -- before this distinction existed, not_implemented was
+// silently mapped straight onto ReqUnlinked, so `specpin verify`
+// treated an honest "this isn't built" exactly like "this was never
+// checked", and a doc approved with that gap never needed attention.
+func TestUnlinkedNotImplementedAndNotApplicable(t *testing.T) {
 	reqs := []store.Requirement{
 		{ID: "O-1", Kind: "outcome", Text: "A code expires after 5 minutes.", Quote: "A code expires after 5 minutes."},
 		{ID: "NG-1", Kind: "nongoal", Text: "Refreshing a token is not in this release.", Quote: "Refreshing a token is not in this release."},
@@ -244,11 +253,58 @@ func TestUnlinkedAndNotApplicable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := reqByID(t, rep, "O-1").State; got != ReqUnlinked {
-		t.Fatalf("got %v, want unlinked", got)
+	o1 := reqByID(t, rep, "O-1")
+	if o1.State != ReqNotImplemented {
+		t.Fatalf("got %v, want not_implemented", o1.State)
+	}
+	if o1.How != "Nothing sets an expiry yet." {
+		t.Fatalf("got how %q, want the link's own explanation surfaced", o1.How)
 	}
 	if got := reqByID(t, rep, "NG-1").State; got != ReqNotApplicable {
 		t.Fatalf("got %v, want not_applicable", got)
+	}
+
+	// A requirement with no link item at all (e.g. added after the
+	// approved link set was made) is genuinely unlinked -- a different
+	// thing from one the agent looked at and called not_implemented.
+	// checkRequirement is exercised directly here: a link set's own
+	// Validate requires every current requirement to appear in its
+	// reply, so there is no way to produce a truly itemless
+	// requirement through the normal import/link/approve pipeline
+	// setup() drives above.
+	req := store.Requirement{ID: "O-2", Kind: "outcome", Text: "Something never linked.", Quote: "Something never linked."}
+	rr := checkRequirement(req, map[string]store.LinkItem{}, nil, &codeindex.Index{})
+	if rr.State != ReqUnlinked {
+		t.Fatalf("got %v, want unlinked (no link item at all)", rr.State)
+	}
+}
+
+// TestPartialStaysPartialWhenCodeUnchanged is the exact bug field-
+// testing against a real repo found: a requirement linked as "partial"
+// (the agent found the code only half-satisfies it) fell through to
+// being checked exactly like "implemented" -- so as long as the
+// linked symbol's own fingerprint hadn't changed since approval,
+// `specpin verify` reported it as a plain match, silently hiding a
+// known, on-record gap for as long as nobody touched that code again.
+func TestPartialStaysPartialWhenCodeUnchanged(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A password must be at least 10 characters.", Quote: "A password must be at least 10 characters."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"partial","how":"Checks 8 characters rather than the agreed 10.","symbols":[{"id":"x.Check","role":"implements"}]}]}`
+	st, r, _ := setup(t, "package x\n\nfunc Check() bool { return true }\n", reqs, reply)
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqPartial {
+		t.Fatalf("got %v, want partial even though the linked symbol itself has not changed", req.State)
+	}
+	if req.How != "Checks 8 characters rather than the agreed 10." {
+		t.Fatalf("got how %q, want the link's own explanation surfaced", req.How)
+	}
+	if !rep.Summary.NeedsAttention() {
+		t.Fatal("a partial requirement must need attention, not pass as clean")
 	}
 }
 

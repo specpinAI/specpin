@@ -111,7 +111,7 @@ extended by `specpin verify` (D3) with `generated_at`, `commit` and
   "generated_at": "2026-12-13T10:00:00Z",
   "commit": "8f3c2e1…",
   "dirty": false,
-  "summary": {"ok": 40, "changed": 2, "moved": 1, "missing": 0, "stale": 1, "unlinked": 3, "not_applicable": 2},
+  "summary": {"ok": 40, "partial": 1, "not_implemented": 1, "changed": 2, "moved": 1, "missing": 0, "stale": 1, "unlinked": 3, "not_applicable": 2},
   "docs": [
     {
       "doc": "passwordless-login",
@@ -123,6 +123,7 @@ extended by `specpin verify` (D3) with `generated_at`, `commit` and
           "id": "O-2",
           "text": "Codes stop working 5 minutes after they are sent.",
           "state": "changed",
+          "how": "Clears the code 5 minutes after it is sent.",
           "symbols": [
             {
               "id": "example.com/app/otp.codeTTL",
@@ -161,14 +162,39 @@ is `sha256(req text + quote + old fingerprint(s) + new fingerprint(s)
 + prompt version)`, so a cached answer is invalidated the moment either
 side's code changes again.
 
-Requirement `state`: `ok`, `changed`, `moved`, `missing`, `stale`
-(the requirement changed in the doc since linking), `unlinked` (its
-link status is `not_implemented`, or it was never linked at all),
-`not_applicable` (a non-goal, by link status). When several symbols
-disagree, the requirement takes the worst state in this order:
-`missing` > `changed` > `stale` > `moved` > `unlinked` > `ok` >
-`not_applicable`.
+`how` is the approved link item's own explanation of how the code
+carries this requirement (`store.LinkItem.how`), present whenever the
+requirement is linked at all (any state but `unlinked`). It needs no
+agent call -- it is exactly what the linking agent wrote. For a
+`partial` or `not_implemented` requirement with nothing changed since
+linking, this is the only place the actual gap ("checks 8 characters,
+not 10") is written down; unlike `explanation`, which only exists for
+`changed`/`moved` and describes drift since linking, `how` describes
+the link as made and can go stale the moment the code changes again.
+
+Requirement `state`: `ok`, `partial` (link status `partial`: the
+agent found the code only partly carries this, whether or not the
+linked code has changed since), `not_implemented` (link status
+`not_implemented`: the agent found nothing implementing it, which is
+not the same as `unlinked` below), `changed`, `moved`, `missing`,
+`stale` (the requirement changed in the doc since linking), `unlinked`
+(no link item for it at all -- never linked, not merely linked and
+found lacking), `not_applicable` (a non-goal, by link status). When
+several symbols disagree, the requirement takes the worst state in
+this order: `missing` > `changed` > `not_implemented` > `partial` >
+`stale` > `moved` > `unlinked` > `ok` > `not_applicable`.
 A requirement added to the doc since the approved link set was made
 has no entry in that link set at all, so it reports `unlinked`
 directly -- it is not also marked `stale`, unlike a requirement whose
 text changed.
+
+`partial` and `not_implemented` count toward `NeedsAttention` (a
+non-zero `specpin verify` exit code, and a blocking pre-push hook)
+exactly like `changed`/`moved`/`missing`/`stale` do: both are a
+linking agent's own on-record admission of a gap, not a clean match.
+An earlier version checked a `partial` link exactly like
+`implemented` (so an unchanged partial symbol silently read as `ok`)
+and folded `not_implemented` into `unlinked` -- both let a known,
+approved gap pass `verify` clean indefinitely, as long as nobody
+touched that code again. Found by running this against a real repo,
+not by a unit test.

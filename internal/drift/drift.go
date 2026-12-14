@@ -32,27 +32,42 @@ const (
 type ReqState string
 
 const (
-	ReqOK            ReqState = "ok"
-	ReqChanged       ReqState = "changed"
-	ReqMoved         ReqState = "moved"
-	ReqMissing       ReqState = "missing"
-	ReqStale         ReqState = "stale"
-	ReqUnlinked      ReqState = "unlinked"
-	ReqNotApplicable ReqState = "not_applicable"
+	ReqOK ReqState = "ok"
+	// ReqPartial and ReqNotImplemented come straight from the link
+	// item's own status (store.Partial, store.NotImplemented) -- known
+	// gaps the linking agent already found, independent of whether the
+	// linked symbol's fingerprint has changed since. Before these
+	// existed, both fell through to being checked like a plain
+	// "implemented" link (so an unchanged partial symbol silently read
+	// as ReqOK, "match") or got merged into ReqUnlinked (so "linked,
+	// agent says not done" was indistinguishable from "nobody has
+	// linked this yet") -- real drift a person approving links would
+	// never see in `specpin verify` again. Found by field-testing
+	// against a real repo, not by a unit test.
+	ReqPartial        ReqState = "partial"
+	ReqNotImplemented ReqState = "not_implemented"
+	ReqChanged        ReqState = "changed"
+	ReqMoved          ReqState = "moved"
+	ReqMissing        ReqState = "missing"
+	ReqStale          ReqState = "stale"
+	ReqUnlinked       ReqState = "unlinked"
+	ReqNotApplicable  ReqState = "not_applicable"
 )
 
-// ReqRank orders ReqState worst-first: missing > changed > stale >
-// moved > unlinked > ok > not_applicable. Exported so a presentation
-// layer (cmd/specpin's human output) can sort by the same order
-// without redefining it.
+// ReqRank orders ReqState worst-first: missing > changed >
+// not_implemented > partial > stale > moved > unlinked > ok >
+// not_applicable. Exported so a presentation layer (cmd/specpin's
+// human output) can sort by the same order without redefining it.
 var ReqRank = map[ReqState]int{
-	ReqMissing:       6,
-	ReqChanged:       5,
-	ReqStale:         4,
-	ReqMoved:         3,
-	ReqUnlinked:      2,
-	ReqOK:            1,
-	ReqNotApplicable: 0,
+	ReqMissing:        8,
+	ReqChanged:        7,
+	ReqNotImplemented: 6,
+	ReqPartial:        5,
+	ReqStale:          4,
+	ReqMoved:          3,
+	ReqUnlinked:       2,
+	ReqOK:             1,
+	ReqNotApplicable:  0,
 }
 
 func worstReq(a, b ReqState) ReqState {
@@ -77,10 +92,19 @@ type SymbolReport struct {
 // by Check and Verify; `specpin verify --explain` (D4) fills it in for
 // a changed or moved requirement.
 type ReqReport struct {
-	ID          string         `json:"id"`
-	Text        string         `json:"text"`
-	Quote       string         `json:"-"`
-	State       ReqState       `json:"state"`
+	ID    string   `json:"id"`
+	Text  string   `json:"text"`
+	Quote string   `json:"-"`
+	State ReqState `json:"state"`
+	// How is the linking agent's own explanation of how the code
+	// carries this requirement, straight from the approved link item
+	// (store.LinkItem.How) -- set whenever the requirement is linked
+	// at all. For ReqPartial and ReqNotImplemented this is often the
+	// only place the actual gap ("checks 8 characters, not 10") is
+	// written down; Explanation below needs a separate agent call and
+	// only ever covers a changed or moved symbol, not a status a
+	// linking agent already flagged.
+	How         string         `json:"how,omitempty"`
 	Symbols     []SymbolReport `json:"symbols,omitempty"`
 	Explanation *Explanation   `json:"explanation,omitempty"`
 	// FixRequestedAt is set when `specpin fix` was run for this
@@ -101,22 +125,29 @@ type DocReport struct {
 
 // Summary totals every requirement's state across every doc.
 type Summary struct {
-	OK            int `json:"ok"`
-	Changed       int `json:"changed"`
-	Moved         int `json:"moved"`
-	Missing       int `json:"missing"`
-	Stale         int `json:"stale"`
-	Unlinked      int `json:"unlinked"`
-	NotApplicable int `json:"not_applicable"`
+	OK             int `json:"ok"`
+	Partial        int `json:"partial"`
+	NotImplemented int `json:"not_implemented"`
+	Changed        int `json:"changed"`
+	Moved          int `json:"moved"`
+	Missing        int `json:"missing"`
+	Stale          int `json:"stale"`
+	Unlinked       int `json:"unlinked"`
+	NotApplicable  int `json:"not_applicable"`
 }
 
 // NeedsAttention reports whether anything in s is worth a non-zero
-// exit code: a changed, moved, missing or stale requirement.
-// Unlinked and not_applicable requirements do not count -- an
-// unlinked requirement is the normal state of something not yet
-// linked, not a sign that something agreed-upon broke.
+// exit code: a changed, moved, missing or stale requirement, or a
+// partial or not_implemented one -- both of those are a linking
+// agent's own on-record admission that a requirement is not fully
+// carried, which is exactly the kind of thing a non-zero exit (and a
+// blocking pre-push hook) exists to surface, not something a clean
+// `specpin verify` should silently let through. Unlinked and
+// not_applicable requirements do not count -- an unlinked requirement
+// is the normal state of something not yet linked, not a sign that
+// something agreed-upon broke.
 func (s Summary) NeedsAttention() bool {
-	return s.Changed+s.Moved+s.Missing+s.Stale > 0
+	return s.Changed+s.Moved+s.Missing+s.Stale+s.Partial+s.NotImplemented > 0
 }
 
 // Report is the result of Check or Verify. GeneratedAt, Commit and
@@ -326,10 +357,20 @@ func checkRequirement(req store.Requirement, items map[string]store.LinkItem, st
 		state = ReqUnlinked
 	case item.Status == store.NotApplicable:
 		state = ReqNotApplicable
-	case item.Status == store.NotImplemented:
-		state = ReqUnlinked
 	default:
-		state = ReqOK
+		rr.How = item.How
+		switch item.Status {
+		case store.NotImplemented:
+			state = ReqNotImplemented
+		case store.Partial:
+			state = ReqPartial
+		default: // store.Implemented
+			state = ReqOK
+		}
+		// Still check symbols even for a partial or not_implemented
+		// link: if what little is linked later goes missing or moves,
+		// that is worse than the gap already on record, and worstReq
+		// picks whichever is actually worse.
 		for _, ref := range item.Symbols {
 			sr := checkSymbol(ref, ix)
 			rr.Symbols = append(rr.Symbols, sr)
@@ -387,6 +428,10 @@ func Summarize(docs []DocReport) Summary {
 			switch r.State {
 			case ReqOK:
 				s.OK++
+			case ReqPartial:
+				s.Partial++
+			case ReqNotImplemented:
+				s.NotImplemented++
 			case ReqChanged:
 				s.Changed++
 			case ReqMoved:

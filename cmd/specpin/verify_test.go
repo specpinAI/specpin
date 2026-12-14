@@ -409,12 +409,21 @@ func TestFullDocVersionCycle(t *testing.T) {
 	mustRun(t, "link", "doc", "--only", "changed")
 	mustRun(t, "approve", "doc", "--links")
 
+	// O-2's honest not_implemented is a real, known gap -- it must
+	// still need attention (a non-zero exit, a blocking pre-push hook)
+	// and must not be confused with "nobody has linked this yet".
 	out, err := runVerify(t)
-	if err != nil {
-		t.Fatalf("after relinking O-1 and O-2, only O-2's honest not_implemented should remain, which does not need attention: %v\n%s", err, out)
+	if !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("O-2's not_implemented should still need attention: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "not linked") {
-		t.Fatalf("O-2 should still show as not linked (it is not_implemented): got %s", out)
+	if !strings.Contains(out, "O-2 not_implemented:") || !strings.Contains(out, "Nothing expires a code yet.") {
+		t.Fatalf("O-2 should show as not_implemented with its own how, not folded into unlinked: got %s", out)
+	}
+	if strings.Contains(out, "O-2 unlinked:") {
+		t.Fatalf("O-2 is linked (status not_implemented), not unlinked: got %s", out)
+	}
+	if !strings.Contains(out, "1 not implemented.") {
+		t.Fatalf("expected the summary line to count it separately from plain unlinked: got %s", out)
 	}
 }
 

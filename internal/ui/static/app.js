@@ -56,11 +56,23 @@
   // ---- Today screen ----
 
   function stateLabel(s) {
-    return { changed: "Changed", moved: "Moved", missing: "Missing" }[s] || s;
+    return {
+      changed: "Changed", moved: "Moved", missing: "Missing",
+      partial: "Partial", not_implemented: "Not implemented",
+    }[s] || s;
   }
 
+  // NEEDS_DECISION_STATES mirrors the Go side's needsDecisionStates
+  // (internal/ui/api.go) -- real drift (changed/moved/missing) and a
+  // linking agent's own on-record admission of a gap (partial/
+  // not_implemented), which field-testing against a real repo found
+  // was silently invisible here: an unchanged "partial" link read as a
+  // plain match, and "not_implemented" was indistinguishable from
+  // never having been linked at all.
+  var NEEDS_DECISION_STATES = { changed: true, moved: true, missing: true, partial: true, not_implemented: true };
+
   function driftCard(doc, req) {
-    var built = req.explanation ? esc(req.explanation.built) : "Not explained yet.";
+    var built = req.explanation ? esc(req.explanation.built) : esc(req.how || "Not explained yet.");
     var sym = (req.symbols || []).find(function (s) { return s.state !== "ok"; }) || (req.symbols || [])[0];
     var commit = sym && sym.commits && sym.commits.length ? sym.commits[0] : null;
     var meta = sym
@@ -148,7 +160,7 @@
       var cards = [];
       (verify.docs || []).forEach(function (d) {
         (d.requirements || []).forEach(function (r) {
-          if (r.state === "changed" || r.state === "moved" || r.state === "missing") {
+          if (NEEDS_DECISION_STATES[r.state]) {
             cards.push(driftCard(d, r));
           }
         });
@@ -726,6 +738,20 @@
           '<div class="compare-col built"><div class="label">Built</div><div class="text">' + esc(ex.built) + "</div></div>" +
         "</div>" +
         '<p class="why"><b>' + esc(ex.verdict) + ":</b> " + esc(ex.why) + (ex.cached ? ' <span class="tag">cached</span>' : "") + "</p>"
+      );
+    } else if ((req.state === "partial" || req.state === "not_implemented") && req.how) {
+      // A partial or not_implemented requirement's own link already
+      // says how (or how little) the code carries it, and -- unlike
+      // changed/moved, where the link's "how" describes the code as it
+      // was at link time, not the drift since -- nothing has to have
+      // changed since linking for this gap to still be exactly true.
+      // No agent call is needed just to show it.
+      decideHTML = (
+        '<div class="compare">' +
+          '<div class="compare-col agreed"><div class="label">Agreed</div><div class="text">' + esc(req.text) + "</div></div>" +
+          '<div class="compare-col built"><div class="label">Built</div><div class="text">' + esc(req.how) + "</div></div>" +
+        "</div>" +
+        '<button id="pf-explain">Explain this</button>'
       );
     } else {
       decideHTML = (
