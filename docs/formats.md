@@ -97,3 +97,59 @@ edited:
 
 `kind` is one of `approve_doc`, `approve_links`, `ack`, `relink`,
 `fix_requested`.
+
+## Verify report
+
+The result of `internal/drift.Check`, extended by `specpin verify` (D3)
+with `generated_at`, `commit` and `dirty`, and cached at
+`.specpin/cache/last-verify.json`:
+
+```json
+{
+  "format": 1,
+  "generated_at": "2026-12-13T10:00:00Z",
+  "commit": "8f3c2e1…",
+  "dirty": false,
+  "summary": {"ok": 40, "changed": 2, "moved": 1, "missing": 0, "stale": 1, "unlinked": 3, "not_applicable": 2},
+  "docs": [
+    {
+      "doc": "passwordless-login",
+      "title": "Passwordless login",
+      "baseline": 2,
+      "linkset": 1,
+      "requirements": [
+        {
+          "id": "O-2",
+          "text": "Codes stop working 5 minutes after they are sent.",
+          "state": "changed",
+          "symbols": [
+            {
+              "id": "example.com/app/otp.codeTTL",
+              "state": "changed",
+              "file": "otp/expiry.go",
+              "lines": [14, 14]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+A symbol's `file`/`lines` reflect where it is now; for a `missing`
+symbol, where it was last known to be. D2 adds a `commits` array per
+symbol (git blame-style); D4 adds an `explanation` object per
+requirement. Neither exists yet.
+
+Requirement `state`: `ok`, `changed`, `moved`, `missing`, `stale`
+(the requirement changed in the doc since linking), `unlinked` (its
+link status is `not_implemented`, or it was never linked at all),
+`not_applicable` (a non-goal, by link status). When several symbols
+disagree, the requirement takes the worst state in this order:
+`missing` > `changed` > `stale` > `moved` > `unlinked` > `ok` >
+`not_applicable`.
+A requirement added to the doc since the approved link set was made
+has no entry in that link set at all, so it reports `unlinked`
+directly -- it is not also marked `stale`, unlike a requirement whose
+text changed.
