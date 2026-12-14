@@ -47,7 +47,7 @@ Usage:
   specpin links <doc> [--k N]              show a link set's requirements, how, and symbols
   specpin approve <doc> --links           approve the latest proposed link set
   specpin export <doc> [--format md|json] [--out file]  a readable implementation spec
-  specpin verify [--doc name] [--json] [--quiet]  check linked code against what was agreed
+  specpin verify [--doc name] [--json] [--quiet] [--explain]  check linked code against what was agreed
   specpin version
 `
 
@@ -111,7 +111,7 @@ func run(args []string, out, errOut io.Writer) error {
 	case "export":
 		return cmdExport(rest, out)
 	case "verify":
-		return cmdVerify(rest, out)
+		return cmdVerify(rest, out, errOut)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil

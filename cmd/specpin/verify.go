@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -9,16 +10,19 @@ import (
 	"strings"
 	"time"
 
+	"specpin.dev/specpin/internal/agent"
 	"specpin.dev/specpin/internal/drift"
 	"specpin.dev/specpin/internal/gitx"
 )
 
-func cmdVerify(args []string, out io.Writer) error {
+func cmdVerify(args []string, out, errOut io.Writer) error {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	var wantDocs repeatedFlag
 	fs.Var(&wantDocs, "doc", "only check this doc (repeatable)")
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	quiet := fs.Bool("quiet", false, "print only the summary line")
+	explain := fs.Bool("explain", false, "ask the agent whether each change still matches, one at a time")
+	timeout := fs.Duration("timeout", 5*time.Minute, "how long to wait for the agent, per requirement")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -48,6 +52,24 @@ func cmdVerify(args []string, out io.Writer) error {
 	if len(wantDocs) > 0 {
 		rep.Docs = filterDocs(rep.Docs, wantDocs)
 		rep.Summary = drift.Summarize(rep.Docs)
+	}
+
+	if *explain {
+		cfg, err := st.Config()
+		if err != nil {
+			return err
+		}
+		respond := func(prompt string) (string, error) {
+			return agent.Run(context.Background(), cfg.Agent.Command, prompt, *timeout)
+		}
+		// A cached explanation never calls the agent at all, so this
+		// can't promise a live call is about to happen -- only that
+		// this requirement's explanation is being checked, one way or
+		// another.
+		progress := func(doc, reqID string) { fmt.Fprintf(errOut, "Checking %s %s...\n", doc, reqID) }
+		if err := drift.ExplainReport(st, st.Root, rep, respond, cfg.Agent.Name, now(), progress); err != nil {
+			return err
+		}
 	}
 
 	if err := st.WriteCache("last-verify.json", rep); err != nil {
@@ -153,6 +175,13 @@ func printDocRequirements(out io.Writer, d drift.DocReport) {
 				continue
 			}
 			fmt.Fprintf(out, "      %s\n", symbolDetail(s))
+		}
+		if e := r.Explanation; e != nil {
+			cached := ""
+			if e.Cached {
+				cached = " (cached)"
+			}
+			fmt.Fprintf(out, "      %s%s: %s\n", e.Verdict, cached, e.Why)
 		}
 	}
 }

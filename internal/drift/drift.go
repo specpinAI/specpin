@@ -72,12 +72,16 @@ type SymbolReport struct {
 	Commits []gitx.Commit `json:"commits,omitempty"`
 }
 
-// ReqReport is one requirement's drift state.
+// ReqReport is one requirement's drift state. Explanation is left nil
+// by Check and Verify; `specpin verify --explain` (D4) fills it in for
+// a changed or moved requirement.
 type ReqReport struct {
-	ID      string         `json:"id"`
-	Text    string         `json:"text"`
-	State   ReqState       `json:"state"`
-	Symbols []SymbolReport `json:"symbols,omitempty"`
+	ID          string         `json:"id"`
+	Text        string         `json:"text"`
+	Quote       string         `json:"-"`
+	State       ReqState       `json:"state"`
+	Symbols     []SymbolReport `json:"symbols,omitempty"`
+	Explanation *Explanation   `json:"explanation,omitempty"`
 }
 
 // DocReport is one doc's drift state. LinkSet is 0 when the doc has no
@@ -241,7 +245,7 @@ func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codein
 }
 
 func checkRequirement(req store.Requirement, items map[string]store.LinkItem, staleIDs map[string]bool, ix *codeindex.Index) ReqReport {
-	rr := ReqReport{ID: req.ID, Text: req.Text}
+	rr := ReqReport{ID: req.ID, Text: req.Text, Quote: req.Quote}
 
 	item, hasItem := items[req.ID]
 	state := ReqUnlinked

@@ -149,6 +149,32 @@ func TestVerifyNoLinksYet(t *testing.T) {
 	}
 }
 
+func TestVerifyExplainFlag(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\treturn len(code) == 8\n}\n")
+	repo.Commit("widen the code to 8 digits")
+
+	setAgentReply(t, repo, `{"verdict":"drifted","agreed":"A code is 6 digits and can be verified.","built":"A code is now 8 digits and can be verified.","why":"The accepted length changed."}`)
+	out, err := runVerify(t, "--explain")
+	if !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(out, "drifted") || !strings.Contains(out, "The accepted length changed.") {
+		t.Fatalf("expected the explanation in the output:\n%s", out)
+	}
+
+	// A second run with no more replies configured must not call the
+	// agent again: the cached explanation is reused.
+	setAgentReply(t, repo)
+	out2, err := runVerify(t, "--explain")
+	if !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(out2, "drifted (cached)") {
+		t.Fatalf("expected a cached explanation on the second run:\n%s", out2)
+	}
+}
+
 func TestVerifyGoldenAllClean(t *testing.T) {
 	setupVerifiedDoc(t)
 	out, err := runVerify(t)

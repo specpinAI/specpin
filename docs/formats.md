@@ -131,7 +131,8 @@ extended by `specpin verify` (D3) with `generated_at`, `commit` and
               "lines": [14, 14],
               "commits": [{"sha": "8f3c2e1…", "author": "Dev M.", "date": "2026-12-13T09:00:00+00:00", "subject": "fix flaky expiry test"}]
             }
-          ]
+          ],
+          "explanation": {"verdict": "drifted", "agreed": "Codes stop working after 5 minutes.", "built": "Codes now last 10 minutes.", "why": "codeTTL was changed from 5 to 10 minutes.", "by": "claude", "cached": false}
         }
       ]
     }
@@ -146,8 +147,19 @@ first; a trailing entry with `"sha": ""` and
 `"subject": "uncommitted changes"` means the working tree itself
 differs from HEAD in that symbol's lines. It is empty when the doc has
 no approved link set tied to a commit (approved with `--dirty` on a
-repo with no history). D4 adds an `explanation` object per
-requirement; that does not exist yet.
+repo with no history).
+
+`explanation` is only present for a `changed` or `moved` requirement,
+and only when `specpin verify --explain` was used -- a plain `verify`
+never adds it. `verdict` is `still_matches`, `drifted`, or `unsure`
+(the agent's answer couldn't be validated even after a retry: `why` is
+then the fixed string "The agent's answer could not be checked.").
+`explanation` never changes `state`; `still_matches` is advice, not a
+clear. `cached` means this answer was reused from
+`.specpin/cache/explain/<key>.json` rather than asked again -- the key
+is `sha256(req text + quote + old fingerprint(s) + new fingerprint(s)
++ prompt version)`, so a cached answer is invalidated the moment either
+side's code changes again.
 
 Requirement `state`: `ok`, `changed`, `moved`, `missing`, `stale`
 (the requirement changed in the doc since linking), `unlinked` (its

@@ -491,6 +491,23 @@ func (s *Store) WriteCache(relPath string, v any) error {
 	return writeJSON(s.CachePath(relPath), v)
 }
 
+// ReadCache reads CachePath(relPath) into v, reporting whether it
+// existed. A missing cache file is not an error -- cache misses are
+// normal and expected.
+func (s *Store) ReadCache(relPath string, v any) (bool, error) {
+	data, err := os.ReadFile(s.CachePath(relPath))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return false, fmt.Errorf("%s is damaged: %v", s.CachePath(relPath), err)
+	}
+	return true, nil
+}
+
 func writeJSON(path string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {

@@ -1,0 +1,190 @@
+package drift
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"specpin.dev/specpin/internal/store"
+)
+
+var explainNow = time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+
+const goodExplainReply = `{"verdict":"drifted","agreed":"A code expires after 5 minutes.","built":"A code now expires after 10 minutes.","why":"The expiry value was doubled."}`
+
+func testExplainInput() ExplainInput {
+	return ExplainInput{
+		ReqText:        "A code expires after 5 minutes.",
+		Quote:          "A code expires after 5 minutes.",
+		How:            "Sets how long a code lasts.",
+		OldCode:        "const codeTTL = 5",
+		NewCode:        "const codeTTL = 10",
+		CommitSubjects: []string{"fix flaky expiry test"},
+		Identifiers:    []string{"codeTTL"},
+	}
+}
+
+func TestExplainVerdictParsed(t *testing.T) {
+	exp, err := Explain(testExplainInput(), func(string) (string, error) { return goodExplainReply, nil }, "fake", explainNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exp.Verdict != Drifted || exp.By != "fake" || exp.Cached {
+		t.Fatalf("got %+v", exp)
+	}
+	if exp.Agreed == "" || exp.Built == "" || exp.Why == "" {
+		t.Fatalf("got %+v", exp)
+	}
+}
+
+func TestExplainInvalidVerdictBecomesUnsure(t *testing.T) {
+	bad := `{"verdict":"maybe","agreed":"x","built":"y","why":"z"}`
+	calls := 0
+	respond := func(string) (string, error) {
+		calls++
+		return bad, nil
+	}
+	exp, err := Explain(testExplainInput(), respond, "fake", explainNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exp.Verdict != Unsure || exp.Why != "The agent's answer could not be checked." {
+		t.Fatalf("got %+v", exp)
+	}
+	if calls != 2 {
+		t.Fatalf("want exactly one retry (2 calls), got %d", calls)
+	}
+}
+
+func TestExplainAgreedHasNoIdentifiers(t *testing.T) {
+	leaky := `{"verdict":"drifted","agreed":"codeTTL was changed.","built":"It now lasts longer.","why":"The value changed."}`
+	calls := 0
+	respond := func(string) (string, error) {
+		calls++
+		if calls == 1 {
+			return leaky, nil
+		}
+		return goodExplainReply, nil
+	}
+	exp, err := Explain(testExplainInput(), respond, "fake", explainNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("a reply with a code identifier in \"agreed\" should be rejected and retried, got %d calls", calls)
+	}
+	if exp.Verdict != Drifted {
+		t.Fatalf("the corrected retry should be accepted: got %+v", exp)
+	}
+}
+
+func newTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, _, err := store.Init(t.TempDir(), store.AgentConfig{Name: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestExplainCached(t *testing.T) {
+	st := newTestStore(t)
+	calls := 0
+	respond := func(string) (string, error) {
+		calls++
+		if calls > 1 {
+			return "", errors.New("should not be called again")
+		}
+		return goodExplainReply, nil
+	}
+	key := ExplainCacheKey("req text", "quote", "oldfp", "newfp")
+
+	exp1, err := ExplainCached(st, key, testExplainInput(), respond, "fake", explainNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exp1.Cached {
+		t.Fatalf("a fresh computation should not be marked cached: %+v", exp1)
+	}
+
+	exp2, err := ExplainCached(st, key, testExplainInput(), respond, "fake", explainNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exp2.Cached {
+		t.Fatalf("the second call should be served from cache: %+v", exp2)
+	}
+	if calls != 1 {
+		t.Fatalf("the cache hit should not call the agent again, got %d calls", calls)
+	}
+	if exp2.Verdict != exp1.Verdict || exp2.Why != exp1.Why {
+		t.Fatalf("cached answer should match the original: %+v vs %+v", exp1, exp2)
+	}
+}
+
+func TestExplainCacheKeyChangesWithCode(t *testing.T) {
+	a := ExplainCacheKey("req text", "quote", "oldfp1", "newfp1")
+	b := ExplainCacheKey("req text", "quote", "oldfp1", "newfp2")
+	if a == b {
+		t.Fatal("a different new fingerprint should produce a different cache key")
+	}
+	c := ExplainCacheKey("req text", "quote", "oldfp9", "newfp1")
+	if a == c {
+		t.Fatal("a different old fingerprint should produce a different cache key")
+	}
+}
+
+func TestExplainPromptHasOldAndNewCode(t *testing.T) {
+	var gotPrompt string
+	respond := func(prompt string) (string, error) {
+		gotPrompt = prompt
+		return goodExplainReply, nil
+	}
+	in := testExplainInput()
+	if _, err := Explain(in, respond, "fake", explainNow); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gotPrompt, in.OldCode) {
+		t.Fatalf("prompt missing the old code:\n%s", gotPrompt)
+	}
+	if !strings.Contains(gotPrompt, in.NewCode) {
+		t.Fatalf("prompt missing the new code:\n%s", gotPrompt)
+	}
+	if !strings.Contains(gotPrompt, in.ReqText) || !strings.Contains(gotPrompt, in.How) {
+		t.Fatalf("prompt missing requirement context:\n%s", gotPrompt)
+	}
+}
+
+// TestExplainDoesNotClearState checks the actual risk D4 calls out:
+// that an explanation (even a reassuring "still_matches") never
+// clears a requirement's drift state by itself, through the one place
+// that attaches Explanation to a real Report.
+func TestExplainDoesNotClearState(t *testing.T) {
+	st, r, _ := setup(t, "package x\n\nconst codeTTL = 5\n", reqsTTL, replyTTL)
+	r.Write("f.go", "package x\n\nconst codeTTL = 10\n")
+	r.Commit("double the expiry")
+
+	rep, err := Verify(st, r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := reqByID(t, rep, "O-1").State
+	if before != ReqChanged {
+		t.Fatalf("setup should have produced a changed requirement, got %v", before)
+	}
+
+	stillMatches := `{"verdict":"still_matches","agreed":"A code expires after 5 minutes.","built":"A code still expires on time.","why":"The change was unrelated."}`
+	respond := func(string) (string, error) { return stillMatches, nil }
+	if err := ExplainReport(st, r.Dir, rep, respond, "fake", explainNow, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	after := reqByID(t, rep, "O-1")
+	if after.State != before {
+		t.Fatalf("explaining must not change State: before=%v after=%v", before, after.State)
+	}
+	if after.Explanation == nil || after.Explanation.Verdict != StillMatches {
+		t.Fatalf("got %+v", after.Explanation)
+	}
+}
