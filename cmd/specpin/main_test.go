@@ -307,6 +307,24 @@ func TestApproveWarnsOnUntrackedFiles(t *testing.T) {
 	}
 }
 
+func TestApproveLinksRejectsCommitFlags(t *testing.T) {
+	repo := testrepo.New(t)
+	repo.SetConfig("user.name", "Aashish")
+	repo.Write("go.mod", "module x\n\ngo 1.22\n")
+	repo.Commit("first")
+	repo.Chdir(t)
+	now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }
+	if err := run([]string{"init"}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	err := run([]string{"approve", "doc", "--links", "--commit", "abc123"}, &out, &out)
+	if err == nil || !strings.Contains(err.Error(), "already pinned") {
+		t.Fatalf("want a usage error explaining --commit doesn't apply to --links, got %v", err)
+	}
+}
+
 func TestApproveCommitFlagPinsToChosenCommit(t *testing.T) {
 	repo := testrepo.New(t)
 	repo.SetConfig("user.name", "Aashish")

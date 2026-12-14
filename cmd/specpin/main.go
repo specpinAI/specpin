@@ -573,6 +573,9 @@ func cmdApprove(args []string, out io.Writer) error {
 	}
 
 	if *links {
+		if *commitFlag != "" || *pickCommitFlag {
+			return usageError("--commit and --pick-commit only apply to approving a doc version; a link set is already pinned to the commit it was proposed against")
+		}
 		warnUntracked(st.Root, out)
 		ls, err := link.ApproveLinks(st, pos[0], *dirty, now())
 		if err != nil {
