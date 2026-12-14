@@ -54,6 +54,7 @@ Usage:
   specpin fix <doc> <ID> [--note msg]     flag a requirement's drift as something to fix in the code
   specpin hook install [--block] [--force]  run verify before every push (warns by default)
   specpin hook uninstall                  remove the pre-push hook SpecPin installed
+  specpin ui [--port N] [--no-open]       open the local dashboard
   specpin version
 `
 
@@ -126,6 +127,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdFix(rest, out)
 	case "hook":
 		return cmdHook(rest, out)
+	case "ui":
+		return cmdUI(rest, out)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil
