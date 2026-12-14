@@ -3,6 +3,7 @@ package drift
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -156,6 +157,125 @@ func TestExplainPromptHasOldAndNewCode(t *testing.T) {
 	}
 }
 
+// TestExplainReportParallel checks D10's --parallel: several
+// requirements' explanations actually run concurrently (not just that
+// the flag is accepted), and the result is still correct and race-free
+// regardless.
+func TestExplainReportParallel(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A expires after 5 minutes.", Quote: "A expires after 5 minutes."},
+		{ID: "O-2", Kind: "outcome", Text: "B expires after 5 minutes.", Quote: "B expires after 5 minutes."},
+		{ID: "O-3", Kind: "outcome", Text: "C expires after 5 minutes.", Quote: "C expires after 5 minutes."},
+		{ID: "O-4", Kind: "outcome", Text: "D expires after 5 minutes.", Quote: "D expires after 5 minutes."},
+	}
+	reply := `{"items":[` +
+		`{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.A","role":"implements"}]},` +
+		`{"req":"O-2","status":"implemented","how":"x","symbols":[{"id":"x.B","role":"implements"}]},` +
+		`{"req":"O-3","status":"implemented","how":"x","symbols":[{"id":"x.C","role":"implements"}]},` +
+		`{"req":"O-4","status":"implemented","how":"x","symbols":[{"id":"x.D","role":"implements"}]}]}`
+	st, r, _ := setup(t, "package x\n\nconst A = 5\nconst B = 5\nconst C = 5\nconst D = 5\n", reqs, reply)
+	r.Write("f.go", "package x\n\nconst A = 6\nconst B = 6\nconst C = 6\nconst D = 6\n")
+	r.Commit("double everything")
+
+	rep, err := Verify(st, r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"O-1", "O-2", "O-3", "O-4"} {
+		if reqByID(t, rep, id).State != ReqChanged {
+			t.Fatalf("setup should have made %s changed", id)
+		}
+	}
+
+	var mu sync.Mutex
+	inFlight, maxInFlight := 0, 0
+	respond := func(string) (string, error) {
+		mu.Lock()
+		inFlight++
+		if inFlight > maxInFlight {
+			maxInFlight = inFlight
+		}
+		mu.Unlock()
+
+		time.Sleep(20 * time.Millisecond)
+
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		return goodExplainReply, nil
+	}
+
+	if err := ExplainReport(st, r.Dir, rep, respond, "fake", explainNow, 4, nil); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := maxInFlight
+	mu.Unlock()
+	if got <= 1 {
+		t.Fatalf("want actual concurrency with --parallel 4, got max %d in flight", got)
+	}
+	if got > MaxExplainParallel {
+		t.Fatalf("got %d concurrent calls, want at most MaxExplainParallel (%d)", got, MaxExplainParallel)
+	}
+	for _, id := range []string{"O-1", "O-2", "O-3", "O-4"} {
+		if reqByID(t, rep, id).Explanation == nil {
+			t.Fatalf("%s should have an explanation", id)
+		}
+	}
+}
+
+// TestExplainReportParallelCapped checks that an over-large --parallel
+// value is clamped to MaxExplainParallel rather than honored as-is.
+func TestExplainReportParallelCapped(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A expires after 5 minutes.", Quote: "A expires after 5 minutes."},
+		{ID: "O-2", Kind: "outcome", Text: "B expires after 5 minutes.", Quote: "B expires after 5 minutes."},
+		{ID: "O-3", Kind: "outcome", Text: "C expires after 5 minutes.", Quote: "C expires after 5 minutes."},
+		{ID: "O-4", Kind: "outcome", Text: "D expires after 5 minutes.", Quote: "D expires after 5 minutes."},
+		{ID: "O-5", Kind: "outcome", Text: "E expires after 5 minutes.", Quote: "E expires after 5 minutes."},
+		{ID: "O-6", Kind: "outcome", Text: "F expires after 5 minutes.", Quote: "F expires after 5 minutes."},
+	}
+	reply := `{"items":[` +
+		`{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.A","role":"implements"}]},` +
+		`{"req":"O-2","status":"implemented","how":"x","symbols":[{"id":"x.B","role":"implements"}]},` +
+		`{"req":"O-3","status":"implemented","how":"x","symbols":[{"id":"x.C","role":"implements"}]},` +
+		`{"req":"O-4","status":"implemented","how":"x","symbols":[{"id":"x.D","role":"implements"}]},` +
+		`{"req":"O-5","status":"implemented","how":"x","symbols":[{"id":"x.E","role":"implements"}]},` +
+		`{"req":"O-6","status":"implemented","how":"x","symbols":[{"id":"x.F","role":"implements"}]}]}`
+	st, r, _ := setup(t, "package x\n\nconst A = 5\nconst B = 5\nconst C = 5\nconst D = 5\nconst E = 5\nconst F = 5\n", reqs, reply)
+	r.Write("f.go", "package x\n\nconst A = 6\nconst B = 6\nconst C = 6\nconst D = 6\nconst E = 6\nconst F = 6\n")
+	r.Commit("double everything")
+	rep, err := Verify(st, r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	inFlight, maxInFlight := 0, 0
+	respond := func(string) (string, error) {
+		mu.Lock()
+		inFlight++
+		if inFlight > maxInFlight {
+			maxInFlight = inFlight
+		}
+		mu.Unlock()
+		time.Sleep(15 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		return goodExplainReply, nil
+	}
+	if err := ExplainReport(st, r.Dir, rep, respond, "fake", explainNow, 99, nil); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := maxInFlight
+	mu.Unlock()
+	if got > MaxExplainParallel {
+		t.Fatalf("--parallel 99 should be clamped to %d, got %d concurrent calls", MaxExplainParallel, got)
+	}
+}
+
 // TestExplainDoesNotClearState checks the actual risk D4 calls out:
 // that an explanation (even a reassuring "still_matches") never
 // clears a requirement's drift state by itself, through the one place
@@ -176,7 +296,7 @@ func TestExplainDoesNotClearState(t *testing.T) {
 
 	stillMatches := `{"verdict":"still_matches","agreed":"A code expires after 5 minutes.","built":"A code still expires on time.","why":"The change was unrelated."}`
 	respond := func(string) (string, error) { return stillMatches, nil }
-	if err := ExplainReport(st, r.Dir, rep, respond, "fake", explainNow, nil); err != nil {
+	if err := ExplainReport(st, r.Dir, rep, respond, "fake", explainNow, 1, nil); err != nil {
 		t.Fatal(err)
 	}
 

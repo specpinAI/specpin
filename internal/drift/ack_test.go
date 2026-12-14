@@ -102,7 +102,7 @@ func TestAckRequiresNoteWhenDrifted(t *testing.T) {
 
 	drifted := `{"verdict":"drifted","agreed":"A code expires after 5 minutes.","built":"A code now expires after 10 minutes.","why":"The expiry value doubled."}`
 	respond := func(string) (string, error) { return drifted, nil }
-	if err := ExplainReport(st, r.Dir, rep, respond, "fake", t0, nil); err != nil {
+	if err := ExplainReport(st, r.Dir, rep, respond, "fake", t0, 1, nil); err != nil {
 		t.Fatal(err)
 	}
 	if reqByID(t, rep, "O-1").Explanation.Verdict != Drifted {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"specpin.dev/specpin/internal/agent"
@@ -22,6 +23,7 @@ func cmdVerify(args []string, out, errOut io.Writer) error {
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	quiet := fs.Bool("quiet", false, "print only the summary line")
 	explain := fs.Bool("explain", false, "ask the agent whether each change still matches, one at a time")
+	parallel := fs.Int("parallel", 1, fmt.Sprintf("with --explain, ask about this many requirements at once (max %d)", drift.MaxExplainParallel))
 	timeout := fs.Duration("timeout", 5*time.Minute, "how long to wait for the agent, per requirement")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -65,9 +67,17 @@ func cmdVerify(args []string, out, errOut io.Writer) error {
 		// A cached explanation never calls the agent at all, so this
 		// can't promise a live call is about to happen -- only that
 		// this requirement's explanation is being checked, one way or
-		// another.
-		progress := func(doc, reqID string) { fmt.Fprintf(errOut, "Checking %s %s...\n", doc, reqID) }
-		if err := drift.ExplainReport(st, st.Root, rep, respond, cfg.Agent.Name, now(), progress); err != nil {
+		// another. Guarded by a mutex: with --parallel > 1, several
+		// requirements can reach this at once, and errOut (os.Stderr,
+		// or a buffer in a test) is not safe for concurrent writes on
+		// its own.
+		var progressMu sync.Mutex
+		progress := func(doc, reqID string) {
+			progressMu.Lock()
+			defer progressMu.Unlock()
+			fmt.Fprintf(errOut, "Checking %s %s...\n", doc, reqID)
+		}
+		if err := drift.ExplainReport(st, st.Root, rep, respond, cfg.Agent.Name, now(), *parallel, progress); err != nil {
 			return err
 		}
 	}

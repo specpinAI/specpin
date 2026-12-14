@@ -16,11 +16,13 @@ import (
 // Repo is a temporary git repository.
 type Repo struct {
 	Dir string
-	t   *testing.T
+	t   testing.TB
 }
 
-// New creates a temporary git repository with no commits yet.
-func New(t *testing.T) *Repo {
+// New creates a temporary git repository with no commits yet. t is
+// testing.TB, not *testing.T, so a benchmark (BenchmarkVerify, say)
+// can build a fixture with it too; only Chdir needs a real *testing.T.
+func New(t testing.TB) *Repo {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")

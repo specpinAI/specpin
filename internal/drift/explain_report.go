@@ -2,11 +2,16 @@ package drift
 
 import (
 	"strings"
+	"sync"
 	"time"
 
 	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/store"
 )
+
+// MaxExplainParallel is the most concurrent agent calls ExplainReport
+// will ever make, regardless of what parallel is passed (D10).
+const MaxExplainParallel = 4
 
 // ExplainReport fills in Explanation for every changed or moved
 // requirement in rep, comparing each symbol's code at its doc's
@@ -16,7 +21,19 @@ import (
 // requirement's State is never touched here -- an explanation is
 // advice a person can act on, not something that clears a change by
 // itself (only ack, D5, does that).
-func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, agentName string, now time.Time, progress func(doc, reqID string)) error {
+//
+// parallel caps how many requirements are asked about at once, clamped
+// to [1, MaxExplainParallel]; 0 or 1 processes them one at a time, in
+// order, exactly as if there were no concurrency at all -- the default,
+// since asking several things of an agent at once costs more and isn't
+// free of surprises.
+func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, agentName string, now time.Time, parallel int, progress func(doc, reqID string)) error {
+	switch {
+	case parallel < 1:
+		parallel = 1
+	case parallel > MaxExplainParallel:
+		parallel = MaxExplainParallel
+	}
 	var ix *codeindex.Index // current code; built at most once, lazily
 	for di := range rep.Docs {
 		dr := &rep.Docs[di]
@@ -43,25 +60,45 @@ func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, a
 				return err
 			}
 		}
+
+		sem := make(chan struct{}, parallel)
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		var firstErr error
 		for ri := range dr.Requirements {
 			req := &dr.Requirements[ri]
 			if req.State != ReqChanged && req.State != ReqMoved {
 				continue
 			}
-			if progress != nil {
-				progress(dr.Doc, req.ID)
-			}
-			if oldIx == nil {
-				req.Explanation = &Explanation{Verdict: Unsure, Why: "There is no commit to compare the old code against.", By: agentName}
-				continue
-			}
-			in, oldFP, newFP := buildExplainInput(*req, items[req.ID], oldIx, ix)
-			key := ExplainCacheKey(req.Text, req.Quote, oldFP, newFP)
-			exp, err := ExplainCached(st, key, in, respond, agentName, now)
-			if err != nil {
-				return err
-			}
-			req.Explanation = exp
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(req *ReqReport) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				if progress != nil {
+					progress(dr.Doc, req.ID)
+				}
+				if oldIx == nil {
+					req.Explanation = &Explanation{Verdict: Unsure, Why: "There is no commit to compare the old code against.", By: agentName}
+					return
+				}
+				in, oldFP, newFP := buildExplainInput(*req, items[req.ID], oldIx, ix)
+				key := ExplainCacheKey(req.Text, req.Quote, oldFP, newFP)
+				exp, err := ExplainCached(st, key, in, respond, agentName, now)
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+					return
+				}
+				req.Explanation = exp
+			}(req)
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return firstErr
 		}
 	}
 	return nil

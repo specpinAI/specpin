@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -413,6 +415,89 @@ func TestFullDocVersionCycle(t *testing.T) {
 	}
 	if !strings.Contains(out, "not linked") {
 		t.Fatalf("O-2 should still show as not linked (it is not_implemented): got %s", out)
+	}
+}
+
+// snapshotOutsideSpecpin returns a hash of every file in root except
+// under .git and .specpin: path -> sha256 of its content.
+func snapshotOutsideSpecpin(t *testing.T, root string) map[string]string {
+	t.Helper()
+	snap := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if rel == ".git" || rel == ".specpin" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return err
+		}
+		snap[rel] = string(h.Sum(nil))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
+func TestVerifyDoesNotWriteOutsideSpecpin(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\treturn len(code) == 8\n}\n")
+	repo.Commit("widen the code to 8 digits")
+
+	before := snapshotOutsideSpecpin(t, repo.Dir)
+
+	setAgentReply(t, repo, `{"verdict":"drifted","agreed":"A code is 6 digits and can be verified.","built":"A code is now 8 digits and can be verified.","why":"The accepted length changed."}`)
+	if _, err := runVerify(t, "--explain", "--json"); err != nil {
+		if !errors.Is(err, errNeedsAttention) {
+			t.Fatal(err)
+		}
+	}
+
+	after := snapshotOutsideSpecpin(t, repo.Dir)
+	if len(before) != len(after) {
+		t.Fatalf("file count changed outside .specpin: before=%d after=%d", len(before), len(after))
+	}
+	for path, hash := range before {
+		if after[path] != hash {
+			t.Errorf("%s changed outside .specpin during verify", path)
+		}
+	}
+}
+
+func TestVerifyParallelFlagAccepted(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\treturn len(code) == 8\n}\n")
+	repo.Commit("widen the code to 8 digits")
+
+	// Only one requirement is changed here, so this does not exercise
+	// real concurrency (internal/drift's own tests do, with plain Go
+	// closures rather than agenttest's re-exec'd fake agent, whose
+	// reply counter is not safe for concurrent subprocesses) -- this
+	// just checks --parallel is accepted and plumbed through without
+	// breaking the ordinary explain path.
+	setAgentReply(t, repo, `{"verdict":"drifted","agreed":"A code is 6 digits and can be verified.","built":"A code is now 8 digits and can be verified.","why":"The accepted length changed."}`)
+	out, err := runVerify(t, "--explain", "--parallel", "4")
+	if !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(out, "drifted") {
+		t.Fatalf("got %s", out)
 	}
 }
 
