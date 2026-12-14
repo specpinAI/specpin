@@ -617,9 +617,13 @@
           ? '<label class="toggle"><input type="checkbox" id="cmp-toggle"' + (opts.cmp ? " checked" : "") + '> Compare with the version before</label>'
           : "";
 
+        var specLink = baseline
+          ? ' <a class="btn" href="#spec/' + encodeURIComponent(slug) + '">Implementation spec</a>'
+          : "";
+
         setView(
           '<div class="crumbs"><a href="#docs">Docs</a> / ' + esc(doc.title) + "</div>" +
-          '<div class="today-header"><h1>' + esc(doc.title) + "</h1>" + (actions ? '<div class="card-actions">' + actions + "</div>" : "") + "</div>" +
+          '<div class="today-header"><h1>' + esc(doc.title) + "</h1>" + (actions || specLink ? '<div class="card-actions">' + actions + specLink + "</div>" : "") + "</div>" +
           baselineLine +
           '<div class="doc-layout">' +
             '<div class="card doc-source">' + cmpToggle + bodyHTML + "</div>" +
@@ -798,6 +802,75 @@
     });
   }
 
+  // ---- Implementation spec view ----
+
+  var SPEC_STATUS_LABELS = {
+    implemented: "Implemented",
+    partial: "Partial",
+    not_implemented: "Not implemented",
+    not_applicable: "Not applicable",
+    unlinked: "Not linked yet",
+  };
+
+  function specSymbolHTML(s) {
+    var loc = s.file ? s.file + ":" + s.lines[0] + "-" + s.lines[1] : s.id;
+    return (
+      '<li><button class="btn-copy-path" data-path="' + esc(s.file ? s.file + ":" + s.lines[0] : s.id) + '">' +
+      esc(loc) + "</button> &mdash; " + esc(s.role) + "</li>"
+    );
+  }
+
+  function specItemHTML(it) {
+    var symbolsHTML = (it.symbols && it.symbols.length)
+      ? '<ul class="commit-list">' + it.symbols.map(specSymbolHTML).join("") + "</ul>"
+      : '<p class="why">No symbols linked.</p>';
+    return (
+      '<li>' +
+      '<div class="card-head"><span class="card-title">' + esc(it.id) + "</span>" +
+      '<span class="tag">' + esc(SPEC_STATUS_LABELS[it.status] || it.status) + "</span></div>" +
+      '<div class="text">' + esc(it.text) + "</div>" +
+      (it.how ? '<p class="why">' + esc(it.how) + "</p>" : "") +
+      symbolsHTML +
+      "</li>"
+    );
+  }
+
+  function wireSpecActions() {
+    document.querySelectorAll(".btn-copy-path").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var path = btn.dataset.path;
+        var original = btn.textContent;
+        var reset = function () { btn.textContent = original; };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(path).then(function () {
+            btn.textContent = "Copied!";
+            window.setTimeout(reset, 1200);
+          }, reset);
+        }
+      });
+    });
+  }
+
+  function loadSpecView(slug) {
+    api("/api/docs/" + encodeURIComponent(slug) + "/export").then(function (r) {
+      if (!r.ok) return r.json().then(function (e) { throw new Error(e.error); });
+      return r.json();
+    }).then(function (ex) {
+      var linkSetLine = ex.link_set_k
+        ? "Link set l" + ex.link_set_k + " (" + esc(ex.link_set_status) + ")"
+        : "No approved link set yet.";
+      setView(
+        '<div class="crumbs"><a href="#docs">Docs</a> / <a href="#docs/' + encodeURIComponent(slug) + '">' + esc(ex.title) + "</a> / Implementation spec</div>" +
+        '<div class="today-header"><h1>' + esc(ex.title) + "</h1></div>" +
+        '<p class="subtitle">v' + ex.doc_version + " &mdash; " + linkSetLine + "</p>" +
+        '<ul class="change-list">' + (ex.items || []).map(specItemHTML).join("") + "</ul>"
+      );
+      wireSpecActions();
+    }).catch(function (e) {
+      setView('<div class="empty-state">Could not load the implementation spec: ' + esc(e.message) + "</div>");
+    });
+  }
+
   // ---- router ----
 
   function parseHash() {
@@ -821,6 +894,9 @@
     if (r.parts[0] === "drift" && r.parts[1] && r.parts[2]) {
       setActiveNav("today");
       loadDriftProof(r.parts[1], r.parts[2]);
+    } else if (r.parts[0] === "spec" && r.parts[1]) {
+      setActiveNav("docs");
+      loadSpecView(r.parts[1]);
     } else if (r.parts[0] === "docs" && r.parts[1]) {
       setActiveNav("docs");
       var vParam = r.params.get("v");

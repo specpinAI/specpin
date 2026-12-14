@@ -438,6 +438,15 @@ td a:hover {
   border-bottom: none;
 }
 
+/* --- implementation spec --- */
+
+.btn-copy-path {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+  padding: 1px 6px;
+}
+
 /* --- doc map --- */
 
 .docmap {

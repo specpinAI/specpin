@@ -273,6 +273,39 @@ func TestGetLinkSetNotFound(t *testing.T) {
 	}
 }
 
+func TestGetExport(t *testing.T) {
+	st, _, _ := seedLinkedDoc(t)
+	h := newHandler(st, "tok", testAddr)
+	w := doReq(t, h, http.MethodGet, "/api/docs/doc/export", "tok", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("got %d: %s", w.Code, w.Body)
+	}
+	ex := decodeBody[exportView](t, w)
+	if ex.Doc != "doc" || ex.DocVersion != 1 || ex.LinkSetK != 1 || len(ex.Items) != 1 {
+		t.Fatalf("got %+v", ex)
+	}
+	it := ex.Items[0]
+	if it.ID != "O-1" || it.Status != "implemented" || it.How == "" || len(it.Symbols) != 1 || it.Symbols[0].ID != "x.Login" {
+		t.Fatalf("got %+v", it)
+	}
+}
+
+func TestGetExportNoBaseline(t *testing.T) {
+	r := testrepo.New(t)
+	st, _, err := store.Init(r.Dir, store.AgentConfig{Name: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Import([]byte("# Doc\n- A user can log in."), "doc", "Doc", "functional", "x", t0); err != nil {
+		t.Fatal(err)
+	}
+	h := newHandler(st, "tok", testAddr)
+	w := doReq(t, h, http.MethodGet, "/api/docs/doc/export", "tok", nil)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("got %d: %s", w.Code, w.Body)
+	}
+}
+
 func TestGetVerifyNeverRun(t *testing.T) {
 	st, _, _ := seedLinkedDoc(t)
 	h := newHandler(st, "tok", testAddr)

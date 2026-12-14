@@ -25,6 +25,7 @@ func newAPI(st *store.Store) http.Handler {
 	mux.HandleFunc("GET /api/docs/{doc}/v/{n}", a.getVersion)
 	mux.HandleFunc("GET /api/docs/{doc}/diff", a.getDiff)
 	mux.HandleFunc("GET /api/docs/{doc}/links/{k}", a.getLinkSet)
+	mux.HandleFunc("GET /api/docs/{doc}/export", a.getExport)
 	mux.HandleFunc("GET /api/verify", a.getVerify)
 	mux.HandleFunc("POST /api/verify", a.postVerify)
 	mux.HandleFunc("POST /api/docs/{doc}/approve", a.postApprove)
@@ -301,6 +302,68 @@ func (a *api) getLinkSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, linkSetDetail{LinkSetMeta: *meta, Items: items})
+}
+
+// exportItem is one requirement plus its link, for U7's implementation
+// spec view -- the same merge `specpin export` does between
+// Requirements and the approved link set's Items, by requirement ID.
+type exportItem struct {
+	store.Requirement
+	Status  string            `json:"status"` // one of store.LinkStatus's values, or "unlinked"
+	How     string            `json:"how,omitempty"`
+	Symbols []store.SymbolRef `json:"symbols,omitempty"`
+}
+
+type exportView struct {
+	Doc           string       `json:"doc"`
+	Title         string       `json:"title"`
+	DocVersion    int          `json:"doc_version"`
+	LinkSetK      int          `json:"link_set_k,omitempty"`
+	LinkSetStatus string       `json:"link_set_status,omitempty"`
+	Items         []exportItem `json:"items"`
+}
+
+func (a *api) getExport(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("doc")
+	d, err := a.st.Doc(slug)
+	if err != nil {
+		a.fail(w, err, http.StatusBadRequest)
+		return
+	}
+	baseline := d.Baseline()
+	if baseline == nil {
+		writeError(w, http.StatusConflict, slug+" has no approved version yet")
+		return
+	}
+	reqs, err := a.st.Requirements(slug, baseline.N)
+	if err != nil {
+		a.fail(w, err, http.StatusInternalServerError)
+		return
+	}
+	ls := d.ApprovedLinkSet()
+	byReq := map[string]store.LinkItem{}
+	if ls != nil {
+		items, err := a.st.LinkItems(slug, ls.K)
+		if err != nil {
+			a.fail(w, err, http.StatusInternalServerError)
+			return
+		}
+		for _, it := range items {
+			byReq[it.Req] = it
+		}
+	}
+	resp := exportView{Doc: slug, Title: d.Title, DocVersion: baseline.N}
+	if ls != nil {
+		resp.LinkSetK, resp.LinkSetStatus = ls.K, string(ls.Status)
+	}
+	for _, req := range reqs {
+		item := exportItem{Requirement: req, Status: "unlinked"}
+		if it, ok := byReq[req.ID]; ok {
+			item.Status, item.How, item.Symbols = string(it.Status), it.How, it.Symbols
+		}
+		resp.Items = append(resp.Items, item)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (a *api) getVerify(w http.ResponseWriter, r *http.Request) {
