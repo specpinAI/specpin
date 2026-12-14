@@ -75,8 +75,9 @@
     var built = req.explanation ? esc(req.explanation.built) : esc(req.how || "Not explained yet.");
     var sym = (req.symbols || []).find(function (s) { return s.state !== "ok"; }) || (req.symbols || [])[0];
     var commit = sym && sym.commits && sym.commits.length ? sym.commits[0] : null;
+    var symLine = sym && sym.sub_lines ? sym.sub_lines[0] : (sym && sym.lines ? sym.lines[0] : "");
     var meta = sym
-      ? '<span class="mono">' + esc(sym.file) + ":" + (sym.lines ? sym.lines[0] : "") + "</span>" +
+      ? '<span class="mono">' + esc(sym.file) + ":" + symLine + "</span>" +
         (commit && commit.sha ? ", changed in <span class=\"mono\">" + esc(commit.sha.slice(0, 7)) + "</span> by " + esc(commit.author) : "")
       : "no linked symbol";
 

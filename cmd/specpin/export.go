@@ -108,7 +108,8 @@ func exportMarkdown(d *store.Doc, baseline *store.Version, ls *store.LinkSetMeta
 		if len(it.Symbols) > 0 {
 			b.WriteString("\nSymbols:\n")
 			for _, s := range it.Symbols {
-				fmt.Fprintf(&b, "- %s (%s) — %s:%d-%d\n", shortSymbolID(s.ID), s.Role, s.File, s.Lines[0], s.Lines[1])
+				lines := symbolRefLines(s)
+				fmt.Fprintf(&b, "- %s (%s) — %s:%d-%d\n", shortSymbolID(s.ID), s.Role, s.File, lines[0], lines[1])
 			}
 		}
 	}

@@ -301,7 +301,10 @@ func reqDetail(doc string, r drift.ReqReport) string {
 
 func symbolDetail(s drift.SymbolReport) string {
 	loc := s.ID
-	if s.File != "" {
+	switch {
+	case s.SubLines != nil:
+		loc = fmt.Sprintf("%s:%d-%d %s", s.File, s.SubLines[0], s.SubLines[1], symbolTail(s.ID))
+	case s.File != "":
 		loc = fmt.Sprintf("%s:%d %s", s.File, s.Lines[0], symbolTail(s.ID))
 	}
 	if len(s.Commits) == 0 {

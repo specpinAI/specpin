@@ -1,0 +1,4 @@
+Doc, link set l1 (proposed, doc v1):
+
+  O-1  implemented  Checks the minimum length.
+      auth/auth.go:4-4 auth.Register (implements)

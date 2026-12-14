@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"strings"
 )
 
 // FingerprintRange returns a fingerprint for the whole top-level
@@ -77,6 +78,23 @@ func (ix *Index) FingerprintRange(symbolID string, relStart, relEnd int) (string
 	}
 
 	return fingerprint(&ast.BlockStmt{List: selected}), nil
+}
+
+// SourceLines returns the exact text of file's lines from..to
+// (1-indexed, inclusive), from the same bytes this Index was built
+// from -- verbatim, not reprinted from an AST, so a presentation
+// layer shows exactly what is in the file, comments and formatting
+// included.
+func (ix *Index) SourceLines(file string, from, to int) (string, error) {
+	data, ok := ix.files[file]
+	if !ok {
+		return "", fmt.Errorf("no source held for %s", file)
+	}
+	lines := strings.Split(string(data), "\n")
+	if from < 1 || to < from || to > len(lines) {
+		return "", fmt.Errorf("%s: lines %d-%d out of range (file has %d lines)", file, from, to, len(lines))
+	}
+	return strings.Join(lines[from-1:to], "\n"), nil
 }
 
 // findFuncDecl returns the *ast.FuncDecl in f whose computed symbol ID

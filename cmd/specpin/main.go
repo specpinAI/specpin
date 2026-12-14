@@ -1047,6 +1047,16 @@ func reportLink(out io.Writer, slug, who string, res *link.Result, err error) er
 	return nil
 }
 
+// symbolRefLines returns the lines worth showing for s: its own
+// sub-range (translated to absolute lines from s.Lines[0], its stored
+// link-time start) when it named one, otherwise its whole Lines.
+func symbolRefLines(s store.SymbolRef) [2]int {
+	if s.SubLines == nil {
+		return s.Lines
+	}
+	return [2]int{s.Lines[0] + s.SubLines[0] - 1, s.Lines[0] + s.SubLines[1] - 1}
+}
+
 func shortSymbolIDs(syms []store.SymbolRef) string {
 	parts := make([]string, len(syms))
 	for i, s := range syms {
@@ -1127,7 +1137,8 @@ func cmdLinks(args []string, out io.Writer) error {
 	for _, it := range items {
 		fmt.Fprintf(out, "  %s  %s  %s\n", it.Req, it.Status, it.How)
 		for _, s := range it.Symbols {
-			fmt.Fprintf(out, "      %s:%d-%d %s (%s)\n", s.File, s.Lines[0], s.Lines[1], shortSymbolID(s.ID), s.Role)
+			lines := symbolRefLines(s)
+			fmt.Fprintf(out, "      %s:%d-%d %s (%s)\n", s.File, lines[0], lines[1], shortSymbolID(s.ID), s.Role)
 		}
 	}
 	return nil

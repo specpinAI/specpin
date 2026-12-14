@@ -1,6 +1,7 @@
 package drift
 
 import (
+	"strings"
 	"testing"
 
 	"specpin.dev/specpin/internal/store"
@@ -105,5 +106,28 @@ func TestSubRangeMissingStatementCountsAsChanged(t *testing.T) {
 	}
 	if got := reqByID(t, rep, "O-1").State; got != ReqChanged {
 		t.Fatalf("got %v, want changed", got)
+	}
+}
+
+// TestBuildCodeComparisonUsesSubRange checks that the Drift proof
+// screen's old/new code is exactly as narrow as the link itself: just
+// O-1's own line, not maxLen's line or the function's signature/brace.
+func TestBuildCodeComparisonUsesSubRange(t *testing.T) {
+	reqs := []store.Requirement{subRangeReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[2,2]}]}]}`
+	st, r, _ := setup(t, subRangeSrc, reqs, reply)
+
+	r.Write("f.go", "package x\n\nfunc Register() bool {\n\tminLen := 100\n\tmaxLen := 20\n\treturn minLen < maxLen\n}\n")
+	r.Commit("widen minLen")
+
+	cmp, err := BuildCodeComparison(st, r.Dir, "doc", "O-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cmp.OldCode, "minLen := 10") || strings.Contains(cmp.OldCode, "maxLen") || strings.Contains(cmp.OldCode, "func Register") {
+		t.Fatalf("old code should be only O-1's own line, got %q", cmp.OldCode)
+	}
+	if !strings.Contains(cmp.NewCode, "minLen := 100") || strings.Contains(cmp.NewCode, "maxLen") {
+		t.Fatalf("new code should be only O-1's own line, got %q", cmp.NewCode)
 	}
 }

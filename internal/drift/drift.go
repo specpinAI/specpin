@@ -81,11 +81,16 @@ func worstReq(a, b ReqState) ReqState {
 // reflect where it is now (or, for a missing symbol, where it was last
 // known to be).
 type SymbolReport struct {
-	ID      string        `json:"id"`
-	State   SymbolState   `json:"state"`
-	File    string        `json:"file,omitempty"`
-	Lines   [2]int        `json:"lines,omitempty"`
-	Commits []gitx.Commit `json:"commits,omitempty"`
+	ID    string      `json:"id"`
+	State SymbolState `json:"state"`
+	File  string      `json:"file,omitempty"`
+	Lines [2]int      `json:"lines,omitempty"`
+	// SubLines, when the link named a sub-range, is that range's own
+	// current absolute lines (re-anchored to wherever this symbol is
+	// now), for a presentation layer to show instead of Lines -- never
+	// nil before this field existed.
+	SubLines *[2]int       `json:"sub_lines,omitempty"`
+	Commits  []gitx.Commit `json:"commits,omitempty"`
 }
 
 // ReqReport is one requirement's drift state. Explanation is left nil
@@ -201,7 +206,14 @@ func fillBlame(st *store.Store, root string, dr *DocReport) error {
 			if sym.State == SymOK || sym.File == "" {
 				continue
 			}
-			commits, err := gitx.Blame(root, ls.Commit, sym.File, sym.Lines[0], sym.Lines[1])
+			lines := sym.Lines
+			if sym.SubLines != nil {
+				// Blame the requirement's own lines, not the whole
+				// symbol's -- an unrelated commit touching a different
+				// part of the same function should not show up here.
+				lines = *sym.SubLines
+			}
+			commits, err := gitx.Blame(root, ls.Commit, sym.File, lines[0], lines[1])
 			if err != nil {
 				return err
 			}
@@ -423,13 +435,24 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index) SymbolReport {
 		case sym.Fingerprint != ref.Fingerprint:
 			state = SymChanged
 		}
-		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}}
+		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, SubLines: currentSubLines(ref, sym.StartLine)}
 	}
 	if matches := ix.ByFingerprint(ref.Fingerprint); len(matches) == 1 {
 		m := matches[0]
-		return SymbolReport{ID: m.ID, State: SymMoved, File: m.File, Lines: [2]int{m.StartLine, m.EndLine}}
+		return SymbolReport{ID: m.ID, State: SymMoved, File: m.File, Lines: [2]int{m.StartLine, m.EndLine}, SubLines: currentSubLines(ref, m.StartLine)}
 	}
 	return SymbolReport{ID: ref.ID, State: SymMissing, File: ref.File, Lines: ref.Lines}
+}
+
+// currentSubLines translates ref.SubLines (relative to the symbol's
+// StartLine at link time) into absolute lines at curStartLine (the
+// symbol's current StartLine, wherever it is now) -- nil if ref names
+// no sub-range.
+func currentSubLines(ref store.SymbolRef, curStartLine int) *[2]int {
+	if ref.SubLines == nil {
+		return nil
+	}
+	return &[2]int{curStartLine + ref.SubLines[0] - 1, curStartLine + ref.SubLines[1] - 1}
 }
 
 // Summarize totals every requirement's state across docs. Exported
