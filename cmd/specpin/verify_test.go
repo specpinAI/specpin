@@ -265,6 +265,34 @@ func TestFixCLI(t *testing.T) {
 	}
 }
 
+func TestHookCLI(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+
+	out := mustRun(t, "hook", "install")
+	if !strings.Contains(out, "warn-only") {
+		t.Fatalf("got %s", out)
+	}
+	data, err := os.ReadFile(filepath.Join(repo.Dir, ".git", "hooks", "pre-push"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "specpin verify --quiet") {
+		t.Fatalf("got %q", data)
+	}
+
+	if err := run([]string{"hook", "install"}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("installing again over our own hook should not refuse: %v", err)
+	}
+
+	out = mustRun(t, "hook", "uninstall")
+	if !strings.Contains(out, "removed") {
+		t.Fatalf("got %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(repo.Dir, ".git", "hooks", "pre-push")); err == nil {
+		t.Fatal("hook should be gone after uninstall")
+	}
+}
+
 func TestVerifyGoldenAllClean(t *testing.T) {
 	setupVerifiedDoc(t)
 	out, err := runVerify(t)

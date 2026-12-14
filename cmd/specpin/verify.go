@@ -139,6 +139,45 @@ func cmdFix(args []string, out io.Writer) error {
 	return nil
 }
 
+func cmdHook(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return usageError("hook requires a subcommand: install, uninstall")
+	}
+	st, err := open()
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "install":
+		fs := flag.NewFlagSet("hook install", flag.ContinueOnError)
+		block := fs.Bool("block", false, "fail the push when verify finds something changed, moved, missing or stale")
+		force := fs.Bool("force", false, "overwrite a pre-push hook SpecPin did not write")
+		if _, err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		if err := gitx.InstallHook(st.Root, *block, *force); err != nil {
+			return err
+		}
+		mode := "warn-only"
+		if *block {
+			mode = "blocking"
+		}
+		fmt.Fprintf(out, "Pre-push hook installed (%s): runs `specpin verify --quiet` before every push.\n", mode)
+		return nil
+	case "uninstall":
+		fs := flag.NewFlagSet("hook uninstall", flag.ContinueOnError)
+		if _, err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		if err := gitx.UninstallHook(st.Root); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Pre-push hook removed.")
+		return nil
+	}
+	return usageError(fmt.Sprintf("unknown hook subcommand %q", args[0]))
+}
+
 func filterDocs(docs []drift.DocReport, want []string) []drift.DocReport {
 	wantSet := map[string]bool{}
 	for _, w := range want {

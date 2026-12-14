@@ -51,6 +51,8 @@ Usage:
   specpin ack <doc> <ID> [--note msg] [--dirty]  say a requirement's drift is fine as-is
   specpin relink <doc> <ID> [--allow-secrets] [--commit sha|--pick-commit]  relink one requirement, carrying the rest over
   specpin fix <doc> <ID> [--note msg]     flag a requirement's drift as something to fix in the code
+  specpin hook install [--block] [--force]  run verify before every push (warns by default)
+  specpin hook uninstall                  remove the pre-push hook SpecPin installed
   specpin version
 `
 
@@ -121,6 +123,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdRelink(rest, out, errOut)
 	case "fix":
 		return cmdFix(rest, out)
+	case "hook":
+		return cmdHook(rest, out)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil
