@@ -1,0 +1,144 @@
+package drift
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"specpin.dev/specpin/internal/codeindex"
+	"specpin.dev/specpin/internal/gitx"
+	"specpin.dev/specpin/internal/store"
+)
+
+// ErrAckDirty means the work tree has uncommitted changes, so acking
+// now would record symbol locations that may not match any commit yet.
+var ErrAckDirty = errors.New("you have uncommitted changes, so the code is not at any commit yet. Commit or stash them, or pass --dirty to ack anyway")
+
+// ErrAckNoteRequired means the last explanation computed for this
+// requirement said the change drifted, so acking it silently would
+// hide that judgment; --note must say why it's fine anyway.
+var ErrAckNoteRequired = errors.New("the last explanation for this said it drifted; pass --note to say why it's fine anyway")
+
+// ErrAckMissing means a symbol linked to this requirement no longer
+// exists anywhere in the current code, so there is nothing to point
+// an updated link at.
+var ErrAckMissing = errors.New("has a missing symbol; run `specpin relink` instead of ack")
+
+// ErrAckNothingChanged means every one of this requirement's linked
+// symbols still matches what is on record; there is nothing to ack.
+var ErrAckNothingChanged = errors.New("has not changed; there is nothing to ack")
+
+// Ack records that a changed or moved requirement's drift is fine as
+// it is. For each of its symbols currently changed or moved, the
+// stored fingerprint, file, and lines (and ID, for a move) are updated
+// to match the current code, in a new approved link set -- link sets
+// are never edited in place, so l<K> stays exactly as it was. Refuses
+// on a dirty tree unless allowDirty. note is required when the cached
+// explanation (if any) for this requirement's last change said it
+// drifted. Logs "ack" in the decision log with each symbol's old and
+// new fingerprint.
+func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Time) (*store.LinkSetMeta, error) {
+	d, err := st.Doc(slug)
+	if err != nil {
+		return nil, err
+	}
+	baseline := d.Baseline()
+	if baseline == nil {
+		return nil, fmt.Errorf("%s has no approved baseline yet", slug)
+	}
+	ls := d.ApprovedLinkSet()
+	if ls == nil {
+		return nil, fmt.Errorf("%s has no approved link set yet; run `specpin link %s` and approve it first", slug, slug)
+	}
+	items, err := st.LinkItems(slug, ls.K)
+	if err != nil {
+		return nil, err
+	}
+	idx := -1
+	for i, it := range items {
+		if it.Req == reqID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, fmt.Errorf("%s's approved link set has no requirement %q", slug, reqID)
+	}
+
+	dirty, err := gitx.Dirty(st.Root)
+	if err != nil {
+		return nil, err
+	}
+	if dirty && !allowDirty {
+		return nil, ErrAckDirty
+	}
+
+	ix, err := codeindex.Build(st.Root, codeindex.Options{})
+	if err != nil {
+		return nil, err
+	}
+
+	item := items[idx]
+	newSymbols := make([]store.SymbolRef, len(item.Symbols))
+	var oldFPs, newFPs []string
+	var changes []store.FingerprintChange
+	anyChanged := false
+	for i, ref := range item.Symbols {
+		sr := checkSymbol(ref, ix)
+		oldFPs = append(oldFPs, ref.Fingerprint)
+		switch sr.State {
+		case SymMissing:
+			return nil, fmt.Errorf("%s %s %w (%s)", slug, reqID, ErrAckMissing, ref.ID)
+		case SymChanged, SymMoved:
+			anyChanged = true
+			sym, _ := ix.Lookup(sr.ID)
+			newFPs = append(newFPs, sym.Fingerprint)
+			newSymbols[i] = store.SymbolRef{ID: sr.ID, Role: ref.Role, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, Fingerprint: sym.Fingerprint}
+			changes = append(changes, store.FingerprintChange{ID: ref.ID, From: ref.Fingerprint, To: sym.Fingerprint})
+		default: // ok
+			newSymbols[i] = ref
+		}
+	}
+	if !anyChanged {
+		return nil, fmt.Errorf("%s %s %w", slug, reqID, ErrAckNothingChanged)
+	}
+
+	reqs, err := st.Requirements(slug, baseline.N)
+	if err != nil {
+		return nil, err
+	}
+	var reqText, reqQuote string
+	for _, r := range reqs {
+		if r.ID == reqID {
+			reqText, reqQuote = r.Text, r.Quote
+		}
+	}
+	key := ExplainCacheKey(reqText, reqQuote, strings.Join(oldFPs, ","), strings.Join(newFPs, ","))
+	var cachedExp Explanation
+	if hit, err := st.ReadCache(filepath.Join("explain", key+".json"), &cachedExp); err != nil {
+		return nil, err
+	} else if hit && cachedExp.Verdict == Drifted && strings.TrimSpace(note) == "" {
+		return nil, ErrAckNoteRequired
+	}
+
+	newItems := append([]store.LinkItem{}, items...)
+	newItems[idx] = store.LinkItem{Req: item.Req, Status: item.Status, How: item.How, Symbols: newSymbols}
+
+	k := len(d.LinkSets) + 1
+	if err := st.SaveLinkItems(slug, k, ls.DocVersion, newItems); err != nil {
+		return nil, err
+	}
+	t := now.UTC()
+	user := gitx.User(st.Root)
+	meta := store.LinkSetMeta{K: k, DocVersion: ls.DocVersion, Status: store.LinkApproved, Commit: ls.Commit, CreatedAt: t, ApprovedAt: &t, ApprovedBy: user, By: ls.By}
+	d.LinkSets = append(d.LinkSets, meta)
+	if err := st.SaveDoc(d); err != nil {
+		return nil, err
+	}
+	if err := st.AppendDecision(store.Decision{At: t, By: user, Kind: "ack", Doc: slug, Req: reqID, Commit: ls.Commit, Symbols: changes, Note: note}); err != nil {
+		return nil, err
+	}
+	return &meta, nil
+}

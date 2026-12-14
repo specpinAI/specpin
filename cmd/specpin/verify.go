@@ -95,6 +95,29 @@ func cmdVerify(args []string, out, errOut io.Writer) error {
 	return nil
 }
 
+func cmdAck(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("ack", flag.ContinueOnError)
+	note := fs.String("note", "", "say why this change is fine; required when the last explanation said it drifted")
+	dirty := fs.Bool("dirty", false, "ack even though the work tree has uncommitted changes")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return usageError("ack takes a doc name and a requirement ID")
+	}
+	st, err := open()
+	if err != nil {
+		return err
+	}
+	ls, err := drift.Ack(st, pos[0], pos[1], *note, *dirty, now())
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%s's %s is acked. Link set l%d is now approved.\n", pos[0], pos[1], ls.K)
+	return nil
+}
+
 func filterDocs(docs []drift.DocReport, want []string) []drift.DocReport {
 	wantSet := map[string]bool{}
 	for _, w := range want {

@@ -48,6 +48,7 @@ Usage:
   specpin approve <doc> --links           approve the latest proposed link set
   specpin export <doc> [--format md|json] [--out file]  a readable implementation spec
   specpin verify [--doc name] [--json] [--quiet] [--explain]  check linked code against what was agreed
+  specpin ack <doc> <ID> [--note msg] [--dirty]  say a requirement's drift is fine as-is
   specpin version
 `
 
@@ -112,6 +113,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdExport(rest, out)
 	case "verify":
 		return cmdVerify(rest, out, errOut)
+	case "ack":
+		return cmdAck(rest, out)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil

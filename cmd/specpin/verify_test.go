@@ -175,6 +175,28 @@ func TestVerifyExplainFlag(t *testing.T) {
 	}
 }
 
+func TestAckCLI(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\treturn len(code) == 8\n}\n")
+	repo.Commit("widen the code to 8 digits")
+
+	if _, err := runVerify(t); !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("got %v", err)
+	}
+
+	var out bytes.Buffer
+	if err := run([]string{"ack", "doc", "O-1"}, &out, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "l2") {
+		t.Fatalf("expected the new link set to be mentioned:\n%s", out.String())
+	}
+
+	if _, err := runVerify(t); err != nil {
+		t.Fatalf("acking should clear the drift: %v", err)
+	}
+}
+
 func TestVerifyGoldenAllClean(t *testing.T) {
 	setupVerifiedDoc(t)
 	out, err := runVerify(t)
