@@ -2,11 +2,22 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SpecPin</title>
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
-  <main id="app">Loading…</main>
+  <div class="app">
+    <nav class="sidebar">
+      <div class="brand">SpecPin</div>
+      <a class="nav-item active" data-view="today">Today</a>
+      <a class="nav-item disabled" title="Coming soon">Docs</a>
+      <a class="nav-item disabled" title="Coming soon">Doc map</a>
+    </nav>
+    <main class="content">
+      <div id="view">Loading…</div>
+    </main>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>

@@ -88,7 +88,11 @@ func (a *api) getSummary(w http.ResponseWriter, r *http.Request) {
 	resp := summaryResponse{Agent: cfg.Agent.Name}
 	var rep drift.Report
 	if hit, err := a.st.ReadCache("last-verify.json", &rep); err == nil && hit {
-		resp.NeedsDecision = rep.Summary.Changed + rep.Summary.Moved + rep.Summary.Missing + rep.Summary.Stale
+		// "Needs a decision" means ack or fix is the next move, which is
+		// only meaningful for changed/moved/missing; stale is resolved
+		// by relinking instead, a different action entirely, and is
+		// surfaced via each doc's latest_status/link_set_status instead.
+		resp.NeedsDecision = rep.Summary.Changed + rep.Summary.Moved + rep.Summary.Missing
 		if !rep.GeneratedAt.IsZero() {
 			t := rep.GeneratedAt
 			resp.LastVerifyAt = &t
@@ -105,6 +109,8 @@ type docSummary struct {
 	Baseline         int    `json:"baseline,omitempty"`
 	Latest           int    `json:"latest,omitempty"`
 	LatestStatus     string `json:"latest_status,omitempty"`
+	LinkSetK         int    `json:"link_set_k,omitempty"`
+	LinkSetStatus    string `json:"link_set_status,omitempty"`
 	RequirementCount int    `json:"requirement_count"`
 }
 
@@ -128,6 +134,9 @@ func (a *api) listDocs(w http.ResponseWriter, r *http.Request) {
 			if l.Status != store.Approved {
 				s.LatestStatus = string(l.Status)
 			}
+		}
+		if ls := d.LatestLinkSet(); ls != nil && ls.Status != store.LinkApproved {
+			s.LinkSetK, s.LinkSetStatus = ls.K, string(ls.Status)
 		}
 		out = append(out, s)
 	}
