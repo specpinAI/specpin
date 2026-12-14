@@ -1,4 +1,4 @@
-# M1 and M2, in short
+# M1, M2 and M3, in short
 
 ## M1: tag and baseline requirements
 
@@ -69,3 +69,71 @@ same agent-proposes/code-decides discipline as M1.
 | `specpin links <doc> [--k N]` | Show a link set's requirements, how, and symbols |
 | `specpin approve <doc> --links` | Approve the latest proposed link set (already pinned to the commit `link` ran against) |
 | `specpin export <doc> [--format md\|json] [--out file]` | A readable implementation spec combining requirements and their linked code |
+
+## M3: drift — does the code still match?
+
+M1 gives you a baseline; M2 maps it to code. M3 is the payoff: telling
+you the moment code drifts away from what was agreed, in plain
+English, with exit codes CI can act on.
+
+- `specpin verify` rebuilds the code index, compares every linked
+  symbol's fingerprint against what's on record, and reports one of:
+  `ok` (match), `changed` (same symbol, different code), `moved`
+  (renamed — found by fingerprint, not guessed), `missing` (gone, and
+  ambiguous if more than one symbol shares its fingerprint), `stale`
+  (the doc changed since this was linked), `unlinked` (never linked,
+  or honestly `not_implemented`), `not_applicable` (a non-goal).
+- For anything changed/moved/missing, it runs `git log -L` to name the
+  exact commit, author, and date responsible, plus an "uncommitted
+  changes" marker if the working tree itself is dirty in that range.
+- `--explain` asks the agent, per requirement, whether the change
+  still satisfies what was agreed — `still_matches`, `drifted`, or
+  `unsure` — with a cached, plain-English answer that never contains
+  code identifiers and never changes the state by itself.
+- Exit code `3` means something needs attention (changed/moved/
+  missing/stale); `0` means clean. `unlinked`/`not_applicable` never
+  block — they're normal, not alarming.
+- `specpin ack` accepts a drift as fine and updates the record (as a
+  brand-new approved link set — nothing is ever edited in place);
+  `specpin fix` instead flags it as something to change back in the
+  code, and that note clears itself automatically the moment the code
+  reverts, with no ack needed.
+- `specpin relink`/`--only changed` only re-ask the agent about what
+  actually needs it, carrying every untouched requirement's link
+  forward.
+- `specpin approve <doc>` tells you right away what a new doc version
+  broke: `2 requirements need linking again: O-4 (changed), O-5
+  (new).`
+- `specpin hook install [--block]` wires `verify` into `git push`
+  itself — warn-only by default, or blocking on real drift.
+
+### M3 commands
+
+| Command | What it does |
+|---|---|
+| `specpin verify [--doc name] [--json] [--quiet] [--explain] [--parallel N]` | Check linked code against what was agreed |
+| `specpin ack <doc> <ID> [--note msg] [--dirty]` | Say a requirement's drift is fine as-is |
+| `specpin relink <doc> <ID> [--allow-secrets] [--commit sha\|--pick-commit]` | Relink one requirement, carrying the rest over |
+| `specpin fix <doc> <ID> [--note msg]` | Flag a requirement's drift as something to fix in the code |
+| `specpin hook install [--block] [--force]` | Run `verify` before every push (warns by default) |
+| `specpin hook uninstall` | Remove the pre-push hook SpecPin installed |
+
+### What a result actually looks like
+
+```
+Auth engine (v6)
+  LIM-1 changed: A password must be at least 10 characters.
+      auth/auth.go:21 MinPasswordLength, changed in d9bf528 by Aashish
+      today: "tighten min password length"
+      drifted: The code now demands more characters than agreed.
+  FR-2 unlinked: nothing links to this requirement yet. Run
+      `specpin link auth-engine --only changed`.
+
+10 match, 1 changed, 1 not linked.
+```
+
+Exit code `3` for that run — `changed` is present. `specpin verify
+--json` gives the same thing as structured data (`format`,
+`generated_at`, `commit`, `dirty`, `summary`, and a `docs[].
+requirements[]` array with each requirement's `state`, its symbols'
+`file`/`lines`/`commits`, and an `explanation` if you asked for one).
