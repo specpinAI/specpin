@@ -195,6 +195,114 @@ func TestResolveCommitRejectsBadRef(t *testing.T) {
 	}
 }
 
+func TestBlameFindsTheCommit(t *testing.T) {
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("f.go", "line1\nline2\nline3\nline4\nline5\n")
+	base := r.Commit("first")
+	r.Write("f.go", "line1\nCHANGED\nline3\nline4\nline5\n")
+	middle := r.Commit("edit line 2")
+	r.Write("f.go", "line1\nCHANGED\nline3\nline4\nALSO CHANGED\n")
+	r.Commit("edit line 5")
+
+	commits, err := Blame(r.Dir, base, "f.go", 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commits) != 1 || commits[0].SHA != middle {
+		t.Fatalf("got %+v, want only %q (line 2's commit)", commits, middle)
+	}
+}
+
+func TestBlameIgnoresCommitsOutsideRange(t *testing.T) {
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("f.go", "line1\nline2\nline3\nline4\nline5\n")
+	base := r.Commit("first")
+	r.Write("f.go", "line1\nCHANGED\nline3\nline4\nline5\n")
+	r.Commit("edit line 2")
+	r.Write("f.go", "line1\nCHANGED\nline3\nline4\nALSO CHANGED\n")
+	r.Commit("edit line 5")
+
+	// Line 2's commit must not show up when asking about line 5.
+	commits, err := Blame(r.Dir, base, "f.go", 5, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range commits {
+		if c.Subject == "edit line 2" {
+			t.Fatalf("commit touching line 2 should not appear for a line-5 query: %+v", commits)
+		}
+	}
+	if len(commits) != 1 || commits[0].Subject != "edit line 5" {
+		t.Fatalf("got %+v", commits)
+	}
+}
+
+func TestBlameBaseIsExclusive(t *testing.T) {
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("f.go", "line1\nline2\nline3\n")
+	base := r.Commit("first")
+	r.Write("f.go", "line1\nCHANGED\nline3\n")
+	r.Commit("edit line 2")
+
+	// base's own introduction of line 1 must never be listed.
+	commits, err := Blame(r.Dir, base, "f.go", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commits) != 0 {
+		t.Fatalf("base itself should never be listed: got %+v", commits)
+	}
+}
+
+func TestBlameUncommitted(t *testing.T) {
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("f.go", "line1\nline2\nline3\n")
+	base := r.Commit("first")
+	r.Write("f.go", "line1\nCHANGED\nline3\n")
+	committed := r.Commit("edit line 2")
+	// An uncommitted edit, also on line 2.
+	if err := os.WriteFile(filepath.Join(r.Dir, "f.go"), []byte("line1\nSTILL EDITING\nline3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	commits, err := Blame(r.Dir, base, "f.go", 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commits) != 2 || commits[0].SHA != committed {
+		t.Fatalf("got %+v", commits)
+	}
+	last := commits[len(commits)-1]
+	if last.SHA != "" || last.Subject != "uncommitted changes" {
+		t.Fatalf("want a trailing uncommitted-changes pseudo-commit, got %+v", last)
+	}
+}
+
+func TestBlameFallbackOnRename(t *testing.T) {
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("old.go", "package x\n\nconst A = 1\nconst B = 2\nconst C = 3\n")
+	base := r.Commit("first")
+	// Renamed and drastically shortened in the same commit, so the old
+	// line numbers (where B lived) no longer exist at HEAD at all --
+	// git log -L has nothing to even attempt there and fails outright.
+	r.Remove("old.go")
+	r.Write("new.go", "package x\n")
+	rename := r.Commit("rename and shrink")
+
+	commits, err := Blame(r.Dir, base, "new.go", 4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commits) != 1 || commits[0].SHA != rename {
+		t.Fatalf("want the fallback whole-file log to find the rename commit: got %+v", commits)
+	}
+}
+
 func TestDirtyIgnoresSpecpinDir(t *testing.T) {
 	r := testrepo.New(t)
 	r.Write("main.go", "package main\n")

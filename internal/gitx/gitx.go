@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -133,10 +134,13 @@ func Untracked(root string) ([]string, error) {
 	return paths, nil
 }
 
-// Commit is one entry from RecentCommits: enough to show a person which
-// commit is which.
+// Commit is one entry from RecentCommits or Blame: enough to show a
+// person which commit is which. A Commit with an empty SHA (Blame
+// only) is a pseudo-commit standing in for uncommitted changes, not a
+// real one.
 type Commit struct {
 	SHA     string
+	Author  string
 	Date    string
 	Subject string
 }
@@ -183,6 +187,102 @@ func ResolveCommit(root, ref string) (string, error) {
 		return "", fmt.Errorf("%q is not a commit in this repo", ref)
 	}
 	return out, nil
+}
+
+// blameHeaderRe matches one of Blame's "%H\x1f%an\x1f%aI\x1f%s" header
+// lines. git log -L also prints the patch body itself (diff/@@/context
+// lines); none of those contain the \x1f separator, so this is enough
+// to tell a real header from patch noise without parsing the patch.
+var blameHeaderRe = regexp.MustCompile(`^([0-9a-f]{40})\x1f([^\x1f]*)\x1f([^\x1f]*)\x1f(.*)$`)
+
+// hunkHeaderRe matches a unified diff hunk header's new-file side,
+// "@@ -a,b +c,d @@" (b and d are omitted when they are 1).
+var hunkHeaderRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
+
+// Blame returns, most recent first, every commit after base up to HEAD
+// that touched lines start..end of file as it is at HEAD -- base
+// itself is never included. If the working tree currently differs from
+// HEAD in that same range, a pseudo-commit with an empty SHA and
+// subject "uncommitted changes" is appended last.
+func Blame(root, base, file string, start, end int) ([]Commit, error) {
+	commits, err := blameRange(root, base, file, start, end)
+	if err != nil {
+		// -L can fail to trace a line's history across a rename, or any
+		// other way git's similarity heuristics lose track of it; fall
+		// back to the file's whole commit history over the same range
+		// rather than reporting nothing.
+		commits, err = blameWholeFile(root, base, file)
+		if err != nil {
+			return nil, err
+		}
+	}
+	dirty, err := workingTreeTouchesRange(root, file, start, end)
+	if err != nil {
+		return nil, err
+	}
+	if dirty {
+		commits = append(commits, Commit{Subject: "uncommitted changes"})
+	}
+	return commits, nil
+}
+
+func blameRange(root, base, file string, start, end int) ([]Commit, error) {
+	out, err := runRaw(root, "log", "--format=%H\x1f%an\x1f%aI\x1f%s",
+		fmt.Sprintf("-L%d,%d:%s", start, end, file), base+"..HEAD")
+	if err != nil {
+		return nil, err
+	}
+	return parseBlameHeaders(out), nil
+}
+
+func blameWholeFile(root, base, file string) ([]Commit, error) {
+	out, err := runRaw(root, "log", "--format=%H\x1f%an\x1f%aI\x1f%s", base+"..HEAD", "--", file)
+	if err != nil {
+		return nil, err
+	}
+	return parseBlameHeaders(out), nil
+}
+
+func parseBlameHeaders(out string) []Commit {
+	var commits []Commit
+	for _, line := range strings.Split(out, "\n") {
+		m := blameHeaderRe.FindStringSubmatch(line)
+		if m == nil {
+			continue // a patch/context line from -L's output, not a header
+		}
+		commits = append(commits, Commit{SHA: m[1], Author: m[2], Date: m[3], Subject: m[4]})
+	}
+	return commits
+}
+
+// workingTreeTouchesRange reports whether the working tree's current
+// version of file differs from HEAD's in a way that overlaps
+// start..end, using the new (working-tree) side of each diff hunk.
+func workingTreeTouchesRange(root, file string, start, end int) (bool, error) {
+	out, err := runRaw(root, "diff", "-U0", "HEAD", "--", file)
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		m := hunkHeaderRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		hunkStart, _ := strconv.Atoi(m[1])
+		hunkLen := 1
+		if m[2] != "" {
+			hunkLen, _ = strconv.Atoi(m[2])
+		}
+		if hunkLen == 0 {
+			// A pure deletion has no new-side lines; treat it as a single
+			// point right after where the deleted lines used to be.
+			hunkLen = 1
+		}
+		if hunkStart <= end && start <= hunkStart+hunkLen-1 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ListFilesAt lists every file that existed at commit, repo-relative with
