@@ -47,6 +47,7 @@ Usage:
   specpin links <doc> [--k N]              show a link set's requirements, how, and symbols
   specpin approve <doc> --links           approve the latest proposed link set
   specpin export <doc> [--format md|json] [--out file]  a readable implementation spec
+  specpin verify [--doc name] [--json] [--quiet]  check linked code against what was agreed
   specpin version
 `
 
@@ -58,6 +59,9 @@ func main() {
 			fmt.Fprint(os.Stderr, "\n"+usage)
 			os.Exit(2)
 		}
+		if errors.Is(err, errNeedsAttention) {
+			os.Exit(3)
+		}
 		fmt.Fprintln(os.Stderr, "specpin:", err)
 		os.Exit(1)
 	}
@@ -66,6 +70,11 @@ func main() {
 type usageError string
 
 func (u usageError) Error() string { return string(u) }
+
+// errNeedsAttention signals that `verify` found something worth exit
+// code 3, not a real error -- its human-readable report has already
+// been printed to out, so main must not also print "specpin: <err>".
+var errNeedsAttention = errors.New("drift found")
 
 // now is a variable so tests can fix the clock.
 var now = time.Now
@@ -101,6 +110,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdLinks(rest, out)
 	case "export":
 		return cmdExport(rest, out)
+	case "verify":
+		return cmdVerify(rest, out)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil

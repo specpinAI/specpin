@@ -252,6 +252,33 @@ func TestUnlinkedAndNotApplicable(t *testing.T) {
 	}
 }
 
+func TestVerifyFillsBlameForChangedSymbol(t *testing.T) {
+	st, r, _ := setup(t, "package x\n\nconst codeTTL = 5\n", reqsTTL, replyTTL)
+	r.Write("f.go", "package x\n\nconst codeTTL = 10\n")
+	changed := r.Commit("fix flaky expiry test")
+
+	rep, err := Verify(st, r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqChanged || len(req.Symbols[0].Commits) != 1 || req.Symbols[0].Commits[0].SHA != changed {
+		t.Fatalf("got %+v", req)
+	}
+}
+
+func TestVerifyLeavesOKSymbolsWithoutCommits(t *testing.T) {
+	st, r, _ := setup(t, "package x\n\nconst codeTTL = 5\n", reqsTTL, replyTTL)
+	rep, err := Verify(st, r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqOK || req.Symbols[0].Commits != nil {
+		t.Fatalf("an ok symbol should not be blamed: got %+v", req)
+	}
+}
+
 func TestReportDeterministic(t *testing.T) {
 	st, r, _ := setup(t, "package x\n\nconst codeTTL = 5\n", reqsTTL, replyTTL)
 	ix := buildIndex(t, r.Dir)

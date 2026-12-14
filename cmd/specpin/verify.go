@@ -1,0 +1,260 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"time"
+
+	"specpin.dev/specpin/internal/drift"
+	"specpin.dev/specpin/internal/gitx"
+)
+
+func cmdVerify(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	var wantDocs repeatedFlag
+	fs.Var(&wantDocs, "doc", "only check this doc (repeatable)")
+	asJSON := fs.Bool("json", false, "print the report as JSON")
+	quiet := fs.Bool("quiet", false, "print only the summary line")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return usageError("verify takes no positional arguments; use --doc to filter")
+	}
+	st, err := open()
+	if err != nil {
+		return err
+	}
+	for _, name := range wantDocs {
+		if _, err := st.Doc(name); err != nil {
+			return err
+		}
+	}
+
+	rep, err := drift.Verify(st, st.Root)
+	if err != nil {
+		return err
+	}
+	rep.GeneratedAt = now().UTC()
+	rep.Commit = gitx.Head(st.Root)
+	if rep.Dirty, err = gitx.Dirty(st.Root); err != nil {
+		return err
+	}
+	if len(wantDocs) > 0 {
+		rep.Docs = filterDocs(rep.Docs, wantDocs)
+		rep.Summary = drift.Summarize(rep.Docs)
+	}
+
+	if err := st.WriteCache("last-verify.json", rep); err != nil {
+		return err
+	}
+
+	switch {
+	case *asJSON:
+		b, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, string(b))
+	case *quiet:
+		fmt.Fprintln(out, summaryLine(rep.Summary))
+	default:
+		printVerifyHuman(out, rep)
+	}
+
+	if rep.Summary.NeedsAttention() {
+		return errNeedsAttention
+	}
+	return nil
+}
+
+func filterDocs(docs []drift.DocReport, want []string) []drift.DocReport {
+	wantSet := map[string]bool{}
+	for _, w := range want {
+		wantSet[w] = true
+	}
+	var out []drift.DocReport
+	for _, d := range docs {
+		if wantSet[d.Doc] {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// docEntry is one doc worth mentioning in the human report: either it
+// has never been linked at all, or at least one requirement needs
+// attention (anything but ok or not_applicable).
+type docEntry struct {
+	doc         drift.DocReport
+	neverLinked bool
+	worst       int
+}
+
+func printVerifyHuman(out io.Writer, rep *drift.Report) {
+	var entries []docEntry
+	for _, d := range rep.Docs {
+		if d.LinkSet == 0 {
+			if len(d.Requirements) > 0 {
+				entries = append(entries, docEntry{doc: d, neverLinked: true, worst: drift.ReqRank[drift.ReqUnlinked]})
+			}
+			continue
+		}
+		worst := -1
+		for _, r := range d.Requirements {
+			if r.State == drift.ReqOK || r.State == drift.ReqNotApplicable {
+				continue
+			}
+			if rank := drift.ReqRank[r.State]; rank > worst {
+				worst = rank
+			}
+		}
+		if worst >= 0 {
+			entries = append(entries, docEntry{doc: d, worst: worst})
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].worst > entries[j].worst })
+
+	for _, e := range entries {
+		fmt.Fprintf(out, "%s (v%d)\n", e.doc.Title, e.doc.Baseline)
+		if e.neverLinked {
+			fmt.Fprintf(out, "  Not linked yet. Run `specpin link %s` to map %s to code.\n", e.doc.Doc, reqCountPhrase(len(e.doc.Requirements)))
+			fmt.Fprintln(out)
+			continue
+		}
+		printDocRequirements(out, e.doc)
+		fmt.Fprintln(out)
+	}
+	fmt.Fprintln(out, summaryLine(rep.Summary))
+}
+
+func printDocRequirements(out io.Writer, d drift.DocReport) {
+	reqs := make([]drift.ReqReport, 0, len(d.Requirements))
+	for _, r := range d.Requirements {
+		if r.State != drift.ReqOK && r.State != drift.ReqNotApplicable {
+			reqs = append(reqs, r)
+		}
+	}
+	sort.SliceStable(reqs, func(i, j int) bool {
+		if drift.ReqRank[reqs[i].State] != drift.ReqRank[reqs[j].State] {
+			return drift.ReqRank[reqs[i].State] > drift.ReqRank[reqs[j].State]
+		}
+		return reqs[i].ID < reqs[j].ID
+	})
+	for _, r := range reqs {
+		fmt.Fprintf(out, "  %s %s: %s\n", r.ID, r.State, reqDetail(d.Doc, r))
+		for _, s := range r.Symbols {
+			if s.State == drift.SymOK {
+				continue
+			}
+			fmt.Fprintf(out, "      %s\n", symbolDetail(s))
+		}
+	}
+}
+
+// reqDetail is the one-line description after "ID state:" -- the
+// requirement's own text for a code-level drift, or a fixed
+// explanation plus the next command for a doc-level one.
+func reqDetail(doc string, r drift.ReqReport) string {
+	switch r.State {
+	case drift.ReqStale:
+		return fmt.Sprintf("the doc changed this requirement after it was linked. Run `specpin link %s --only changed`.", doc)
+	case drift.ReqUnlinked:
+		return fmt.Sprintf("nothing links to this requirement yet. Run `specpin link %s --only changed`.", doc)
+	default:
+		return r.Text
+	}
+}
+
+func symbolDetail(s drift.SymbolReport) string {
+	loc := s.ID
+	if s.File != "" {
+		loc = fmt.Sprintf("%s:%d %s", s.File, s.Lines[0], symbolTail(s.ID))
+	}
+	if len(s.Commits) == 0 {
+		return fmt.Sprintf("%s, %s", loc, s.State)
+	}
+	c := s.Commits[0]
+	if c.SHA == "" {
+		return fmt.Sprintf("%s, %s: uncommitted changes", loc, s.State)
+	}
+	suffix := ""
+	if len(s.Commits) > 1 {
+		suffix = fmt.Sprintf(" (+%d earlier commit(s))", len(s.Commits)-1)
+	}
+	return fmt.Sprintf("%s, %s in %s by %s %s: %q%s", loc, s.State, c.Short(), c.Author, relativeDate(c.Date), c.Subject, suffix)
+}
+
+// symbolTail returns id without its package, e.g.
+// "example.com/app/otp.codeTTL" -> "codeTTL",
+// "example.com/app/auth.Auth.Register" -> "Auth.Register".
+func symbolTail(id string) string {
+	short := shortSymbolID(id)
+	if dot := strings.IndexByte(short, '.'); dot >= 0 {
+		return short[dot+1:]
+	}
+	return short
+}
+
+// relativeDate turns a git %aI timestamp into "today", "yesterday",
+// "N days ago", or an absolute date for anything older, relative to
+// now(). An unparseable date (should not happen with %aI) is returned
+// as-is rather than hidden.
+func relativeDate(aI string) string {
+	t, err := time.Parse(time.RFC3339, aI)
+	if err != nil {
+		return aI
+	}
+	t, n := t.Local(), now().Local()
+	days := int(n.Truncate(24*time.Hour).Sub(t.Truncate(24*time.Hour)).Hours() / 24)
+	switch {
+	case days <= 0:
+		return "today"
+	case days == 1:
+		return "yesterday"
+	case days < 7:
+		return fmt.Sprintf("%d days ago", days)
+	default:
+		return "on " + t.Format("2 Jan 2006")
+	}
+}
+
+func reqCountPhrase(n int) string {
+	if n == 1 {
+		return "its 1 requirement"
+	}
+	return fmt.Sprintf("its %d requirements", n)
+}
+
+// summaryLine is the one-line totals shown by --quiet and at the end
+// of the full human report. not_applicable is never mentioned: a
+// non-goal needs no action, ever, so it would only be noise here.
+func summaryLine(s drift.Summary) string {
+	type part struct {
+		n     int
+		label string
+	}
+	parts := []part{
+		{s.OK, "match"},
+		{s.Changed, "changed"},
+		{s.Moved, "moved"},
+		{s.Missing, "missing"},
+		{s.Stale, "stale"},
+		{s.Unlinked, "not linked"},
+	}
+	var pieces []string
+	for _, p := range parts {
+		if p.n > 0 {
+			pieces = append(pieces, fmt.Sprintf("%d %s", p.n, p.label))
+		}
+	}
+	if len(pieces) == 0 {
+		return "Nothing to verify yet. Approve a doc and link it, then run this again."
+	}
+	return strings.Join(pieces, ", ") + "."
+}

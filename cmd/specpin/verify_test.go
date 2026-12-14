@@ -1,0 +1,238 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"specpin.dev/specpin/internal/drift"
+	"specpin.dev/specpin/internal/testrepo"
+)
+
+// setupVerifiedDoc builds on setupApprovedDocForLink: an approved doc
+// (v1, O-1) over the otp module, linked and approved so there is a
+// clean baseline ready for a test to disturb.
+func setupVerifiedDoc(t *testing.T) *testrepo.Repo {
+	t.Helper()
+	repo := setupApprovedDocForLink(t)
+	setAgentReply(t, repo, linkReplyGood)
+	mustRun(t, "link", "doc")
+	mustRun(t, "approve", "doc", "--links")
+	return repo
+}
+
+func runVerify(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	err := run(append([]string{"verify"}, args...), &out, &out)
+	return out.String(), err
+}
+
+func TestVerifyExitCodes(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+
+	if _, err := runVerify(t); err != nil {
+		t.Fatalf("a clean report should exit 0: %v", err)
+	}
+
+	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\treturn len(code) == 8\n}\n")
+	repo.Commit("widen the code")
+	if _, err := runVerify(t); !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("a changed report should signal attention, got %v", err)
+	}
+
+	if _, err := runVerify(t, "extra-arg"); err == nil {
+		t.Fatal("verify takes no positional args")
+	} else {
+		var u usageError
+		if !errors.As(err, &u) {
+			t.Fatalf("want a usage error, got %v", err)
+		}
+	}
+}
+
+func TestVerifyJSONSchema(t *testing.T) {
+	setupVerifiedDoc(t)
+	out, err := runVerify(t, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep drift.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("not valid JSON: %v\n%s", err, out)
+	}
+	if rep.Format != drift.Format {
+		t.Fatalf("got format %d", rep.Format)
+	}
+	if rep.GeneratedAt.IsZero() || rep.Commit == "" {
+		t.Fatalf("got %+v", rep)
+	}
+	if rep.Summary.OK != 1 {
+		t.Fatalf("got summary %+v", rep.Summary)
+	}
+	if len(rep.Docs) != 1 || rep.Docs[0].Doc != "doc" || rep.Docs[0].LinkSet != 1 {
+		t.Fatalf("got docs %+v", rep.Docs)
+	}
+	if len(rep.Docs[0].Requirements) != 1 || rep.Docs[0].Requirements[0].ID != "O-1" {
+		t.Fatalf("got requirements %+v", rep.Docs[0].Requirements)
+	}
+}
+
+func TestVerifyWritesCache(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+	if _, err := runVerify(t); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(repo.Dir, ".specpin", "cache", "last-verify.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep drift.Report
+	if err := json.Unmarshal(data, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Summary.OK != 1 {
+		t.Fatalf("cached report got summary %+v", rep.Summary)
+	}
+}
+
+func TestVerifyDocFilter(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+
+	// A second, unrelated doc with its own approved (but unlinked)
+	// version, so it would otherwise show up in the report too.
+	doc2 := filepath.Join(t.TempDir(), "doc2.md")
+	os.WriteFile(doc2, []byte("# Doc2\n\n- Something else entirely.\n"), 0o644)
+	setAgentReply(t, repo, `{"requirements":[{"id":"O-1","kind":"outcome","text":"Something else entirely.","quote":"Something else entirely."}]}`)
+	mustRun(t, "import", doc2)
+	mustRun(t, "tag", "doc2")
+	mustRun(t, "approve", "doc2")
+
+	out, err := runVerify(t, "--doc", "doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Doc2") {
+		t.Fatalf("--doc doc should not mention doc2:\n%s", out)
+	}
+
+	if _, err := runVerify(t, "--doc", "no-such-doc"); err == nil {
+		t.Fatal("want an error for an unknown --doc")
+	}
+}
+
+func TestVerifyNoLinksYet(t *testing.T) {
+	repo := testrepo.New(t)
+	repo.SetConfig("user.name", "Aashish")
+	repo.Write("go.mod", "module x\n\ngo 1.22\n")
+	repo.Commit("first")
+	repo.Chdir(t)
+
+	mustRun(t, "init")
+	setAgentReply(t, repo, `{"requirements":[{"id":"O-1","kind":"outcome","text":"A thing happens.","quote":"A thing happens."}]}`)
+	doc := filepath.Join(t.TempDir(), "doc.md")
+	os.WriteFile(doc, []byte("# Doc\n\n- A thing happens.\n"), 0o644)
+	mustRun(t, "import", doc)
+	mustRun(t, "tag", "doc")
+	mustRun(t, "approve", "doc")
+
+	out, err := runVerify(t)
+	if err != nil {
+		t.Fatalf("a never-linked doc should not need attention yet: %v", err)
+	}
+	if !strings.Contains(out, "specpin link doc") {
+		t.Fatalf("expected guidance on what to run next:\n%s", out)
+	}
+}
+
+func TestVerifyGoldenAllClean(t *testing.T) {
+	setupVerifiedDoc(t)
+	out, err := runVerify(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "verify_all_clean", out)
+}
+
+func TestVerifyGoldenChanged(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\treturn len(code) == 8\n}\n")
+	repo.Commit("widen the code to 8 digits")
+	out, err := runVerify(t)
+	if !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("got %v", err)
+	}
+	checkGolden(t, "verify_changed", out)
+}
+
+func TestVerifyGoldenMoved(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+	repo.Write("otp/expiry.go", "package otp\n\nfunc VerifyCode(code string) bool {\n\treturn len(code) == 6\n}\n")
+	repo.Commit("rename Verify to VerifyCode")
+	out, err := runVerify(t)
+	if !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("got %v", err)
+	}
+	checkGolden(t, "verify_moved", out)
+}
+
+func TestVerifyGoldenMissing(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+	repo.Write("otp/expiry.go", "package otp\n")
+	repo.Commit("remove Verify")
+	out, err := runVerify(t)
+	if !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("got %v", err)
+	}
+	checkGolden(t, "verify_missing", out)
+}
+
+func TestVerifyGoldenStale(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+	setAgentReply(t, repo, `{"requirements":[{"id":"O-1","kind":"outcome","text":"A code is 6 digits and can be verified quickly.","quote":"A code is 6 digits and can be verified quickly."}]}`)
+	docV2 := filepath.Join(t.TempDir(), "doc-v2.md")
+	os.WriteFile(docV2, []byte("# Doc\n\n- A code is 6 digits and can be verified quickly.\n"), 0o644)
+	mustRun(t, "import", docV2, "--doc", "doc")
+	mustRun(t, "tag", "doc")
+	mustRun(t, "approve", "doc")
+
+	out, err := runVerify(t)
+	if !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("got %v", err)
+	}
+	checkGolden(t, "verify_stale", out)
+}
+
+func TestVerifyGoldenTwoDocs(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+
+	// A second doc, linked to its own function so the two docs' drift
+	// is independent of each other.
+	repo.Write("otp/confirm.go", "package otp\n\nfunc Confirm(code string) bool {\n\treturn len(code) == 6\n}\n")
+	repo.Commit("add Confirm for doc2")
+	doc2 := filepath.Join(t.TempDir(), "doc2.md")
+	os.WriteFile(doc2, []byte("# Doc2\n\n- A second code is also 6 digits.\n"), 0o644)
+	setAgentReply(t, repo, `{"requirements":[{"id":"O-1","kind":"outcome","text":"A second code is also 6 digits.","quote":"A second code is also 6 digits."}]}`)
+	mustRun(t, "import", doc2)
+	mustRun(t, "tag", "doc2")
+	mustRun(t, "approve", "doc2")
+	setAgentReply(t, repo, `{"items":[{"req":"O-1","status":"implemented","how":"Checks the second code is 6 digits.","symbols":[{"id":"x/otp.Confirm","role":"implements"}]}]}`)
+	mustRun(t, "link", "doc2")
+	mustRun(t, "approve", "doc2", "--links")
+
+	// Disturb each doc's own code independently: doc's Verify is
+	// deleted (missing); doc2's Confirm just changes (changed).
+	repo.Write("otp/expiry.go", "package otp\n")
+	repo.Write("otp/confirm.go", "package otp\n\nfunc Confirm(code string) bool {\n\treturn len(code) == 7\n}\n")
+	repo.Commit("remove Verify, change Confirm")
+
+	out, err := runVerify(t)
+	if !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("got %v", err)
+	}
+	checkGolden(t, "verify_two_docs", out)
+}

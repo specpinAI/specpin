@@ -479,6 +479,18 @@ func (s *Store) IDsEverUsed(d *Doc, skip int) map[string]bool {
 	return ids
 }
 
+// CachePath returns relPath's location under .specpin/cache, e.g.
+// "last-verify.json" or filepath.Join("explain", hash+".json"). Cache
+// files are recomputed freely; losing them costs time, never data.
+func (s *Store) CachePath(relPath string) string {
+	return filepath.Join(s.Dir, "cache", relPath)
+}
+
+// WriteCache writes v as JSON to CachePath(relPath), atomically.
+func (s *Store) WriteCache(relPath string, v any) error {
+	return writeJSON(s.CachePath(relPath), v)
+}
+
 func writeJSON(path string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {

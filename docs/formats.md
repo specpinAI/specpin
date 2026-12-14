@@ -100,9 +100,10 @@ edited:
 
 ## Verify report
 
-The result of `internal/drift.Check`, extended by `specpin verify` (D3)
-with `generated_at`, `commit` and `dirty`, and cached at
-`.specpin/cache/last-verify.json`:
+The result of `internal/drift.Verify` (which runs `Check`, then fills
+in each changed/moved/missing symbol's `commits` with `gitx.Blame`),
+extended by `specpin verify` (D3) with `generated_at`, `commit` and
+`dirty`, and cached at `.specpin/cache/last-verify.json`:
 
 ```json
 {
@@ -127,7 +128,8 @@ with `generated_at`, `commit` and `dirty`, and cached at
               "id": "example.com/app/otp.codeTTL",
               "state": "changed",
               "file": "otp/expiry.go",
-              "lines": [14, 14]
+              "lines": [14, 14],
+              "commits": [{"sha": "8f3c2e1…", "author": "Dev M.", "date": "2026-12-13T09:00:00+00:00", "subject": "fix flaky expiry test"}]
             }
           ]
         }
@@ -138,9 +140,14 @@ with `generated_at`, `commit` and `dirty`, and cached at
 ```
 
 A symbol's `file`/`lines` reflect where it is now; for a `missing`
-symbol, where it was last known to be. D2 adds a `commits` array per
-symbol (git blame-style); D4 adds an `explanation` object per
-requirement. Neither exists yet.
+symbol, where it was last known to be. `commits` is only filled for a
+`changed`, `moved` or `missing` symbol (never `ok`), most recent
+first; a trailing entry with `"sha": ""` and
+`"subject": "uncommitted changes"` means the working tree itself
+differs from HEAD in that symbol's lines. It is empty when the doc has
+no approved link set tied to a commit (approved with `--dirty` on a
+repo with no history). D4 adds an `explanation` object per
+requirement; that does not exist yet.
 
 Requirement `state`: `ok`, `changed`, `moved`, `missing`, `stale`
 (the requirement changed in the doc since linking), `unlinked` (its

@@ -139,10 +139,10 @@ func Untracked(root string) ([]string, error) {
 // only) is a pseudo-commit standing in for uncommitted changes, not a
 // real one.
 type Commit struct {
-	SHA     string
-	Author  string
-	Date    string
-	Subject string
+	SHA     string `json:"sha"`
+	Author  string `json:"author,omitempty"`
+	Date    string `json:"date,omitempty"`
+	Subject string `json:"subject"`
 }
 
 // Short returns SHA's first 7 characters, the usual short form.

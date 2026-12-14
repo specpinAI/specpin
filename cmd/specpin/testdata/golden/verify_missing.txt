@@ -1,0 +1,5 @@
+Doc (v1)
+  O-1 missing: A code is 6 digits and can be verified.
+      otp/expiry.go:3 Verify, missing in <sha> by SpecPin Test today: "remove Verify"
+
+1 missing.

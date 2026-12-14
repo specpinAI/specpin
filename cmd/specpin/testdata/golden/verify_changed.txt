@@ -1,0 +1,5 @@
+Doc (v1)
+  O-1 changed: A code is 6 digits and can be verified.
+      otp/expiry.go:3 Verify, changed in <sha> by SpecPin Test today: "widen the code to 8 digits"
+
+1 changed.

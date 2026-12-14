@@ -1,0 +1,5 @@
+Doc (v1)
+  O-1 moved: A code is 6 digits and can be verified.
+      otp/expiry.go:3 VerifyCode, moved in <sha> by SpecPin Test today: "rename Verify to VerifyCode"
+
+1 moved.

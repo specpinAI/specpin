@@ -1,0 +1,9 @@
+Doc (v1)
+  O-1 missing: A code is 6 digits and can be verified.
+      otp/expiry.go:3 Verify, missing in <sha> by SpecPin Test today: "remove Verify, change Confirm"
+
+Doc2 (v1)
+  O-1 changed: A second code is also 6 digits.
+      otp/confirm.go:3 Confirm, changed in <sha> by SpecPin Test today: "remove Verify, change Confirm"
+
+1 changed, 1 missing.

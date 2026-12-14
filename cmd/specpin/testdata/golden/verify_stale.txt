@@ -1,0 +1,4 @@
+Doc (v2)
+  O-1 stale: the doc changed this requirement after it was linked. Run `specpin link doc --only changed`.
+
+1 stale.

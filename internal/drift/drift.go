@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"specpin.dev/specpin/internal/codeindex"
+	"specpin.dev/specpin/internal/gitx"
 	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/tag"
 )
@@ -39,9 +40,11 @@ const (
 	ReqNotApplicable ReqState = "not_applicable"
 )
 
-// reqRank orders ReqState worst-first: missing > changed > stale >
-// moved > unlinked > ok > not_applicable.
-var reqRank = map[ReqState]int{
+// ReqRank orders ReqState worst-first: missing > changed > stale >
+// moved > unlinked > ok > not_applicable. Exported so a presentation
+// layer (cmd/specpin's human output) can sort by the same order
+// without redefining it.
+var ReqRank = map[ReqState]int{
 	ReqMissing:       6,
 	ReqChanged:       5,
 	ReqStale:         4,
@@ -52,7 +55,7 @@ var reqRank = map[ReqState]int{
 }
 
 func worstReq(a, b ReqState) ReqState {
-	if reqRank[a] >= reqRank[b] {
+	if ReqRank[a] >= ReqRank[b] {
 		return a
 	}
 	return b
@@ -62,10 +65,11 @@ func worstReq(a, b ReqState) ReqState {
 // reflect where it is now (or, for a missing symbol, where it was last
 // known to be).
 type SymbolReport struct {
-	ID    string      `json:"id"`
-	State SymbolState `json:"state"`
-	File  string      `json:"file,omitempty"`
-	Lines [2]int      `json:"lines,omitempty"`
+	ID      string        `json:"id"`
+	State   SymbolState   `json:"state"`
+	File    string        `json:"file,omitempty"`
+	Lines   [2]int        `json:"lines,omitempty"`
+	Commits []gitx.Commit `json:"commits,omitempty"`
 }
 
 // ReqReport is one requirement's drift state.
@@ -97,9 +101,19 @@ type Summary struct {
 	NotApplicable int `json:"not_applicable"`
 }
 
-// Report is the result of Check. GeneratedAt, Commit and Dirty are left
-// at their zero value; `specpin verify` (D3) fills them in once it
-// knows the repo's current commit and clean/dirty state.
+// NeedsAttention reports whether anything in s is worth a non-zero
+// exit code: a changed, moved, missing or stale requirement.
+// Unlinked and not_applicable requirements do not count -- an
+// unlinked requirement is the normal state of something not yet
+// linked, not a sign that something agreed-upon broke.
+func (s Summary) NeedsAttention() bool {
+	return s.Changed+s.Moved+s.Missing+s.Stale > 0
+}
+
+// Report is the result of Check or Verify. GeneratedAt, Commit and
+// Dirty are left at their zero value by Check; Verify and `specpin
+// verify` fill them in once they know the repo's current commit and
+// clean/dirty state.
 type Report struct {
 	Format      int         `json:"format"`
 	GeneratedAt time.Time   `json:"generated_at,omitempty"`
@@ -107,6 +121,54 @@ type Report struct {
 	Dirty       bool        `json:"dirty,omitempty"`
 	Summary     Summary     `json:"summary"`
 	Docs        []DocReport `json:"docs"`
+}
+
+// Verify builds the code index at root, runs Check against it, and
+// fills in Blame results for every changed, moved or missing symbol,
+// using each doc's approved link set commit as the base. A doc with no
+// approved link set, or one approved without being tied to any commit
+// (an approval made with --dirty on a repo with no history), is left
+// without commits -- there is no base to blame from.
+func Verify(st *store.Store, root string) (*Report, error) {
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		return nil, err
+	}
+	rep, err := Check(st, ix)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rep.Docs {
+		if err := fillBlame(st, root, &rep.Docs[i]); err != nil {
+			return nil, err
+		}
+	}
+	return rep, nil
+}
+
+func fillBlame(st *store.Store, root string, dr *DocReport) error {
+	d, err := st.Doc(dr.Doc)
+	if err != nil {
+		return err
+	}
+	ls := d.ApprovedLinkSet()
+	if ls == nil || ls.Commit == "" {
+		return nil
+	}
+	for ri := range dr.Requirements {
+		for si := range dr.Requirements[ri].Symbols {
+			sym := &dr.Requirements[ri].Symbols[si]
+			if sym.State == SymOK || sym.File == "" {
+				continue
+			}
+			commits, err := gitx.Blame(root, ls.Commit, sym.File, sym.Lines[0], sym.Lines[1])
+			if err != nil {
+				return err
+			}
+			sym.Commits = commits
+		}
+	}
+	return nil
 }
 
 // Check compares every doc's approved link set against ix, the current
@@ -131,7 +193,7 @@ func Check(st *store.Store, ix *codeindex.Index) (*Report, error) {
 		report.Docs = append(report.Docs, dr)
 	}
 	sort.Slice(report.Docs, func(i, j int) bool { return report.Docs[i].Doc < report.Docs[j].Doc })
-	report.Summary = summarize(report.Docs)
+	report.Summary = Summarize(report.Docs)
 	return report, nil
 }
 
@@ -239,7 +301,10 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index) SymbolReport {
 	return SymbolReport{ID: ref.ID, State: SymMissing, File: ref.File, Lines: ref.Lines}
 }
 
-func summarize(docs []DocReport) Summary {
+// Summarize totals every requirement's state across docs. Exported
+// so a caller that filters Report.Docs (cmd/specpin's --doc) can
+// recompute Report.Summary to match.
+func Summarize(docs []DocReport) Summary {
 	var s Summary
 	for _, d := range docs {
 		for _, r := range d.Requirements {
