@@ -14,8 +14,8 @@ var subRangeReqs = []store.Requirement{
 }
 
 const subRangeReply = `{"items":[
-	{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[2,2]}]},
-	{"req":"O-2","status":"implemented","how":"Checks the maximum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[3,3]}]}
+	{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_stmts":[1,1]}]},
+	{"req":"O-2","status":"implemented","how":"Checks the maximum length.","symbols":[{"id":"x.Register","role":"implements","sub_stmts":[2,2]}]}
 ]}`
 
 const subRangeSrc = "package x\n\nfunc Register() bool {\n\tminLen := 10\n\tmaxLen := 20\n\treturn minLen < maxLen\n}\n"
@@ -71,7 +71,7 @@ func TestSubRangeStableWhenUnrelatedLineChangesOutsideFunction(t *testing.T) {
 // the new ID's current StartLine) is unchanged too.
 func TestSubRangeFollowsSymbolMove(t *testing.T) {
 	reqs := []store.Requirement{subRangeReqs[0]}
-	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[2,2]}]}]}`
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_stmts":[1,1]}]}]}`
 	st, r, _ := setup(t, subRangeSrc, reqs, reply)
 
 	r.Write("f.go", "package x\n\nfunc Enroll() bool {\n\tminLen := 10\n\tmaxLen := 20\n\treturn minLen < maxLen\n}\n")
@@ -96,7 +96,7 @@ func TestSubRangeFollowsSymbolMove(t *testing.T) {
 // failing verify outright.
 func TestSubRangeMissingStatementCountsAsChanged(t *testing.T) {
 	reqs := []store.Requirement{subRangeReqs[0]}
-	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[2,2]}]}]}`
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_stmts":[1,1]}]}]}`
 	st, r, _ := setup(t, subRangeSrc, reqs, reply)
 
 	r.Write("f.go", "package x\n\nfunc Register() bool {\n\treturn true\n}\n")
@@ -115,7 +115,7 @@ func TestSubRangeMissingStatementCountsAsChanged(t *testing.T) {
 // O-1's own line, not maxLen's line or the function's signature/brace.
 func TestBuildCodeComparisonUsesSubRange(t *testing.T) {
 	reqs := []store.Requirement{subRangeReqs[0]}
-	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[2,2]}]}]}`
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_stmts":[1,1]}]}]}`
 	st, r, _ := setup(t, subRangeSrc, reqs, reply)
 
 	r.Write("f.go", "package x\n\nfunc Register() bool {\n\tminLen := 100\n\tmaxLen := 20\n\treturn minLen < maxLen\n}\n")
@@ -139,7 +139,7 @@ func TestBuildCodeComparisonUsesSubRange(t *testing.T) {
 // function, made *after* the ack, must still not drift it.
 func TestAckPreservesSubRange(t *testing.T) {
 	reqs := []store.Requirement{subRangeReqs[0]}
-	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[2,2]}]}]}`
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_stmts":[1,1]}]}]}`
 	st, r, _ := setup(t, subRangeSrc, reqs, reply)
 
 	r.Write("f.go", "package x\n\nfunc Register() bool {\n\tminLen := 100\n\tmaxLen := 20\n\treturn minLen < maxLen\n}\n")
@@ -186,7 +186,7 @@ func TestAckPreservesSubRange(t *testing.T) {
 // context, not just a narrower display.
 func TestExplainInputNarrowsToSubRange(t *testing.T) {
 	reqs := []store.Requirement{subRangeReqs[0]}
-	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[2,2]}]}]}`
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_stmts":[1,1]}]}]}`
 	st, r, _ := setup(t, subRangeSrc, reqs, reply)
 
 	r.Write("f.go", "package x\n\nfunc Register() bool {\n\tminLen := 100\n\tmaxLen := 20\n\treturn minLen < maxLen\n}\n")

@@ -1043,18 +1043,21 @@ func reportLink(out io.Writer, slug, who string, res *link.Result, err error) er
 	w.Flush()
 	fmt.Fprintf(out, "\n%d implemented, %d partial, %d not implemented, %d not applicable\n",
 		counts[store.Implemented], counts[store.Partial], counts[store.NotImplemented], counts[store.NotApplicable])
+	for _, n := range res.Notes {
+		fmt.Fprintln(out, "  Note:", n)
+	}
 	fmt.Fprintf(out, "\nCheck them with `specpin links %s`, then run `specpin approve %s --links`.\n", slug, slug)
 	return nil
 }
 
 // symbolRefLines returns the lines worth showing for s: its own
-// sub-range (translated to absolute lines from s.Lines[0], its stored
-// link-time start) when it named one, otherwise its whole Lines.
+// sub-range's lines (already resolved and stored by Fill, same as
+// Lines is) when it named one, otherwise its whole Lines.
 func symbolRefLines(s store.SymbolRef) [2]int {
 	if s.SubLines == nil {
 		return s.Lines
 	}
-	return [2]int{s.Lines[0] + s.SubLines[0] - 1, s.Lines[0] + s.SubLines[1] - 1}
+	return *s.SubLines
 }
 
 func shortSymbolIDs(syms []store.SymbolRef) string {

@@ -69,7 +69,7 @@ reflects the effective type even when it isn't written out.
       "status": "implemented",
       "how": "Sets the token lifetime in main().",
       "symbols": [
-        {"id": "example.com/app.main", "role": "implements", "file": "main.go", "lines": [40, 60], "fingerprint": "7bd2…", "sub_lines": [3, 3], "sub_fingerprint": "e014…"}
+        {"id": "example.com/app.main", "role": "implements", "file": "main.go", "lines": [40, 60], "fingerprint": "7bd2…", "sub_stmts": [3, 3], "sub_lines": [42, 42], "sub_fingerprint": "e014…"}
       ]
     },
     {"req": "NG-1", "status": "not_applicable", "how": "Out of scope for this release.", "symbols": []}
@@ -80,23 +80,33 @@ reflects the effective type even when it isn't written out.
 `status` is one of `implemented`, `partial`, `not_implemented`,
 `not_applicable`. `role` is `implements` for code, `verifies` for tests.
 
-`sub_lines` is optional, only meaningful on a `func` or `method` symbol,
+`sub_stmts` is optional, only meaningful on a `func` or `method` symbol,
 and narrows the link to specific statements inside a larger function --
-useful when only a few lines of a big function actually carry the
-requirement (O-3 above: `main` is lines 40-60, but only line 42 sets the
-token lifetime). It is a 1-indexed, inclusive `[start, end]` pair
-**relative to the symbol's own `lines[0]`**, not an absolute file line:
-line 1 means the symbol's own first line (`func main() {` itself, in
-O-3's example), so `sub_lines: [3, 3]` above means file line 42
-(`lines[0]` is 40, so relative line 3 is `40 + 3 - 1`). Relative, not
-absolute, so the range survives the symbol itself moving to a different
-place in the file -- the same reason `fingerprint` hashes content, not
-position. `sub_fingerprint` is `sub_lines`'s own fingerprint, computed
-the same comment/formatting-tolerant way as `fingerprint`, over just the
-whole statements that range selects (never a partial statement, and
-never anything nested inside an `if`/`for`/`switch`). Drift only flags a
-sub-ranged symbol when `sub_fingerprint` itself changes, not when
-anything else in the function does.
+useful when only a few statements of a big function actually carry the
+requirement (O-3 above: `main` is lines 40-60, but only its 3rd
+statement sets the token lifetime). It is a 1-indexed, inclusive
+`[start, end]` pair counting *statements*, never lines: statement 1 is
+the symbol's first top-level statement (never one nested inside an
+`if`/`for`/`switch`, a known limit). This is the one field on a symbol
+ref an agent actually chooses -- counting statements rather than lines
+means a comment, blank line, or reformat anywhere in the function never
+shifts which statements `sub_stmts` names (an earlier line-number-based
+design did shift, letting a harmless edit produce a false "changed");
+inserting or removing a whole statement before the range still shifts
+it, a narrower, accepted residual limit. An agent's `sub_stmts` that
+turns out invalid (out of range, or on a symbol that is not a func or
+method) is not rejected: it is simply dropped, falling back to linking
+the whole symbol, so one bad range on one symbol never costs the rest
+of a reply.
+
+`sub_lines` is `sub_stmts` resolved to real file lines (`[42, 42]`
+above) -- computed once, same as `lines` is, whenever the ref is filled
+or acked, purely so a person or a tool can show real file:line without
+rebuilding a code index itself. `sub_fingerprint` is `sub_stmts`'s own
+fingerprint, computed the same comment/formatting-tolerant way as
+`fingerprint`, over just the statements that range selects. Drift only
+flags a sub-ranged symbol when `sub_fingerprint` itself changes, not
+when anything else in the function does.
 
 `file`, `lines` and `fingerprint` always come from SpecPin's own code
 index, never from the agent's reply -- an agent's values for these, if

@@ -1,6 +1,6 @@
 # 0003: Linking granularity (values, and narrower fingerprints)
 
-Date: 14 December 2026, updated 15 December 2026. Status: accepted -- design below; implemented as the plan's M6 (G1-G5).
+Date: 14 December 2026, updated 15 December 2026 (twice). Status: accepted -- design below; implemented as the plan's M6 (G1-G6).
 
 ## Context
 
@@ -68,7 +68,7 @@ whole declaration). Then:
   today as a whole symbol; a literal buried in an anonymous struct literal
   or inline in a call argument might still need care).
 
-## Concrete design
+## Concrete design (as first implemented; superseded by "Round 2" below)
 
 **Scope for v1: funcs and methods only.** A `const`/`var`/`type` declaration
 is already small; the narrowing problem is specifically "a big function body
@@ -181,10 +181,100 @@ default meaning "whole symbol" -- no existing link set's meaning changes.
 ## Consequences
 
 The partial/not_implemented fix (finding 1) already shipped. Findings 2 and 3
-are implemented as the plan's M6 (G1-G5): `FingerprintRange` and the
-`SymbolRef` schema change (G1), `link.Validate`/`Fill` support (G2),
-`drift.checkSymbol` using it (G3), the CLI/UI surfacing a sub-range's own
-code instead of the whole symbol's (G4), and docs/prompt updates (G5). Known,
-accepted v1 limits: funcs/methods only, top-level statements only, and a
-relative range can occasionally over-flag (never under-flag) when an edit
-lands earlier in the same function.
+are implemented as the plan's M6 (G1-G5, superseded by G6 below):
+`FingerprintRange` and the `SymbolRef` schema change (G1), `link.Validate`/
+`Fill` support (G2), `drift.checkSymbol` using it (G3), the CLI/UI surfacing
+a sub-range's own code instead of the whole symbol's (G4), and docs/prompt
+updates (G5).
+
+## Round 2: field-testing the fix itself (G6)
+
+Once G1-G5 shipped, the user re-ran the same kind of real-world test against
+a fresh auth-engine repo with about eight drift cases, specifically to check
+whether the fixes held up. The partial/not_implemented fix (finding 1) worked
+exactly as intended, and 7 of 7 real drifts were caught correctly, including
+the two this milestone exists for (a value-in-a-function case, and two
+requirements sharing one function only drifting independently). But two
+harmless edits produced false alarms, and two smaller rough edges showed up:
+
+1. **A sub-range addressed by line number shifts when nothing relevant
+   changed.** `sub_lines` (G1-G5's field) counted relative to the symbol's
+   own `StartLine`, so adding a comment or a blank line *anywhere above* the
+   range -- never touching the range's own content -- still shifted which
+   line it pointed at, producing a false `changed`. The user named this "the
+   biggest thing to fix" and the fix direction directly: anchor the range to
+   its own statements, not to line numbers.
+
+2. **One bad range failed an entire 22-requirement reply.** `link.Validate`
+   treated an invalid `sub_lines` (out of bounds, or on a non-func symbol)
+   exactly like any other Problem -- a blocking one, triggering the normal
+   retry-then-reject-everything rule. An agent's single mistake on one
+   symbol of one requirement meant nothing was saved at all.
+
+3. **A requirement linked to a whole function still gets flagged by any edit
+   to that function.** Reported as noise, but this is by design, not a bug:
+   when the true behavior genuinely spans the whole function (the user's own
+   examples were two outcome requirements correctly linked to the whole
+   `Register`/`Login` functions), there is no narrower thing to point at.
+   Nothing to fix here; `sub_stmts` is opt-in exactly because not every
+   requirement should use it.
+
+Also reconfirmed, not a specpin gap: the agent's own tagging/linking
+judgment can still be wrong (an information leak via asymmetric error
+responses was called "implemented" when it isn't) -- this needs better
+reasoning at tag/link time, not a drift-detection fix, the same conclusion
+as round 1's two "missed as expected" items.
+
+### Fix: address by statement index, not line number
+
+`SubLines`'s *meaning* changes from "line N relative to the symbol's own
+start" to "the Nth statement in the symbol's own top-level body" -- counting
+only entries in `Body.List`, so a comment, blank line, or reformat anywhere
+in the function can never shift it (neither is a statement at all). The
+agent-facing field is renamed `SubStmts` so nobody reads "sub_lines" and
+assumes it counts lines; `SubLines` is repurposed as a separate,
+Fill-computed *display* snapshot (that range's real absolute file lines),
+the same role `Lines` already plays for the whole symbol -- so
+`specpin export`/`specpin links` keep showing real `file:line` without
+needing to rebuild a code index themselves.
+
+This also **eliminates two whole error cases by construction**: addressing
+by `Body.List[start-1:end]` can never "cut through the middle of a
+statement" (there is no such thing as a partial statement index) and can
+never "select zero statements" (any valid `start <= end` within bounds
+selects at least one) -- G1's `FingerprintRange` had dedicated error paths
+and tests for both; neither exists anymore. The one residual limit is
+narrower than line-based addressing's: inserting or removing a whole
+*statement* before the range still shifts it (verified directly:
+`TestFingerprintRangeStillShiftsOnInsertedStatement`), but a comment, blank
+line, or reformat anywhere in the function no longer can (verified directly:
+`TestFingerprintRangeImmuneToCommentsAndBlankLinesAbove`, reproducing the
+user's exact report and confirming the fix against a real scratch repo
+before and after). Fully closing the statement-insertion gap would need
+identifier- or content-based matching (recognizing "the statement that
+assigns `tokenTTL`" regardless of its position) -- a bigger future change,
+not done here.
+
+### Fix: a bad range degrades instead of blocking
+
+`link.Validate` no longer checks `sub_stmts` validity at all -- there is
+nothing to report as a Problem, so nothing triggers a retry or a rejected
+reply over it. `link.Fill` is the only place that ever resolves it: if
+`ix.FingerprintRange` succeeds, the ref gets `SubStmts`/`SubLines`/
+`SubFingerprint` filled in as before; if it fails, Fill leaves all three
+unset -- the ref silently becomes an ordinary whole-symbol link, exactly as
+if the agent had never added `sub_stmts` -- and returns a plain-English note
+("`X`'s sub-range could not be used (...); linked to the whole symbol
+instead"). `link.Result` gains `Notes []string`, printed by `specpin link`
+so the degradation is visible, never a silent surprise, without ever
+blocking the other 21 correct links in the same reply. Verified against a
+real scratch repo: a reply with one symbol's range out of bounds and
+twenty-one good requirements saved all twenty-two, with the one note shown.
+
+## Consequences
+
+Known, accepted v1 limits, updated: funcs/methods only; top-level statements
+only; a statement-indexed range can still shift (over-flag, never
+under-flag) if a whole new statement is inserted earlier in the same
+function, though comments/blank lines/reformatting can no longer cause that.
+A bad `sub_stmts` is never fatal to the rest of a reply.

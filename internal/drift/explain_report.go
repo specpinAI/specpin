@@ -139,8 +139,8 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 			// Only the linked lines, not the whole symbol -- less
 			// irrelevant context for the agent, same reason
 			// BuildCodeComparison (the Drift proof screen) narrows too.
-			oldStart, oldEnd := ref.Lines[0]+ref.SubLines[0]-1, ref.Lines[0]+ref.SubLines[1]-1
-			if src, err := oldIx.SourceLines(ref.File, oldStart, oldEnd); err == nil {
+			// Already resolved and stored by Fill, same as Lines is.
+			if src, err := oldIx.SourceLines(ref.File, ref.SubLines[0], ref.SubLines[1]); err == nil {
 				oldParts = append(oldParts, src)
 			}
 		} else if src, err := oldIx.Source(ref.ID); err == nil {

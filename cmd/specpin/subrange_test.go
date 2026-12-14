@@ -14,7 +14,7 @@ import (
 
 // setupSubRangeDoc builds a repo with a two-statement Register func and
 // a doc approved at v1 with one requirement, ready for `specpin link`
-// with a sub_lines reply.
+// with a sub_stmts reply.
 func setupSubRangeDoc(t *testing.T) *testrepo.Repo {
 	t.Helper()
 	repo := testrepo.New(t)
@@ -41,7 +41,7 @@ func setupSubRangeDoc(t *testing.T) *testrepo.Repo {
 	return repo
 }
 
-const subRangeLinkReply = `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x/auth.Register","role":"implements","sub_lines":[2,2]}]}]}`
+const subRangeLinkReply = `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x/auth.Register","role":"implements","sub_stmts":[1,1]}]}]}`
 
 func TestSymbolDetailShowsSubRange(t *testing.T) {
 	repo := setupSubRangeDoc(t)

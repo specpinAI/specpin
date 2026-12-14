@@ -845,13 +845,12 @@
   };
 
   // specSymbolLines returns the lines worth showing for s: its own
-  // sub-range (translated to absolute lines from s.lines[0], its
-  // stored link-time start) when it named one, otherwise its whole
-  // lines -- mirrors cmd/specpin's symbolRefLines so the UI and CLI
-  // never disagree about which lines a link actually names.
+  // sub-range's lines (already resolved and stored, same as s.lines
+  // is) when it named one, otherwise its whole lines -- mirrors
+  // cmd/specpin's symbolRefLines so the UI and CLI never disagree
+  // about which lines a link actually names.
   function specSymbolLines(s) {
-    if (!s.sub_lines) return s.lines;
-    return [s.lines[0] + s.sub_lines[0] - 1, s.lines[0] + s.sub_lines[1] - 1];
+    return s.sub_lines || s.lines;
   }
 
   function specSymbolHTML(s) {

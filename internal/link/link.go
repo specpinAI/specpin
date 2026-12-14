@@ -39,6 +39,11 @@ type Result struct {
 	Items      []store.LinkItem
 	Problems   []Problem
 	Attempts   int
+	// Notes are plain-English reports of a non-blocking degradation --
+	// today, only a sub-range Fill could not use, falling back to
+	// whole-symbol tracking for that one ref rather than failing the
+	// whole reply.
+	Notes []string
 }
 
 // ErrRejected means the agent's link set failed validation every time.
@@ -209,7 +214,9 @@ func run(st *store.Store, slug string, respond Respond, agentName, commit string
 				res.Problems = Validate(items, p.reqsToSend, p.ix)
 			}
 			if len(res.Problems) == 0 {
-				res.Items = append(append([]store.LinkItem{}, p.carried...), Fill(items, p.ix)...)
+				filled, notes := Fill(items, p.ix)
+				res.Items = append(append([]store.LinkItem{}, p.carried...), filled...)
+				res.Notes = notes
 				break
 			}
 			var fix strings.Builder

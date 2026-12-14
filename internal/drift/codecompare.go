@@ -74,8 +74,9 @@ func BuildCodeComparison(st *store.Store, root, slug, reqID string) (*CodeCompar
 	var oldParts, newParts []string
 	for _, ref := range item.Symbols {
 		if ref.SubLines != nil {
-			oldStart, oldEnd := ref.Lines[0]+ref.SubLines[0]-1, ref.Lines[0]+ref.SubLines[1]-1
-			if src, err := oldIx.SourceLines(ref.File, oldStart, oldEnd); err == nil {
+			// Already resolved and stored by Fill, same as Lines is --
+			// no arithmetic needed here.
+			if src, err := oldIx.SourceLines(ref.File, ref.SubLines[0], ref.SubLines[1]); err == nil {
 				oldParts = append(oldParts, src)
 			}
 		} else if src, err := oldIx.Source(ref.ID); err == nil {

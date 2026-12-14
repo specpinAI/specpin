@@ -92,15 +92,11 @@ func Validate(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.In
 				add("%s has an unknown role %q", s.ID, s.Role)
 			}
 
-			// sub_lines' own rules (func/method only, in range, whole
-			// statements) all live in FingerprintRange; reusing its
-			// error here instead of re-checking them keeps there being
-			// exactly one place that decides what a valid range is.
-			if s.SubLines != nil {
-				if _, err := ix.FingerprintRange(s.ID, s.SubLines[0], s.SubLines[1]); err != nil {
-					add("%s", err)
-				}
-			}
+			// sub_stmts is deliberately not validated here: a bad range
+			// is the one thing in a reply that Fill degrades instead of
+			// rejecting (it falls back to tracking the whole symbol),
+			// so the rest of a 22-requirement reply is never lost over
+			// one bad range on one symbol. See Fill's own comment.
 		}
 
 		if req.Kind == "nongoal" {
@@ -129,14 +125,22 @@ func Validate(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.In
 
 // Fill overwrites every symbol's file, lines and fingerprint with the
 // code index's own values, discarding whatever an agent supplied for
-// them -- those three fields never come from a reply. SubLines is kept
-// as the agent gave it (the chosen range is its own intent, not
-// something the index can supply), but SubFingerprint is always
-// computed fresh here too, never trusted from a reply. Call it only
-// after Validate reports no problems; it assumes every symbol ID
-// exists and every SubLines range is valid.
-func Fill(items []store.LinkItem, ix *codeindex.Index) []store.LinkItem {
+// them -- those fields never come from a reply. Call it only after
+// Validate reports no problems; it assumes every symbol ID exists.
+//
+// SubStmts is the one field taken from the agent as given, since the
+// choice of which statements is its own intent, not something the
+// index can supply -- but it is only kept if ix.FingerprintRange
+// actually resolves it: an agent's one bad range (out of bounds, or on
+// a non-func symbol) degrades that one symbol to whole-symbol tracking
+// rather than failing the entire reply the way an ordinary Problem
+// would, so a single mistake on one symbol in one requirement never
+// costs every other correct link in a large reply. Each degradation is
+// returned as a plain-English note for the caller to show, so it is
+// never a silent surprise either.
+func Fill(items []store.LinkItem, ix *codeindex.Index) ([]store.LinkItem, []string) {
 	out := make([]store.LinkItem, len(items))
+	var notes []string
 	for i, item := range items {
 		cp := item
 		cp.Symbols = make([]store.SymbolRef, len(item.Symbols))
@@ -146,10 +150,15 @@ func Fill(items []store.LinkItem, ix *codeindex.Index) []store.LinkItem {
 				ref.File = sym.File
 				ref.Lines = [2]int{sym.StartLine, sym.EndLine}
 				ref.Fingerprint = sym.Fingerprint
-				if s.SubLines != nil {
-					ref.SubLines = s.SubLines
-					if fp, err := ix.FingerprintRange(s.ID, s.SubLines[0], s.SubLines[1]); err == nil {
+				if s.SubStmts != nil {
+					if fp, err := ix.FingerprintRange(s.ID, s.SubStmts[0], s.SubStmts[1]); err != nil {
+						notes = append(notes, fmt.Sprintf("%s: %s's sub-range could not be used (%s); linked to the whole symbol instead", item.Req, s.ID, err))
+					} else {
+						ref.SubStmts = s.SubStmts
 						ref.SubFingerprint = fp
+						if lines, err := ix.SubRangeLines(s.ID, s.SubStmts[0], s.SubStmts[1]); err == nil {
+							ref.SubLines = &lines
+						}
 					}
 				}
 			}
@@ -157,7 +166,7 @@ func Fill(items []store.LinkItem, ix *codeindex.Index) []store.LinkItem {
 		}
 		out[i] = cp
 	}
-	return out
+	return out, notes
 }
 
 func symbolBaseName(id string) string {

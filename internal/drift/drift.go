@@ -419,40 +419,45 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index) SymbolReport {
 	if sym, ok := ix.Lookup(ref.ID); ok {
 		state := SymOK
 		switch {
-		case ref.SubLines != nil:
+		case ref.SubStmts != nil:
 			// Compare only the linked sub-range's own fingerprint, not
 			// the whole symbol's -- an edit elsewhere in the same
 			// function must not drift a requirement that only ever
-			// named these lines. A range that no longer resolves
-			// cleanly (an earlier edit shifted or removed statements)
+			// named these statements. A range that no longer resolves
+			// cleanly (an earlier edit removed enough statements)
 			// counts as changed rather than erroring verify: an
 			// occasional false positive is acceptable, a false
 			// negative is not.
-			curFP, err := ix.FingerprintRange(ref.ID, ref.SubLines[0], ref.SubLines[1])
+			curFP, err := ix.FingerprintRange(ref.ID, ref.SubStmts[0], ref.SubStmts[1])
 			if err != nil || curFP != ref.SubFingerprint {
 				state = SymChanged
 			}
 		case sym.Fingerprint != ref.Fingerprint:
 			state = SymChanged
 		}
-		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, SubLines: currentSubLines(ref, sym.StartLine)}
+		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, SubLines: currentSubLines(ref, ref.ID, ix)}
 	}
 	if matches := ix.ByFingerprint(ref.Fingerprint); len(matches) == 1 {
 		m := matches[0]
-		return SymbolReport{ID: m.ID, State: SymMoved, File: m.File, Lines: [2]int{m.StartLine, m.EndLine}, SubLines: currentSubLines(ref, m.StartLine)}
+		return SymbolReport{ID: m.ID, State: SymMoved, File: m.File, Lines: [2]int{m.StartLine, m.EndLine}, SubLines: currentSubLines(ref, m.ID, ix)}
 	}
 	return SymbolReport{ID: ref.ID, State: SymMissing, File: ref.File, Lines: ref.Lines}
 }
 
-// currentSubLines translates ref.SubLines (relative to the symbol's
-// StartLine at link time) into absolute lines at curStartLine (the
-// symbol's current StartLine, wherever it is now) -- nil if ref names
-// no sub-range.
-func currentSubLines(ref store.SymbolRef, curStartLine int) *[2]int {
-	if ref.SubLines == nil {
+// currentSubLines resolves ref.SubStmts against curID's current body
+// in ix (curID may differ from ref.ID after a move) into real file
+// lines, for a presentation layer -- nil if ref names no sub-range, or
+// if it no longer resolves cleanly (surfaced as SymChanged already;
+// there is nothing meaningful to show as its "lines" then).
+func currentSubLines(ref store.SymbolRef, curID string, ix *codeindex.Index) *[2]int {
+	if ref.SubStmts == nil {
 		return nil
 	}
-	return &[2]int{curStartLine + ref.SubLines[0] - 1, curStartLine + ref.SubLines[1] - 1}
+	lines, err := ix.SubRangeLines(curID, ref.SubStmts[0], ref.SubStmts[1])
+	if err != nil {
+		return nil
+	}
+	return &lines
 }
 
 // Summarize totals every requirement's state across docs. Exported
