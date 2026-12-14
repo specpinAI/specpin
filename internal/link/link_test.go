@@ -204,3 +204,79 @@ func TestLinkOnlyChangedCarriesOver(t *testing.T) {
 		t.Errorf("got %+v", byReq["O-2"])
 	}
 }
+
+// newTwoReqLinkedDoc extends newLinkableDoc's baseline with a second
+// requirement, O-2, links both, and approves the link set -- ready
+// for a test to relink just one of them.
+func newTwoReqLinkedDoc(t *testing.T) (*store.Store, string) {
+	t.Helper()
+	st, commit := newLinkableDoc(t, "doc")
+	if err := st.SaveRequirements("doc", 1, []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A user can log in.", Quote: "A user can log in."},
+		{ID: "O-2", Kind: "outcome", Text: "A user can log out.", Quote: "A user can log out."},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	both := `{"items":[
+		{"req":"O-1","status":"implemented","how":"Logs the user in.","symbols":[{"id":"x.Login","role":"implements"}]},
+		{"req":"O-2","status":"not_implemented","how":"Nothing logs the user out yet.","symbols":[]}
+	]}`
+	res, err := Link(st, "doc", func(string) (string, error) { return both, nil }, "fake", commit, Options{}, t0)
+	if err != nil {
+		t.Fatalf("%v %v", err, res.Problems)
+	}
+	if _, err := ApproveLinks(st, "doc", false, t0); err != nil {
+		t.Fatal(err)
+	}
+	return st, commit
+}
+
+func TestRelinkOneRequirement(t *testing.T) {
+	st, commit := newTwoReqLinkedDoc(t)
+
+	var sentPrompt string
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Logs the user in differently.","symbols":[{"id":"x.Login","role":"implements"}]}]}`
+	res, err := Link(st, "doc", func(p string) (string, error) {
+		sentPrompt = p
+		return reply, nil
+	}, "fake", commit, Options{OnlyReqs: []string{"O-1"}}, t0)
+	if err != nil {
+		t.Fatalf("%v %v", err, res.Problems)
+	}
+
+	if strings.Contains(sentPrompt, "- O-2 (") {
+		t.Error("relink should not send O-2 as a requirement to link")
+	}
+	if !strings.Contains(sentPrompt, "- O-1 (") {
+		t.Error("relink should send O-1 as a requirement to link")
+	}
+}
+
+func TestRelinkCarriesOthers(t *testing.T) {
+	st, commit := newTwoReqLinkedDoc(t)
+
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Logs the user in differently.","symbols":[{"id":"x.Login","role":"implements"}]}]}`
+	res, err := Link(st, "doc", func(string) (string, error) { return reply, nil }, "fake", commit, Options{OnlyReqs: []string{"O-1"}}, t0)
+	if err != nil {
+		t.Fatalf("%v %v", err, res.Problems)
+	}
+
+	byReq := map[string]store.LinkItem{}
+	for _, it := range res.Items {
+		byReq[it.Req] = it
+	}
+	if it, ok := byReq["O-1"]; !ok || it.How != "Logs the user in differently." {
+		t.Errorf("got %+v", byReq["O-1"])
+	}
+	if it, ok := byReq["O-2"]; !ok || it.Status != store.NotImplemented {
+		t.Errorf("O-2's link should have been carried over unchanged: got %+v", byReq["O-2"])
+	}
+}
+
+func TestRelinkUnknownRequirement(t *testing.T) {
+	st, commit := newTwoReqLinkedDoc(t)
+	_, err := Link(st, "doc", func(string) (string, error) { return "", errors.New("should not be called") }, "fake", commit, Options{OnlyReqs: []string{"O-9"}}, t0)
+	if err == nil || !strings.Contains(err.Error(), `"O-9"`) {
+		t.Fatalf("got %v", err)
+	}
+}

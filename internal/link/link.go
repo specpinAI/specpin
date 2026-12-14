@@ -24,6 +24,12 @@ type Options struct {
 	// requirement's link is carried over unchanged, without asking the
 	// agent about it at all.
 	OnlyChanged bool
+	// OnlyReqs, if non-empty, relinks just these requirement IDs,
+	// carrying every other requirement's existing link forward
+	// unchanged -- used by `specpin relink`. Mutually exclusive with
+	// OnlyChanged: relink asks about specific IDs regardless of
+	// whether the doc has moved on since they were linked.
+	OnlyReqs []string
 }
 
 // Result is what Link or Accept did.
@@ -127,6 +133,33 @@ func prepare(st *store.Store, slug string, opts Options) (*prepared, error) {
 		for id := range sameIDs {
 			if it, ok := byReq[id]; ok {
 				carried = append(carried, it)
+			}
+		}
+	} else if len(opts.OnlyReqs) > 0 {
+		if approvedLS == nil {
+			return nil, fmt.Errorf("%s %w; run `specpin link %s` first", slug, ErrNoApprovedLinkSet, slug)
+		}
+		wanted := map[string]bool{}
+		for _, id := range opts.OnlyReqs {
+			wanted[id] = true
+		}
+		byReq := map[string]store.LinkItem{}
+		for _, it := range prevItems {
+			byReq[it.Req] = it
+		}
+		reqsToSend = nil
+		found := map[string]bool{}
+		for _, r := range allReqs {
+			if wanted[r.ID] {
+				found[r.ID] = true
+				reqsToSend = append(reqsToSend, r)
+			} else if it, ok := byReq[r.ID]; ok {
+				carried = append(carried, it)
+			}
+		}
+		for _, id := range opts.OnlyReqs {
+			if !found[id] {
+				return nil, fmt.Errorf("%s has no requirement %q", slug, id)
 			}
 		}
 	}

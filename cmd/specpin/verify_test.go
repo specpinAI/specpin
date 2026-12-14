@@ -197,6 +197,42 @@ func TestAckCLI(t *testing.T) {
 	}
 }
 
+func TestRelinkCLI(t *testing.T) {
+	repo := setupApprovedDocForLink(t)
+	// A second requirement so there's something to carry over.
+	setAgentReply(t, repo, `{"requirements":[
+		{"id":"O-1","kind":"outcome","text":"A code is 6 digits and can be verified.","quote":"A code is 6 digits and can be verified."},
+		{"id":"O-2","kind":"outcome","text":"A code can expire.","quote":"A code can expire."}
+	]}`)
+	doc2 := filepath.Join(t.TempDir(), "doc2.md")
+	os.WriteFile(doc2, []byte("# Doc\n\n- A code is 6 digits and can be verified.\n- A code can expire.\n"), 0o644)
+	mustRun(t, "import", doc2, "--doc", "doc")
+	mustRun(t, "tag", "doc")
+	mustRun(t, "approve", "doc")
+
+	setAgentReply(t, repo, `{"items":[
+		{"req":"O-1","status":"implemented","how":"Checks that a code is 6 digits long.","symbols":[{"id":"x/otp.Verify","role":"implements"}]},
+		{"req":"O-2","status":"not_implemented","how":"Nothing expires a code yet.","symbols":[]}
+	]}`)
+	mustRun(t, "link", "doc")
+	mustRun(t, "approve", "doc", "--links")
+
+	setAgentReply(t, repo, `{"items":[{"req":"O-1","status":"implemented","how":"Checks the code length differently now.","symbols":[{"id":"x/otp.Verify","role":"implements"}]}]}`)
+	out := mustRun(t, "relink", "doc", "O-1")
+	if !strings.Contains(out, "O-1") {
+		t.Fatalf("got %s", out)
+	}
+
+	items := readLinkItems(t, repo, "doc", 2)
+	byReq := map[string]bool{}
+	for _, it := range items {
+		byReq[it["req"].(string)] = true
+	}
+	if !byReq["O-1"] || !byReq["O-2"] {
+		t.Fatalf("want both O-1 (relinked) and O-2 (carried over), got %v", items)
+	}
+}
+
 func TestVerifyGoldenAllClean(t *testing.T) {
 	setupVerifiedDoc(t)
 	out, err := runVerify(t)
