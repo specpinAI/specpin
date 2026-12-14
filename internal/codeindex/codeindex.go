@@ -65,6 +65,12 @@ type Index struct {
 	byID map[string]*Symbol
 	byFP map[string][]*Symbol
 	src  map[string]string
+	// files holds the exact bytes every indexed file was built from
+	// (the live working tree for Build, or `git show` output for
+	// BuildAt) -- kept so FingerprintRange can re-parse a symbol's own
+	// file on demand without touching disk or git again, and so it
+	// sees exactly what this Index was actually built from either way.
+	files map[string][]byte
 }
 
 // Lookup returns the symbol with this exact ID.
@@ -287,6 +293,7 @@ func buildFromFiles(files map[string][]byte, opts Options) (*Index, error) {
 
 	ix := newIndex()
 	ix.finalize(symbols, errs, src)
+	ix.files = files
 	return ix, nil
 }
 

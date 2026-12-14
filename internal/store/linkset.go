@@ -51,14 +51,27 @@ const (
 )
 
 // SymbolRef is one code or test symbol linked to a requirement. File,
-// Lines and Fingerprint always come from the code index, never from an
-// agent's reply.
+// Lines, Fingerprint and SubFingerprint always come from the code
+// index, never from an agent's reply.
 type SymbolRef struct {
 	ID          string     `json:"id"`
 	Role        SymbolRole `json:"role"`
 	File        string     `json:"file,omitempty"`
 	Lines       [2]int     `json:"lines,omitempty"`
 	Fingerprint string     `json:"fingerprint,omitempty"`
+	// SubLines, when non-nil, narrows this ref to specific statements
+	// within the symbol: a 1-indexed, inclusive line range relative to
+	// the symbol's own current StartLine (line 1 is the symbol's own
+	// first line) -- not an absolute file line number, so the range
+	// survives the symbol itself moving to a different place in the
+	// file or to a different file entirely. Only meaningful for a func
+	// or method symbol. nil means "the whole symbol," the only
+	// behavior before this field existed. A pointer, not a plain
+	// [2]int: encoding/json's omitempty never omits a fixed-size array
+	// (it always has len 2), so a plain [2]int would serialize every
+	// existing symbol ref with "sub_lines":[0,0] -- not additive.
+	SubLines       *[2]int `json:"sub_lines,omitempty"`
+	SubFingerprint string  `json:"sub_fingerprint,omitempty"`
 }
 
 // LinkItem is one requirement's link: its status, a plain-English

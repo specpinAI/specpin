@@ -90,19 +90,25 @@ type SymbolRef struct {
     File        string
     Lines       [2]int
     Fingerprint string
-    // SubLines, when non-zero, narrows this ref to specific statements
+    // SubLines, when non-nil, narrows this ref to specific statements
     // within the symbol: a 1-indexed, inclusive line range *relative to
     // the symbol's own StartLine* (line 1 is the symbol's own first
     // line), not an absolute file line number. Relative, not absolute,
     // so the range survives the symbol itself moving to a different
     // place in the file or to a different file entirely -- exactly the
     // same reason whole-symbol fingerprints hash content, not position.
-    // Zero value means "the whole symbol," unchanged from before this
-    // existed.
-    SubLines       [2]int `json:"sub_lines,omitempty"`
-    SubFingerprint string `json:"sub_fingerprint,omitempty"`
+    // nil means "the whole symbol," unchanged from before this existed.
+    SubLines       *[2]int `json:"sub_lines,omitempty"`
+    SubFingerprint string  `json:"sub_fingerprint,omitempty"`
 }
 ```
+
+(`SubLines` is a pointer, not a plain `[2]int`: `encoding/json`'s
+`omitempty` never omits a fixed-size array -- it always reports length 2 --
+so a plain `[2]int` would have serialized `"sub_lines":[0,0]` onto every
+existing symbol ref, breaking the "purely additive" promise below. Found by
+a golden-file test failing the moment this field was added, not by
+reasoning it out in advance.)
 
 A relative range is *not* immune to every kind of shift: inserting or
 removing a statement earlier in the *same* function still shifts everything
