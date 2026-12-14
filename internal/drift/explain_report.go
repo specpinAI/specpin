@@ -135,7 +135,15 @@ func linkItemsByReq(st *store.Store, slug string, ls *store.LinkSetMeta) (map[st
 func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.Index) (in ExplainInput, oldFingerprints, newFingerprints string) {
 	var oldParts, newParts, idents, oldFPs, newFPs, subjects []string
 	for _, ref := range item.Symbols {
-		if src, err := oldIx.Source(ref.ID); err == nil {
+		if ref.SubLines != nil {
+			// Only the linked lines, not the whole symbol -- less
+			// irrelevant context for the agent, same reason
+			// BuildCodeComparison (the Drift proof screen) narrows too.
+			oldStart, oldEnd := ref.Lines[0]+ref.SubLines[0]-1, ref.Lines[0]+ref.SubLines[1]-1
+			if src, err := oldIx.SourceLines(ref.File, oldStart, oldEnd); err == nil {
+				oldParts = append(oldParts, src)
+			}
+		} else if src, err := oldIx.Source(ref.ID); err == nil {
 			oldParts = append(oldParts, src)
 		}
 		oldFPs = append(oldFPs, ref.Fingerprint)
@@ -153,7 +161,11 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 		}
 		if sym, ok := ix.Lookup(sr.ID); ok {
 			newFPs = append(newFPs, sym.Fingerprint)
-			if src, err := ix.Source(sr.ID); err == nil {
+			if sr.SubLines != nil {
+				if src, err := ix.SourceLines(sr.File, sr.SubLines[0], sr.SubLines[1]); err == nil {
+					newParts = append(newParts, src)
+				}
+			} else if src, err := ix.Source(sr.ID); err == nil {
 				newParts = append(newParts, src)
 			}
 		}

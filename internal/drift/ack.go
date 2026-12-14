@@ -95,7 +95,21 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 			anyChanged = true
 			sym, _ := ix.Lookup(sr.ID)
 			newFPs = append(newFPs, sym.Fingerprint)
-			newSymbols[i] = store.SymbolRef{ID: sr.ID, Role: ref.Role, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, Fingerprint: sym.Fingerprint}
+			newRef := store.SymbolRef{ID: sr.ID, Role: ref.Role, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, Fingerprint: sym.Fingerprint}
+			if ref.SubLines != nil {
+				// Carry the sub-range forward (re-anchored to wherever
+				// the symbol is now) and refresh its own fingerprint --
+				// otherwise acking silently drops back to whole-symbol
+				// tracking the first time this symbol drifts, undoing
+				// the whole point of linking a sub-range in the first
+				// place. Caught only by actually re-checking this path
+				// after shipping G1-G5, not by any test written then.
+				newRef.SubLines = ref.SubLines
+				if fp, err := ix.FingerprintRange(sr.ID, ref.SubLines[0], ref.SubLines[1]); err == nil {
+					newRef.SubFingerprint = fp
+				}
+			}
+			newSymbols[i] = newRef
 			changes = append(changes, store.FingerprintChange{ID: ref.ID, From: ref.Fingerprint, To: sym.Fingerprint})
 		default: // ok
 			newSymbols[i] = ref

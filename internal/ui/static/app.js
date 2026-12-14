@@ -844,10 +844,21 @@
     unlinked: "Not linked yet",
   };
 
+  // specSymbolLines returns the lines worth showing for s: its own
+  // sub-range (translated to absolute lines from s.lines[0], its
+  // stored link-time start) when it named one, otherwise its whole
+  // lines -- mirrors cmd/specpin's symbolRefLines so the UI and CLI
+  // never disagree about which lines a link actually names.
+  function specSymbolLines(s) {
+    if (!s.sub_lines) return s.lines;
+    return [s.lines[0] + s.sub_lines[0] - 1, s.lines[0] + s.sub_lines[1] - 1];
+  }
+
   function specSymbolHTML(s) {
-    var loc = s.file ? s.file + ":" + s.lines[0] + "-" + s.lines[1] : s.id;
+    var lines = specSymbolLines(s);
+    var loc = s.file ? s.file + ":" + lines[0] + "-" + lines[1] : s.id;
     return (
-      '<li><button class="btn-copy-path" data-path="' + esc(s.file ? s.file + ":" + s.lines[0] : s.id) + '">' +
+      '<li><button class="btn-copy-path" data-path="' + esc(s.file ? s.file + ":" + lines[0] : s.id) + '">' +
       esc(loc) + "</button> &mdash; " + esc(s.role) + "</li>"
     );
   }

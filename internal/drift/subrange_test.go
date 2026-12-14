@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/store"
 )
 
@@ -129,5 +130,95 @@ func TestBuildCodeComparisonUsesSubRange(t *testing.T) {
 	}
 	if !strings.Contains(cmp.NewCode, "minLen := 100") || strings.Contains(cmp.NewCode, "maxLen") {
 		t.Fatalf("new code should be only O-1's own line, got %q", cmp.NewCode)
+	}
+}
+
+// TestAckPreservesSubRange checks that acking a changed sub-ranged
+// symbol keeps it sub-ranged afterward, rather than silently reverting
+// to whole-symbol tracking: an unrelated edit elsewhere in the same
+// function, made *after* the ack, must still not drift it.
+func TestAckPreservesSubRange(t *testing.T) {
+	reqs := []store.Requirement{subRangeReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[2,2]}]}]}`
+	st, r, _ := setup(t, subRangeSrc, reqs, reply)
+
+	r.Write("f.go", "package x\n\nfunc Register() bool {\n\tminLen := 100\n\tmaxLen := 20\n\treturn minLen < maxLen\n}\n")
+	r.Commit("widen minLen")
+
+	before, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reqByID(t, before, "O-1").State != ReqChanged {
+		t.Fatal("setup should have produced a changed requirement")
+	}
+
+	if _, err := Ack(st, "doc", "O-1", "intentional", false, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	after, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, after, "O-1").State; got != ReqOK {
+		t.Fatalf("acking should go clean: got %v", got)
+	}
+
+	// An edit to a different line of the same function, after the ack,
+	// must not drift O-1 -- it would, if ack had dropped the sub-range
+	// back to whole-symbol tracking.
+	r.Write("f.go", "package x\n\nfunc Register() bool {\n\tminLen := 100\n\tmaxLen := 99\n\treturn minLen < maxLen\n}\n")
+	r.Commit("change maxLen, unrelated to O-1")
+
+	final, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, final, "O-1").State; got != ReqOK {
+		t.Fatalf("an unrelated edit after ack should not drift a sub-ranged requirement: got %v", got)
+	}
+}
+
+// TestExplainInputNarrowsToSubRange checks that --explain's own prompt
+// builder, like BuildCodeComparison, sends only a sub-ranged symbol's
+// own lines to the agent, not the whole function -- less irrelevant
+// context, not just a narrower display.
+func TestExplainInputNarrowsToSubRange(t *testing.T) {
+	reqs := []store.Requirement{subRangeReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[2,2]}]}]}`
+	st, r, _ := setup(t, subRangeSrc, reqs, reply)
+
+	r.Write("f.go", "package x\n\nfunc Register() bool {\n\tminLen := 100\n\tmaxLen := 20\n\treturn minLen < maxLen\n}\n")
+	r.Commit("widen minLen")
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := d.Baseline()
+	curReqs, err := st.Requirements("doc", baseline.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ix := buildIndex(t, r.Dir)
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := checkRequirement(curReqs[0], items, nil, ix)
+
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	if !strings.Contains(in.OldCode, "minLen := 10") || strings.Contains(in.OldCode, "maxLen") || strings.Contains(in.OldCode, "func Register") {
+		t.Fatalf("old code should be only O-1's own line, got %q", in.OldCode)
+	}
+	if !strings.Contains(in.NewCode, "minLen := 100") || strings.Contains(in.NewCode, "maxLen") {
+		t.Fatalf("new code should be only O-1's own line, got %q", in.NewCode)
 	}
 }
