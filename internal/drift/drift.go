@@ -406,7 +406,21 @@ func symToReqState(s SymbolState) ReqState {
 func checkSymbol(ref store.SymbolRef, ix *codeindex.Index) SymbolReport {
 	if sym, ok := ix.Lookup(ref.ID); ok {
 		state := SymOK
-		if sym.Fingerprint != ref.Fingerprint {
+		switch {
+		case ref.SubLines != nil:
+			// Compare only the linked sub-range's own fingerprint, not
+			// the whole symbol's -- an edit elsewhere in the same
+			// function must not drift a requirement that only ever
+			// named these lines. A range that no longer resolves
+			// cleanly (an earlier edit shifted or removed statements)
+			// counts as changed rather than erroring verify: an
+			// occasional false positive is acceptable, a false
+			// negative is not.
+			curFP, err := ix.FingerprintRange(ref.ID, ref.SubLines[0], ref.SubLines[1])
+			if err != nil || curFP != ref.SubFingerprint {
+				state = SymChanged
+			}
+		case sym.Fingerprint != ref.Fingerprint:
 			state = SymChanged
 		}
 		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}}

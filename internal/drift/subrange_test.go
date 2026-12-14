@@ -1,0 +1,109 @@
+package drift
+
+import (
+	"testing"
+
+	"specpin.dev/specpin/internal/store"
+)
+
+var subRangeReqs = []store.Requirement{
+	{ID: "O-1", Kind: "outcome", Text: "Minimum length is checked.", Quote: "Minimum length is checked."},
+	{ID: "O-2", Kind: "outcome", Text: "Maximum length is checked.", Quote: "Maximum length is checked."},
+}
+
+const subRangeReply = `{"items":[
+	{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[2,2]}]},
+	{"req":"O-2","status":"implemented","how":"Checks the maximum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[3,3]}]}
+]}`
+
+const subRangeSrc = "package x\n\nfunc Register() bool {\n\tminLen := 10\n\tmaxLen := 20\n\treturn minLen < maxLen\n}\n"
+
+// TestSubRangeOnlyFlagsItsOwnLines reproduces the bug report's "one
+// edit flagged four requirements": two requirements link to different
+// sub-ranges of the same function; editing one range's own line must
+// flag only that requirement, leaving the other ok.
+func TestSubRangeOnlyFlagsItsOwnLines(t *testing.T) {
+	st, r, _ := setup(t, subRangeSrc, subRangeReqs, subRangeReply)
+
+	r.Write("f.go", "package x\n\nfunc Register() bool {\n\tminLen := 100\n\tmaxLen := 20\n\treturn minLen < maxLen\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqChanged {
+		t.Fatalf("O-1's own line changed: got %v, want changed", got)
+	}
+	if got := reqByID(t, rep, "O-2").State; got != ReqOK {
+		t.Fatalf("O-2's line is untouched: got %v, want ok", got)
+	}
+}
+
+// TestSubRangeStableWhenUnrelatedLineChangesOutsideFunction checks that
+// editing a completely different function leaves a sub-ranged link
+// alone.
+func TestSubRangeStableWhenUnrelatedLineChangesOutsideFunction(t *testing.T) {
+	src := subRangeSrc + "\nfunc Unrelated() int {\n\treturn 1\n}\n"
+	st, r, _ := setup(t, src, subRangeReqs, subRangeReply)
+
+	r.Write("f.go", subRangeSrc+"\nfunc Unrelated() int {\n\treturn 2\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqOK {
+		t.Fatalf("got %v, want ok", got)
+	}
+	if got := reqByID(t, rep, "O-2").State; got != ReqOK {
+		t.Fatalf("got %v, want ok", got)
+	}
+}
+
+// TestSubRangeFollowsSymbolMove checks that a pure rename (no other
+// edit -- drift's "moved" is keyed on an unchanged whole-symbol
+// fingerprint under a different ID, the same way TestRenameIsMoved
+// checks it for a plain symbol) still reports moved, not changed, for
+// a sub-ranged link: a whole-fingerprint match guarantees the
+// sub-range's own content (and so its own fingerprint, re-anchored to
+// the new ID's current StartLine) is unchanged too.
+func TestSubRangeFollowsSymbolMove(t *testing.T) {
+	reqs := []store.Requirement{subRangeReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[2,2]}]}]}`
+	st, r, _ := setup(t, subRangeSrc, reqs, reply)
+
+	r.Write("f.go", "package x\n\nfunc Enroll() bool {\n\tminLen := 10\n\tmaxLen := 20\n\treturn minLen < maxLen\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqMoved {
+		t.Fatalf("got %v, want moved", req.State)
+	}
+	if len(req.Symbols) != 1 || req.Symbols[0].ID != "x.Enroll" {
+		t.Fatalf("got %+v", req.Symbols)
+	}
+}
+
+// TestSubRangeMissingStatementCountsAsChanged checks the "occasional
+// false positive, never a false negative" rule: if the function
+// shrinks enough that the sub-range no longer resolves at all
+// (FingerprintRange itself errors), that counts as changed rather than
+// failing verify outright.
+func TestSubRangeMissingStatementCountsAsChanged(t *testing.T) {
+	reqs := []store.Requirement{subRangeReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks the minimum length.","symbols":[{"id":"x.Register","role":"implements","sub_lines":[2,2]}]}]}`
+	st, r, _ := setup(t, subRangeSrc, reqs, reply)
+
+	r.Write("f.go", "package x\n\nfunc Register() bool {\n\treturn true\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqChanged {
+		t.Fatalf("got %v, want changed", got)
+	}
+}
