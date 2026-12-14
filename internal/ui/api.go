@@ -106,6 +106,7 @@ func (a *api) getSummary(w http.ResponseWriter, r *http.Request) {
 type docSummary struct {
 	Slug             string `json:"slug"`
 	Title            string `json:"title"`
+	Kind             string `json:"kind"`
 	Parent           string `json:"parent,omitempty"`
 	Baseline         int    `json:"baseline,omitempty"`
 	Latest           int    `json:"latest,omitempty"`
@@ -113,6 +114,11 @@ type docSummary struct {
 	LinkSetK         int    `json:"link_set_k,omitempty"`
 	LinkSetStatus    string `json:"link_set_status,omitempty"`
 	RequirementCount int    `json:"requirement_count"`
+	// HasDrift is true when the last cached verify report found a
+	// changed, moved or missing requirement in this doc -- the doc
+	// map's (U6) only use for it. False (not just absent) when verify
+	// has never run, since the map can't claim drift it hasn't checked.
+	HasDrift bool `json:"has_drift,omitempty"`
 }
 
 func (a *api) listDocs(w http.ResponseWriter, r *http.Request) {
@@ -121,9 +127,20 @@ func (a *api) listDocs(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err, http.StatusInternalServerError)
 		return
 	}
+	drifting := map[string]bool{}
+	var rep drift.Report
+	if hit, err := a.st.ReadCache("last-verify.json", &rep); err == nil && hit {
+		for _, dr := range rep.Docs {
+			for _, rr := range dr.Requirements {
+				if rr.State == drift.ReqChanged || rr.State == drift.ReqMoved || rr.State == drift.ReqMissing {
+					drifting[dr.Doc] = true
+				}
+			}
+		}
+	}
 	out := make([]docSummary, 0, len(docs))
 	for _, d := range docs {
-		s := docSummary{Slug: d.Slug, Title: d.Title, Parent: d.Parent}
+		s := docSummary{Slug: d.Slug, Title: d.Title, Kind: d.Kind, Parent: d.Parent, HasDrift: drifting[d.Slug]}
 		if b := d.Baseline(); b != nil {
 			s.Baseline = b.N
 			if reqs, err := a.st.Requirements(d.Slug, b.N); err == nil {

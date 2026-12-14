@@ -438,6 +438,82 @@ td a:hover {
   border-bottom: none;
 }
 
+/* --- doc map --- */
+
+.docmap {
+  position: relative;
+}
+
+.docmap-lane-head {
+  position: absolute;
+  top: 0;
+  height: 24px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
+}
+
+.docmap-canvas {
+  position: absolute;
+}
+
+.docmap-lines {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.docmap-lines line {
+  stroke: var(--border);
+  stroke-width: 1.5;
+}
+
+.docmap-lines marker path {
+  fill: var(--border);
+}
+
+.doc-box {
+  position: absolute;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  padding: 8px 10px;
+  font-size: 13px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.doc-box a {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.doc-box a:hover {
+  text-decoration: underline;
+}
+
+.doc-box-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 3px;
+}
+
+.doc-box.drift {
+  border: 2px solid var(--magenta);
+}
+
+.doc-box.no-baseline {
+  border-style: dashed;
+}
+
 /* --- drift proof --- */
 
 .why {

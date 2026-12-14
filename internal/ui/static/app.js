@@ -10,7 +10,7 @@
     // Drop the token from the visible URL so it doesn't end up in
     // browser history or get shared by accident.
     params.delete("t");
-    var clean = window.location.pathname + (params.toString() ? "?" + params.toString() : "");
+    var clean = window.location.pathname + (params.toString() ? "?" + params.toString() : "") + window.location.hash;
     window.history.replaceState(null, "", clean);
   }
 
@@ -214,6 +214,195 @@
       );
     }).catch(function (e) {
       setView('<div class="empty-state">Could not load docs: ' + esc(e.message) + "</div>");
+    });
+  }
+
+  // ---- Doc map ----
+
+  var DOC_MAP_LANES = ["roadmap", "functional", "design", "limits", "other"];
+  var DOC_MAP_LANE_LABELS = { roadmap: "Roadmap", functional: "Functional", design: "Design", limits: "Limits", other: "Other" };
+
+  function laneFor(kind) {
+    return DOC_MAP_LANES.indexOf(kind) >= 0 ? kind : "other";
+  }
+
+  // depthOf walks d's parent chain, stopping at a missing parent or a
+  // repeat (store.SetParent already refuses to save a cycle, but the
+  // UI's own walk stays defensive rather than trusting that forever).
+  function depthOf(slug, byslug, seen) {
+    var d = byslug[slug];
+    if (!d || !d.parent || !byslug[d.parent] || seen[slug]) return 0;
+    seen[slug] = true;
+    return 1 + depthOf(d.parent, byslug, seen);
+  }
+
+  // descendantCounts returns, for every slug, how many docs sit below
+  // it (any depth), by walking each doc's ancestor chain and crediting
+  // every ancestor along the way.
+  function descendantCounts(docs, byslug) {
+    var counts = {};
+    docs.forEach(function (d) { counts[d.slug] = 0; });
+    docs.forEach(function (d) {
+      var seen = {};
+      var cur = d.parent;
+      while (cur && byslug[cur] && !seen[cur]) {
+        seen[cur] = true;
+        counts[cur] = (counts[cur] || 0) + 1;
+        cur = byslug[cur].parent;
+      }
+    });
+    return counts;
+  }
+
+  var SVG_NS = "http://www.w3.org/2000/svg";
+
+  // renderDocMap builds the map with real DOM nodes rather than an
+  // HTML string, and positions each box by setting individual style
+  // properties (el.style.left = ...) rather than an inline style=""
+  // attribute. That distinction matters here: U1's CSP is
+  // "default-src 'self'" with no style-src, which per spec makes
+  // style-src fall back to default-src -- 'self' with no
+  // 'unsafe-inline' -- so the browser silently drops every inline
+  // style="" attribute and every el.style.cssText assignment, but
+  // leaves individual CSSOM property sets alone. The first version of
+  // this screen used style="left:...px;..." strings and every box
+  // silently collapsed onto the same spot; this was caught by
+  // rendering it in a real browser and reading getBoundingClientRect,
+  // not by any unit test, since no test here drives a real CSP-
+  // enforcing browser.
+  function renderDocMap(root, docs) {
+    if (docs.length === 0) {
+      root.innerHTML = '<div class="empty-state">No docs yet. Import one: <code>specpin import &lt;file&gt; --doc &lt;slug&gt;</code></div>';
+      return;
+    }
+    var byslug = {};
+    docs.forEach(function (d) { byslug[d.slug] = d; });
+    var counts = descendantCounts(docs, byslug);
+
+    var laneW = 220, boxW = 184, boxH = 56, levelH = 96, tieGap = 68, marginTop = 24;
+    var lanes = {};
+    DOC_MAP_LANES.forEach(function (k) { lanes[k] = []; });
+    docs.forEach(function (d) {
+      var depth = depthOf(d.slug, byslug, {});
+      lanes[laneFor(d.kind)].push({ doc: d, depth: depth });
+    });
+
+    var pos = {}; // slug -> {x, y}
+    var maxY = marginTop;
+    DOC_MAP_LANES.forEach(function (lane, laneIdx) {
+      var byDepth = {};
+      lanes[lane].forEach(function (e) { (byDepth[e.depth] = byDepth[e.depth] || []).push(e); });
+      Object.keys(byDepth).forEach(function (depthKey) {
+        var depth = parseInt(depthKey, 10);
+        var group = byDepth[depth].sort(function (a, b) { return a.doc.slug < b.doc.slug ? -1 : 1; });
+        group.forEach(function (e, tie) {
+          var x = laneIdx * laneW + 18;
+          var y = marginTop + depth * levelH + tie * tieGap;
+          pos[e.doc.slug] = { x: x, y: y };
+          maxY = Math.max(maxY, y + boxH);
+        });
+      });
+    });
+
+    var width = DOC_MAP_LANES.length * laneW;
+    var height = maxY + 24;
+
+    root.innerHTML = "";
+    var map = document.createElement("div");
+    map.className = "docmap";
+    map.style.width = width + "px";
+    map.style.height = (height + 32) + "px";
+
+    DOC_MAP_LANES.forEach(function (lane, i) {
+      var head = document.createElement("div");
+      head.className = "docmap-lane-head";
+      head.style.left = (i * laneW) + "px";
+      head.style.width = laneW + "px";
+      head.textContent = DOC_MAP_LANE_LABELS[lane];
+      map.appendChild(head);
+    });
+
+    var canvas = document.createElement("div");
+    canvas.className = "docmap-canvas";
+    canvas.style.top = "32px";
+    canvas.style.width = width + "px";
+    canvas.style.height = height + "px";
+
+    var svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "docmap-lines");
+    svg.setAttribute("width", width);
+    svg.setAttribute("height", height);
+    var defs = document.createElementNS(SVG_NS, "defs");
+    var marker = document.createElementNS(SVG_NS, "marker");
+    marker.setAttribute("id", "docmap-arrow");
+    marker.setAttribute("viewBox", "0 0 8 8");
+    marker.setAttribute("refX", "7");
+    marker.setAttribute("refY", "4");
+    marker.setAttribute("markerWidth", "7");
+    marker.setAttribute("markerHeight", "7");
+    marker.setAttribute("orient", "auto-start-reverse");
+    var arrowPath = document.createElementNS(SVG_NS, "path");
+    arrowPath.setAttribute("d", "M0,0 L8,4 L0,8 z");
+    marker.appendChild(arrowPath);
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+
+    docs.forEach(function (d) {
+      if (!d.parent || !pos[d.parent]) return;
+      var c = pos[d.slug], p = pos[d.parent];
+      var line = document.createElementNS(SVG_NS, "line");
+      line.setAttribute("x1", p.x + boxW / 2);
+      line.setAttribute("y1", p.y + boxH);
+      line.setAttribute("x2", c.x + boxW / 2);
+      line.setAttribute("y2", c.y);
+      line.setAttribute("marker-end", "url(#docmap-arrow)");
+      svg.appendChild(line);
+    });
+    canvas.appendChild(svg);
+
+    var info = document.getElementById("docmap-info");
+    docs.forEach(function (d) {
+      var p = pos[d.slug];
+      var box = document.createElement("div");
+      box.className = "doc-box" + (d.has_drift ? " drift" : "") + (!d.baseline ? " no-baseline" : "");
+      box.style.left = p.x + "px";
+      box.style.top = p.y + "px";
+      box.style.width = boxW + "px";
+      box.style.height = boxH + "px";
+
+      var a = document.createElement("a");
+      a.href = "#docs/" + encodeURIComponent(d.slug);
+      a.textContent = d.title;
+      box.appendChild(a);
+
+      var sub = document.createElement("div");
+      sub.className = "doc-box-sub";
+      sub.textContent = d.baseline ? "v" + d.baseline : "no approved version";
+      box.appendChild(sub);
+
+      var n = counts[d.slug] || 0;
+      box.addEventListener("click", function (e) {
+        if (e.target.tagName === "A") return; // let the title link navigate
+        if (info) info.textContent = n + (n === 1 ? " doc sits" : " docs sit") + " below " + d.slug + ".";
+      });
+
+      canvas.appendChild(box);
+    });
+
+    map.appendChild(canvas);
+    root.appendChild(map);
+  }
+
+  function loadDocMap() {
+    api("/api/docs").then(function (r) { return r.json(); }).then(function (docs) {
+      setView(
+        '<div class="today-header"><h1>Doc map</h1></div>' +
+        '<p id="docmap-info" class="subtitle">Click a doc to see how many docs sit below it.</p>' +
+        '<div id="docmap-root"></div>'
+      );
+      renderDocMap(document.getElementById("docmap-root"), docs);
+    }).catch(function (e) {
+      setView('<div class="empty-state">Could not load the doc map: ' + esc(e.message) + "</div>");
     });
   }
 
@@ -639,6 +828,9 @@
     } else if (r.parts[0] === "docs") {
       setActiveNav("docs");
       loadDocsList();
+    } else if (r.parts[0] === "map") {
+      setActiveNav("map");
+      loadDocMap();
     } else {
       setActiveNav("today");
       loadToday();

@@ -146,6 +146,25 @@ func TestListDocs(t *testing.T) {
 	if len(docs) != 1 || docs[0].Slug != "doc" || docs[0].Baseline != 1 || docs[0].RequirementCount != 1 {
 		t.Fatalf("got %+v", docs)
 	}
+	if docs[0].Kind != "functional" || docs[0].HasDrift {
+		t.Fatalf("got %+v", docs)
+	}
+}
+
+func TestListDocsHasDriftAfterVerify(t *testing.T) {
+	st, r, _ := seedLinkedDoc(t)
+	r.Write("f.go", "package x\n\nfunc Login() { _ = 1 }\n")
+	r.Commit("change it")
+	a := &api{st: st, now: func() time.Time { return t0 }, jobs: newJobManager()}
+	if _, err := a.runVerify(); err != nil {
+		t.Fatal(err)
+	}
+	h := newHandler(st, "tok", testAddr)
+	w := doReq(t, h, http.MethodGet, "/api/docs", "tok", nil)
+	docs := decodeBody[[]docSummary](t, w)
+	if len(docs) != 1 || !docs[0].HasDrift {
+		t.Fatalf("got %+v", docs)
+	}
 }
 
 func TestGetDoc(t *testing.T) {
