@@ -199,6 +199,31 @@ func TestLinkOnlyChangedCarriesOver(t *testing.T) {
 	}
 }
 
+func TestAllowSecretsFlag(t *testing.T) {
+	repo := setupApprovedDocForLink(t)
+	// Plant a real-looking secret in the code the outline will embed.
+	repo.Write("otp/secret.go", "package otp\n\nconst awsKey = \"AKIAIOSFODNN7EXAMPLE\"\n")
+	setAgentReply(t, repo, linkReplyGood)
+
+	var out bytes.Buffer
+	err := run([]string{"link", "doc"}, &out, &out)
+	if err == nil || !strings.Contains(out.String(), "AWS access key") {
+		t.Fatalf("expected a secret-detected refusal, got err=%v out=%s", err, out.String())
+	}
+	d, _ := store.Open(repo.Dir)
+	doc, _ := d.Doc("doc")
+	if len(doc.LinkSets) != 0 {
+		t.Fatal("nothing should have been saved when a secret was detected")
+	}
+
+	// --allow-secrets lets the same call through.
+	setAgentReply(t, repo, linkReplyGood)
+	out.Reset()
+	if err := run([]string{"link", "doc", "--allow-secrets"}, &out, &out); err != nil {
+		t.Fatalf("--allow-secrets should let it through: %v\n%s", err, out.String())
+	}
+}
+
 func TestLinksShow(t *testing.T) {
 	repo := setupApprovedDocForLink(t)
 	setAgentReply(t, repo, linkReplyGood)

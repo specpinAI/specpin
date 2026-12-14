@@ -40,7 +40,7 @@ Usage:
   specpin diff <doc> [vA] [vB]             change list between two versions (default: the last two)
   specpin docs                            list every doc and its versions
   specpin doc set-parent <doc> <parent|none>  set a doc's parent, for the future doc map
-  specpin link <doc> [--path dir] [--only changed]  your agent maps requirements to Go code
+  specpin link <doc> [--path dir] [--only changed] [--allow-secrets]  map requirements to code
   specpin link <doc> --print-prompt       print the link prompt instead of running the agent
   specpin link <doc> --from <reply.json>  use a reply you got from an agent yourself
   specpin links <doc> [--k N]              show a link set's requirements, how, and symbols
@@ -822,6 +822,7 @@ func cmdLink(args []string, out, errOut io.Writer) error {
 	from := fs.String("from", "", "read the agent's reply from this file (- for stdin)")
 	timeout := fs.Duration("timeout", 5*time.Minute, "how long to wait for the agent")
 	only := fs.String("only", "", `relink only what changed since the approved link set (pass "changed")`)
+	allowSecrets := fs.Bool("allow-secrets", false, "send the prompt even if it looks like it contains a secret")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -839,13 +840,28 @@ func cmdLink(args []string, out, errOut io.Writer) error {
 	}
 	opts := link.Options{Paths: []string(paths), OnlyChanged: *only == "changed"}
 
-	if *printPrompt {
-		p, err := link.PromptFor(st, slug, opts)
+	// Code from the repo goes into this prompt, so it is scanned for
+	// likely secrets before it is ever sent or printed -- but not for
+	// --from, which sends nothing anywhere; the reply is already in hand.
+	if *from == "" {
+		promptText, err := link.PromptFor(st, slug, opts)
 		if err != nil {
 			return err
 		}
-		fmt.Fprint(out, p)
-		return nil
+		if !*allowSecrets {
+			if found := link.ScanSecrets(promptText); len(found) > 0 {
+				fmt.Fprintln(out, "This looks like it has a secret in it, so nothing was sent:")
+				for _, s := range found {
+					fmt.Fprintf(out, "  line %d: %s\n", s.Line, s.Kind)
+				}
+				fmt.Fprintln(out, "\nIf this is a false alarm, run again with --allow-secrets.")
+				return errors.New("possible secret in the prompt")
+			}
+		}
+		if *printPrompt {
+			fmt.Fprint(out, promptText)
+			return nil
+		}
 	}
 
 	commit := gitx.Head(st.Root)
