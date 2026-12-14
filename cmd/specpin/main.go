@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,12 +36,12 @@ Usage:
   specpin tag <doc> [--print-prompt]      have your agent number its requirements
   specpin tag <doc> --from <reply.json>   use a reply you got from an agent yourself
   specpin show <doc> [--v N]              list a version's requirements
-  specpin approve <doc>                   make the tagged version the baseline
+  specpin approve <doc> [--commit sha|--pick-commit]  make the tagged version the baseline
   specpin history <doc>                   one line per version, with change counts
   specpin diff <doc> [vA] [vB]             change list between two versions (default: the last two)
   specpin docs                            list every doc and its versions
   specpin doc set-parent <doc> <parent|none>  set a doc's parent, for the future doc map
-  specpin link <doc> [--path dir] [--only changed] [--allow-secrets]  map requirements to code
+  specpin link <doc> [--path dir] [--only changed] [--allow-secrets] [--commit sha|--pick-commit]  map requirements to code
   specpin link <doc> --print-prompt       print the link prompt instead of running the agent
   specpin link <doc> --from <reply.json>  use a reply you got from an agent yourself
   specpin links <doc> [--k N]              show a link set's requirements, how, and symbols
@@ -347,6 +348,68 @@ func promptFor(st *store.Store, slug string) (string, error) {
 	return tag.Prompt(d.Title, d.Kind, string(src), prev, st.IDsEverUsed(d, v.N)), nil
 }
 
+// warnUntracked prints a non-blocking note listing any untracked files
+// in root, other than .specpin/. It prints nothing on a clean tree.
+func warnUntracked(root string, out io.Writer) {
+	paths, err := gitx.Untracked(root)
+	if err != nil || len(paths) == 0 {
+		return
+	}
+	shown := paths
+	if len(shown) > 6 {
+		shown = shown[:6]
+	}
+	fmt.Fprintf(out, "Note: %d untracked file(s) aren't part of any commit yet: %s", len(paths), strings.Join(shown, ", "))
+	if len(paths) > len(shown) {
+		fmt.Fprintf(out, ", and %d more", len(paths)-len(shown))
+	}
+	fmt.Fprintln(out, ".")
+	fmt.Fprintln(out, "If any of these belong to this change, commit them first so the commit it's pinned to actually matches your code.")
+	fmt.Fprintln(out)
+}
+
+// pickCommit resolves which commit a new baseline or proposed link set
+// should be pinned to. An explicit ref always wins. Otherwise, it warns
+// about any untracked files, then -- only when interactive is set,
+// which happens only for an explicit --pick-commit flag, never by
+// guessing from the environment -- offers a short list of recent
+// commits to choose from, read from in. HEAD is the default either way,
+// so a plain `approve` or `link` with neither flag never reads from in
+// and behaves exactly as before.
+func pickCommit(root, explicit string, interactive bool, in io.Reader, out io.Writer) (string, error) {
+	if explicit != "" {
+		return gitx.ResolveCommit(root, explicit)
+	}
+	warnUntracked(root, out)
+	head := gitx.Head(root)
+	if !interactive {
+		return head, nil
+	}
+	commits, err := gitx.RecentCommits(root, 8)
+	if err != nil || len(commits) == 0 {
+		return head, nil
+	}
+	fmt.Fprintln(out, "Which commit should this be pinned to?")
+	for i, c := range commits {
+		marker := "  "
+		if c.SHA == head {
+			marker = "->"
+		}
+		fmt.Fprintf(out, "%s %d) %s  %s  %s\n", marker, i+1, c.Short(), c.Date, c.Subject)
+	}
+	fmt.Fprintf(out, "Pick a number, or press Enter for HEAD (%s): ", head[:min(7, len(head))])
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return head, nil
+	}
+	n, err := strconv.Atoi(line)
+	if err != nil || n < 1 || n > len(commits) {
+		return "", fmt.Errorf("%q is not one of the numbers shown", line)
+	}
+	return commits[n-1].SHA, nil
+}
+
 func displayName(n string) string {
 	switch n {
 	case "claude":
@@ -495,6 +558,8 @@ func cmdApprove(args []string, out io.Writer) error {
 	acceptRenumbers := fs.Bool("accept-renumbers", false, "approve even though a requirement looks renumbered rather than kept stable")
 	dirty := fs.Bool("dirty", false, "approve even though the work tree has uncommitted changes")
 	links := fs.Bool("links", false, "approve the latest proposed link set instead of a doc version")
+	commitFlag := fs.String("commit", "", "pin the baseline to this commit instead of HEAD")
+	pickCommitFlag := fs.Bool("pick-commit", false, "show recent commits and choose one instead of using HEAD")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -508,6 +573,7 @@ func cmdApprove(args []string, out io.Writer) error {
 	}
 
 	if *links {
+		warnUntracked(st.Root, out)
 		ls, err := link.ApproveLinks(st, pos[0], *dirty, now())
 		if err != nil {
 			return err
@@ -516,7 +582,10 @@ func cmdApprove(args []string, out io.Writer) error {
 		return nil
 	}
 
-	commit := gitx.Head(st.Root)
+	commit, err := pickCommit(st.Root, *commitFlag, *pickCommitFlag, os.Stdin, out)
+	if err != nil {
+		return err
+	}
 	v, err := tag.Approve(st, pos[0], commit, *acceptRenumbers, *dirty, now())
 	if err != nil {
 		return err
@@ -823,6 +892,8 @@ func cmdLink(args []string, out, errOut io.Writer) error {
 	timeout := fs.Duration("timeout", 5*time.Minute, "how long to wait for the agent")
 	only := fs.String("only", "", `relink only what changed since the approved link set (pass "changed")`)
 	allowSecrets := fs.Bool("allow-secrets", false, "send the prompt even if it looks like it contains a secret")
+	commitFlag := fs.String("commit", "", "pin the proposed link set to this commit instead of HEAD")
+	pickCommitFlag := fs.Bool("pick-commit", false, "show recent commits and choose one instead of using HEAD")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -864,7 +935,10 @@ func cmdLink(args []string, out, errOut io.Writer) error {
 		}
 	}
 
-	commit := gitx.Head(st.Root)
+	commit, err := pickCommit(st.Root, *commitFlag, *pickCommitFlag, os.Stdin, out)
+	if err != nil {
+		return err
+	}
 
 	var res *link.Result
 	if *from != "" {

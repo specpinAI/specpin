@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"specpin.dev/specpin/internal/agent/agenttest"
+	"specpin.dev/specpin/internal/gitx"
 	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/testrepo"
 )
@@ -221,6 +222,24 @@ func TestAllowSecretsFlag(t *testing.T) {
 	out.Reset()
 	if err := run([]string{"link", "doc", "--allow-secrets"}, &out, &out); err != nil {
 		t.Fatalf("--allow-secrets should let it through: %v\n%s", err, out.String())
+	}
+}
+
+func TestLinkCommitFlagPinsToChosenCommit(t *testing.T) {
+	repo := setupApprovedDocForLink(t)
+	older := gitx.Head(repo.Dir)
+	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\treturn len(code) == 6\n}\n\n// v2\n")
+	repo.Commit("second")
+	setAgentReply(t, repo, linkReplyGood)
+
+	mustRun(t, "link", "doc", "--commit", older)
+
+	data, err := os.ReadFile(filepath.Join(repo.Dir, ".specpin", "docs", "doc", "doc.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), older) {
+		t.Fatalf("the proposed link set should be pinned to %s, got:\n%s", older, data)
 	}
 }
 

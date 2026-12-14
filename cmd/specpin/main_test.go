@@ -256,6 +256,113 @@ func TestApproveDirtyFlagRecords(t *testing.T) {
 	checkGolden(t, "approve_dirty_flag_show", sh("show", "doc"))
 }
 
+func setupTaggedDoc(t *testing.T, repo *testrepo.Repo) func(args ...string) string {
+	t.Helper()
+	repo.Chdir(t)
+	now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }
+
+	sh := func(args ...string) string {
+		t.Helper()
+		var out, errb bytes.Buffer
+		if err := run(args, &out, &errb); err != nil {
+			t.Fatalf("specpin %v: %v\n%s%s", args, err, out.String(), errb.String())
+		}
+		return out.String()
+	}
+	sh("init")
+
+	cfgPath := filepath.Join(repo.Dir, ".specpin", "config.json")
+	var cfg map[string]any
+	b, _ := os.ReadFile(cfgPath)
+	json.Unmarshal(b, &cfg)
+	reply := `{"requirements":[{"id":"O-1","kind":"outcome","text":"A customer can sign in with a 6-digit code.","quote":"A customer can sign in with a 6-digit code"}]}`
+	cfg["agent"] = map[string]any{"name": "claude", "command": agenttest.Command(t, reply)}
+	b, _ = json.Marshal(cfg)
+	os.WriteFile(cfgPath, b, 0o644)
+
+	doc := filepath.Join(t.TempDir(), "doc.md")
+	os.WriteFile(doc, []byte("# Doc\n\n- A customer can sign in with a 6-digit code.\n"), 0o644)
+	sh("import", doc)
+	sh("tag", "doc")
+	return sh
+}
+
+func TestApproveWarnsOnUntrackedFiles(t *testing.T) {
+	repo := testrepo.New(t)
+	repo.SetConfig("user.name", "Aashish")
+	repo.Write("main.go", "package main\n")
+	repo.Commit("first")
+	sh := setupTaggedDoc(t, repo)
+
+	if err := os.WriteFile(filepath.Join(repo.Dir, "scratch.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := sh("approve", "doc")
+	if !strings.Contains(out, "scratch.go") || !strings.Contains(out, "untracked") {
+		t.Fatalf("expected an untracked-file warning naming scratch.go:\n%s", out)
+	}
+	if !strings.Contains(out, "doc v1 is now the baseline") {
+		t.Fatalf("an untracked file should warn, not block, approval:\n%s", out)
+	}
+}
+
+func TestApproveCommitFlagPinsToChosenCommit(t *testing.T) {
+	repo := testrepo.New(t)
+	repo.SetConfig("user.name", "Aashish")
+	repo.Write("main.go", "package main\n")
+	older := repo.Commit("first")
+	sh := setupTaggedDoc(t, repo)
+	repo.Write("main.go", "package main\n// v2\n")
+	repo.Commit("second")
+
+	sh("approve", "doc", "--commit", older)
+
+	docJSON, err := os.ReadFile(filepath.Join(repo.Dir, ".specpin", "docs", "doc", "doc.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(docJSON), older) {
+		t.Fatalf("baseline should be pinned to %s, got:\n%s", older, docJSON)
+	}
+}
+
+func TestApprovePickCommitChoosesFromList(t *testing.T) {
+	repo := testrepo.New(t)
+	repo.SetConfig("user.name", "Aashish")
+	repo.Write("main.go", "package main\n")
+	older := repo.Commit("first")
+	sh := setupTaggedDoc(t, repo)
+	repo.Write("main.go", "package main\n// v2\n")
+	newer := repo.Commit("second")
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdin := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = oldStdin }()
+	go func() {
+		// commits are listed most-recent-first, so "2" is the older commit.
+		w.Write([]byte("2\n"))
+		w.Close()
+	}()
+
+	out := sh("approve", "doc", "--pick-commit")
+	if !strings.Contains(out, newer[:7]) {
+		t.Fatalf("expected the list to show the newer commit %s:\n%s", newer, out)
+	}
+
+	docJSON, err := os.ReadFile(filepath.Join(repo.Dir, ".specpin", "docs", "doc", "doc.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(docJSON), older) {
+		t.Fatalf("picking \"2\" should pin to the older commit %s, got:\n%s", older, docJSON)
+	}
+}
+
 // setupThreeVersionDoc builds a doc with v1 and v2 approved and v3 a
 // tagged (unapproved) draft, for history and diff to exercise:
 //

@@ -111,6 +111,90 @@ func TestListAndShowFileAt(t *testing.T) {
 	}
 }
 
+func TestUntrackedListsNewFiles(t *testing.T) {
+	r := testrepo.New(t)
+	r.Write("main.go", "package main\n")
+	r.Commit("first")
+
+	if got, err := Untracked(r.Dir); err != nil || len(got) != 0 {
+		t.Fatalf("clean tree: got %v, err %v", got, err)
+	}
+
+	r.Write("scratch.txt", "notes")
+	got, err := Untracked(r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "scratch.txt" {
+		t.Fatalf("got %v, want [scratch.txt]", got)
+	}
+}
+
+func TestUntrackedIgnoresSpecpinDir(t *testing.T) {
+	r := testrepo.New(t)
+	r.Write("main.go", "package main\n")
+	r.Commit("first")
+
+	if err := os.MkdirAll(filepath.Join(r.Dir, ".specpin", "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.Dir, ".specpin", "docs", "doc.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Untracked(r.Dir)
+	if err != nil || len(got) != 0 {
+		t.Fatalf(".specpin should not count: got %v, err %v", got, err)
+	}
+}
+
+func TestRecentCommitsMostRecentFirst(t *testing.T) {
+	r := testrepo.New(t)
+	r.Write("main.go", "package main\n")
+	first := r.Commit("first")
+	r.Write("main.go", "package main\n// v2\n")
+	second := r.Commit("second")
+
+	commits, err := RecentCommits(r.Dir, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commits) != 2 || commits[0].SHA != second || commits[1].SHA != first {
+		t.Fatalf("got %+v", commits)
+	}
+	if commits[0].Subject != "second" || commits[1].Subject != "first" {
+		t.Fatalf("got %+v", commits)
+	}
+}
+
+func TestRecentCommitsEmptyRepo(t *testing.T) {
+	r := testrepo.New(t)
+	commits, err := RecentCommits(r.Dir, 10)
+	if err != nil || commits != nil {
+		t.Fatalf("got %v, %v", commits, err)
+	}
+}
+
+func TestResolveCommitAcceptsShortSHA(t *testing.T) {
+	r := testrepo.New(t)
+	r.Write("main.go", "package main\n")
+	full := r.Commit("first")
+
+	got, err := ResolveCommit(r.Dir, full[:7])
+	if err != nil || got != full {
+		t.Fatalf("got %q, %v, want %q", got, err, full)
+	}
+}
+
+func TestResolveCommitRejectsBadRef(t *testing.T) {
+	r := testrepo.New(t)
+	r.Write("main.go", "package main\n")
+	r.Commit("first")
+
+	if _, err := ResolveCommit(r.Dir, "not-a-real-ref"); err == nil {
+		t.Fatal("want an error for a ref that doesn't exist")
+	}
+}
+
 func TestDirtyIgnoresSpecpinDir(t *testing.T) {
 	r := testrepo.New(t)
 	r.Write("main.go", "package main\n")

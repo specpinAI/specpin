@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -105,6 +106,83 @@ func Dirty(root string) (bool, error) {
 func isSpecpinPath(path string) bool {
 	path = strings.Trim(path, `"`)
 	return path == ".specpin" || strings.HasPrefix(path, ".specpin/")
+}
+
+// Untracked lists paths (other than .specpin/) that git does not track
+// at all, repo-relative with forward slashes. Unlike Dirty, it does not
+// ignore these: a caller that is about to pin something (a baseline, a
+// link set) to a commit uses this to warn when that commit may not be
+// the whole story.
+func Untracked(root string) ([]string, error) {
+	out, err := runRaw(root, "status", "--porcelain", "--untracked-files=normal")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if !strings.HasPrefix(line, "??") || len(line) < 4 {
+			continue
+		}
+		path := strings.Trim(strings.TrimSpace(line[3:]), `"`)
+		if isSpecpinPath(path) {
+			continue
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
+// Commit is one entry from RecentCommits: enough to show a person which
+// commit is which.
+type Commit struct {
+	SHA     string
+	Date    string
+	Subject string
+}
+
+// Short returns SHA's first 7 characters, the usual short form.
+func (c Commit) Short() string {
+	if len(c.SHA) > 7 {
+		return c.SHA[:7]
+	}
+	return c.SHA
+}
+
+// RecentCommits returns up to n commits reachable from HEAD, most
+// recent first. It returns nil, not an error, when the repo has no
+// commits yet.
+func RecentCommits(root string, n int) ([]Commit, error) {
+	out, err := run(root, "log", "-n", strconv.Itoa(n), "--date=short", "--pretty=format:%H%x1f%ad%x1f%s")
+	if err != nil {
+		if Head(root) == "" {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if out == "" {
+		return nil, nil
+	}
+	var commits []Commit
+	for _, line := range strings.Split(out, "\n") {
+		parts := strings.SplitN(line, "\x1f", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		commits = append(commits, Commit{SHA: parts[0], Date: parts[1], Subject: parts[2]})
+	}
+	return commits, nil
+}
+
+// ResolveCommit resolves ref (a full or short SHA, a branch, a tag, ...)
+// to a full commit SHA, or a plain-English error if ref is not a commit
+// in this repo.
+func ResolveCommit(root, ref string) (string, error) {
+	out, err := run(root, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("%q is not a commit in this repo", ref)
+	}
+	return out, nil
 }
 
 // ListFilesAt lists every file that existed at commit, repo-relative with
