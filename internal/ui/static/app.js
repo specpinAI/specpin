@@ -600,6 +600,11 @@
         var baseline = versions.find(function (x) { return x.status === "approved"; });
         if (baseline) {
           baselineLine = '<div class="base-bar">Baseline is v' + baseline.v + (baseline.approved_by ? " by " + esc(baseline.approved_by) : "") + ".</div>";
+        } else {
+          baselineLine = '<div class="empty-state">No approved version yet. Tag it, then run <code>specpin approve ' + esc(slug) + '</code>.</div>';
+        }
+        if (baseline && !(doc.linksets || []).length) {
+          baselineLine += '<div class="empty-state">Not linked to code yet. Run <code>specpin link ' + esc(slug) + '</code>.</div>';
         }
 
         var actions = "";
@@ -858,7 +863,7 @@
     }).then(function (ex) {
       var linkSetLine = ex.link_set_k
         ? "Link set l" + ex.link_set_k + " (" + esc(ex.link_set_status) + ")"
-        : "No approved link set yet.";
+        : "No approved link set yet. Run <code>specpin link " + esc(ex.doc) + "</code>.";
       setView(
         '<div class="crumbs"><a href="#docs">Docs</a> / <a href="#docs/' + encodeURIComponent(slug) + '">' + esc(ex.title) + "</a> / Implementation spec</div>" +
         '<div class="today-header"><h1>' + esc(ex.title) + "</h1></div>" +
