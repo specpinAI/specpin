@@ -98,9 +98,15 @@ func TestNewDocVersionMakesLinksStale(t *testing.T) {
 	if len(stale) != 2 {
 		t.Fatalf("got %v", stale)
 	}
-	for _, id := range stale {
-		if !want[id] {
-			t.Errorf("unexpected stale ID %q", id)
+	for _, n := range stale {
+		if !want[n.ID] {
+			t.Errorf("unexpected stale ID %q", n.ID)
+		}
+		if n.ID == "O-1" && n.Kind != "changed" {
+			t.Errorf("O-1 should be kind \"changed\", got %q", n.Kind)
+		}
+		if n.ID == "O-2" && n.Kind != "added" {
+			t.Errorf("O-2 should be kind \"added\", got %q", n.Kind)
 		}
 	}
 }

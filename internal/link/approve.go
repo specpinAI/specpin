@@ -49,12 +49,19 @@ func ApproveLinks(st *store.Store, slug string, allowDirty bool, now time.Time) 
 	return ls, nil
 }
 
-// StaleRequirements returns the IDs of baseline requirements that
-// changed or were newly added since the doc's approved link set was
-// made, and so need `specpin link <doc> --only changed` before the link
-// set can be trusted again. Returns nil if there is no approved link
-// set, or if nothing has changed against it.
-func StaleRequirements(st *store.Store, slug string) ([]string, error) {
+// RelinkNeed is one requirement that needs `specpin link <doc> --only
+// changed` before its link set can be trusted again: Kind is
+// "changed" or "added", the same two kinds tag.Diff reports.
+type RelinkNeed struct {
+	ID   string
+	Kind string
+}
+
+// StaleRequirements returns the baseline requirements that changed or
+// were newly added since the doc's approved link set was made.
+// Returns nil if there is no approved link set, or if nothing has
+// changed against it.
+func StaleRequirements(st *store.Store, slug string) ([]RelinkNeed, error) {
 	d, err := st.Doc(slug)
 	if err != nil {
 		return nil, err
@@ -72,10 +79,10 @@ func StaleRequirements(st *store.Store, slug string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var stale []string
+	var stale []RelinkNeed
 	for _, c := range tag.Diff(oldReqs, curReqs) {
 		if c.Kind == "changed" || c.Kind == "added" {
-			stale = append(stale, c.New.ID)
+			stale = append(stale, RelinkNeed{ID: c.New.ID, Kind: c.Kind})
 		}
 	}
 	return stale, nil

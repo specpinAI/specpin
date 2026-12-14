@@ -293,6 +293,129 @@ func TestHookCLI(t *testing.T) {
 	}
 }
 
+func TestApproveNewVersionReportsRelinkNeeds(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+
+	setAgentReply(t, repo, `{"requirements":[
+		{"id":"O-1","kind":"outcome","text":"A code is 6 digits and can be checked quickly.","quote":"A code is 6 digits and can be checked quickly."},
+		{"id":"O-2","kind":"outcome","text":"A code can expire.","quote":"A code can expire."}
+	]}`)
+	docV2 := filepath.Join(t.TempDir(), "doc-v2.md")
+	os.WriteFile(docV2, []byte("# Doc\n\n- A code is 6 digits and can be checked quickly.\n- A code can expire.\n"), 0o644)
+	mustRun(t, "import", docV2, "--doc", "doc")
+	mustRun(t, "tag", "doc")
+
+	out := mustRun(t, "approve", "doc")
+	if !strings.Contains(out, "O-1 (changed)") || !strings.Contains(out, "O-2 (new)") {
+		t.Fatalf("expected both relink needs reported:\n%s", out)
+	}
+	if !strings.Contains(out, "specpin link doc --only changed") {
+		t.Fatalf("expected the exact command to run next:\n%s", out)
+	}
+}
+
+func TestRemovedRequirementDroppedFromVerify(t *testing.T) {
+	repo := setupApprovedDocForLink(t)
+	setAgentReply(t, repo, `{"requirements":[
+		{"id":"O-1","kind":"outcome","text":"A code is 6 digits and can be verified.","quote":"A code is 6 digits and can be verified."},
+		{"id":"O-2","kind":"outcome","text":"A code can expire.","quote":"A code can expire."}
+	]}`)
+	docBoth := filepath.Join(t.TempDir(), "doc-both.md")
+	os.WriteFile(docBoth, []byte("# Doc\n\n- A code is 6 digits and can be verified.\n- A code can expire.\n"), 0o644)
+	mustRun(t, "import", docBoth, "--doc", "doc")
+	mustRun(t, "tag", "doc")
+	mustRun(t, "approve", "doc")
+
+	setAgentReply(t, repo, `{"items":[
+		{"req":"O-1","status":"implemented","how":"Checks that a code is 6 digits long.","symbols":[{"id":"x/otp.Verify","role":"implements"}]},
+		{"req":"O-2","status":"not_implemented","how":"Nothing expires a code yet.","symbols":[]}
+	]}`)
+	mustRun(t, "link", "doc")
+	mustRun(t, "approve", "doc", "--links")
+
+	// v3 drops O-2 entirely.
+	setAgentReply(t, repo, `{"requirements":[{"id":"O-1","kind":"outcome","text":"A code is 6 digits and can be verified.","quote":"A code is 6 digits and can be verified."}]}`)
+	docV3 := filepath.Join(t.TempDir(), "doc-v3.md")
+	os.WriteFile(docV3, []byte("# Doc\n\n- A code is 6 digits and can be verified.\n"), 0o644)
+	mustRun(t, "import", docV3, "--doc", "doc")
+	mustRun(t, "tag", "doc")
+	mustRun(t, "approve", "doc")
+
+	out, err := runVerify(t)
+	if err != nil {
+		t.Fatalf("a clean, fully-relinked doc should not need attention: %v", err)
+	}
+	if strings.Contains(out, "O-2") {
+		t.Fatalf("a removed requirement should never appear in verify again:\n%s", out)
+	}
+}
+
+// TestFullDocVersionCycle runs the full v1 -> v2 cycle D9 describes:
+// import, tag, approve, link, approve links, a code change, verify,
+// ack, a new doc version, tag, approve, link --only changed, approve
+// links, verify clean again.
+func TestFullDocVersionCycle(t *testing.T) {
+	repo := setupApprovedDocForLink(t) // v1 imported, tagged, approved
+	setAgentReply(t, repo, linkReplyGood)
+	mustRun(t, "link", "doc")
+	mustRun(t, "approve", "doc", "--links")
+
+	if _, err := runVerify(t); err != nil {
+		t.Fatalf("freshly linked doc should be clean: %v", err)
+	}
+
+	// A code change: Verify now accepts 8-digit codes.
+	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\treturn len(code) == 8\n}\n")
+	repo.Commit("widen the code to 8 digits")
+
+	if _, err := runVerify(t); !errors.Is(err, errNeedsAttention) {
+		t.Fatal("the widened code should be reported as changed")
+	}
+
+	if err := run([]string{"ack", "doc", "O-1", "--note", "intentionally widened"}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runVerify(t); err != nil {
+		t.Fatalf("acking the change should go clean: %v", err)
+	}
+
+	// A new doc version: O-1's wording changes, O-2 is added.
+	setAgentReply(t, repo, `{"requirements":[
+		{"id":"O-1","kind":"outcome","text":"A code is 6 to 8 digits and can be verified.","quote":"A code is 6 to 8 digits and can be verified."},
+		{"id":"O-2","kind":"outcome","text":"A code can expire.","quote":"A code can expire."}
+	]}`)
+	docV2 := filepath.Join(t.TempDir(), "doc-v2.md")
+	os.WriteFile(docV2, []byte("# Doc\n\n- A code is 6 to 8 digits and can be verified.\n- A code can expire.\n"), 0o644)
+	mustRun(t, "import", docV2, "--doc", "doc")
+	mustRun(t, "tag", "doc")
+
+	approveOut := mustRun(t, "approve", "doc")
+	if !strings.Contains(approveOut, "O-1 (changed)") || !strings.Contains(approveOut, "O-2 (new)") {
+		t.Fatalf("got %s", approveOut)
+	}
+
+	if _, err := runVerify(t); !errors.Is(err, errNeedsAttention) {
+		t.Fatal("the new doc version should be reported as stale/unlinked until relinked")
+	}
+
+	// O-1's wording changed (even though its already-acked code did
+	// not), so --only changed sends it again too, alongside new O-2.
+	setAgentReply(t, repo, `{"items":[
+		{"req":"O-1","status":"implemented","how":"Checks that a code is 6 to 8 digits long.","symbols":[{"id":"x/otp.Verify","role":"implements"}]},
+		{"req":"O-2","status":"not_implemented","how":"Nothing expires a code yet.","symbols":[]}
+	]}`)
+	mustRun(t, "link", "doc", "--only", "changed")
+	mustRun(t, "approve", "doc", "--links")
+
+	out, err := runVerify(t)
+	if err != nil {
+		t.Fatalf("after relinking O-1 and O-2, only O-2's honest not_implemented should remain, which does not need attention: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "not linked") {
+		t.Fatalf("O-2 should still show as not linked (it is not_implemented): got %s", out)
+	}
+}
+
 func TestVerifyGoldenAllClean(t *testing.T) {
 	setupVerifiedDoc(t)
 	out, err := runVerify(t)

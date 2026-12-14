@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -627,6 +628,27 @@ func cmdApprove(args []string, out io.Writer) error {
 		fmt.Fprintf(out, " The code was at commit %s.", commit[:7])
 	}
 	fmt.Fprintln(out)
+
+	needs, err := link.StaleRequirements(st, pos[0])
+	if err != nil {
+		return err
+	}
+	if len(needs) > 0 {
+		sort.Slice(needs, func(i, j int) bool { return needs[i].ID < needs[j].ID })
+		var parts []string
+		for _, n := range needs {
+			label := n.Kind
+			if label == "added" {
+				label = "new"
+			}
+			parts = append(parts, fmt.Sprintf("%s (%s)", n.ID, label))
+		}
+		noun := "requirement needs"
+		if len(needs) > 1 {
+			noun = "requirements need"
+		}
+		fmt.Fprintf(out, "%d %s linking again: %s. Run `specpin link %s --only changed`.\n", len(needs), noun, strings.Join(parts, ", "), pos[0])
+	}
 	return nil
 }
 
