@@ -272,6 +272,9 @@ func printDocRequirements(out io.Writer, d drift.DocReport) {
 		if (r.State == drift.ReqPartial || r.State == drift.ReqNotImplemented) && r.How != "" {
 			fmt.Fprintf(out, "      %s\n", r.How)
 		}
+		if r.RelinkHint {
+			fmt.Fprintf(out, "      code near this changed since it was linked; run `specpin link %s --only changed` to check if it's done now\n", d.Doc)
+		}
 		if e := r.Explanation; e != nil {
 			cached := ""
 			if e.Cached {

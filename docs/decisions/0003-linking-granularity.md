@@ -278,3 +278,45 @@ only; a statement-indexed range can still shift (over-flag, never
 under-flag) if a whole new statement is inserted earlier in the same
 function, though comments/blank lines/reformatting can no longer cause that.
 A bad `sub_stmts` is never fatal to the rest of a reply.
+
+## Round 3: a second, independent repo (G7)
+
+The user re-tested again, this time against a from-scratch 4-file cart/
+checkout Go module (not auth-engine), specifically to check the fix
+generalizes rather than being tuned to one fixture. Result: same strengths,
+same one remaining weakness reported -- a comment in `Apply` still produced
+false alarms, "the same line-shift issue as in auth."
+
+Checked directly, not assumed: I built an independent cart/checkout-style
+module from scratch, linked two requirements to different statements of one
+function (mirroring the report), and stress-tested harder than the
+report's single comment line -- a doc comment, blank lines, and inline
+comments scattered before, between and after *both* sub-ranges. Result:
+clean, on the code already pushed for G6. A real edit on top of all those
+comments was still caught, with blame pointing at the real commit. This
+points to the report having run against code from just before G6 landed,
+not a second bug; re-confirm after a fresh pull if it still reproduces.
+
+Three further findings, acted on where tractable:
+
+1. **A cross-cutting rule has no symbol to link to.** "No floating point
+   anywhere" was linked to only two functions and stayed quiet when a third,
+   unlinked function started using float math. Real, and not fixable within
+   symbol-linking at all -- there is no single right symbol for a property
+   of the *whole codebase*. Left open; a repo-wide pattern/invariant check
+   would be a different mechanism entirely, not a sub-range problem.
+2. **A closed `not_implemented` gap isn't noticed.** Fixed: `ReqReport`
+   gains `RelinkHint`, set when a sibling requirement's linked file changed
+   since the doc's link set was approved (`gitx.ChangedFiles` between the
+   link set's commit and HEAD) -- the closest available signal, since a
+   `not_implemented` requirement has no symbols of its own to notice drift
+   with. Surfaced in `specpin verify`'s output and the UI, naming the exact
+   command to run. Verified against a real scratch repo: implementing a
+   previously-`not_implemented` shipping-GST requirement in the same file
+   as its sibling produced the hint; relinking and approving cleared it.
+3. **Small guard edits in a shared helper flag several requirements.** Not a
+   new mechanism bug -- the same "whole-function noise" already accepted as
+   by-design, just from an agent that didn't narrow aggressively enough.
+   Nudged the link prompt (rule 8) to explicitly call out the shared-helper
+   shape (several requirements, one function, each caring about a different
+   check) as a case to use `sub_stmts` for.

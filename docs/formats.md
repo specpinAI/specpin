@@ -224,6 +224,17 @@ not 10") is written down; unlike `explanation`, which only exists for
 `changed`/`moved` and describes drift since linking, `how` describes
 the link as made and can go stale the moment the code changes again.
 
+`relink_hint` is `true` only for a `not_implemented` requirement, when
+a file any sibling requirement in the same doc is linked to has changed
+since the doc's own link set was approved. A `not_implemented`
+requirement has no symbols of its own to notice drift with (that is
+the whole reason it needs a human to relink it in the first place), so
+nothing flags it on its own the moment the gap actually gets closed;
+this is the closest available signal that nearby code moved on and a
+relink (`specpin link <doc> --only changed`) might turn up something
+new. It is not a guarantee the gap is closed, only a hint worth
+checking.
+
 Requirement `state`: `ok`, `partial` (link status `partial`: the
 agent found the code only partly carries this, whether or not the
 linked code has changed since), `not_implemented` (link status

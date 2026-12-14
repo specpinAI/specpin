@@ -80,6 +80,9 @@
       ? '<span class="mono">' + esc(sym.file) + ":" + symLine + "</span>" +
         (commit && commit.sha ? ", changed in <span class=\"mono\">" + esc(commit.sha.slice(0, 7)) + "</span> by " + esc(commit.author) : "")
       : "no linked symbol";
+    if (req.relink_hint) {
+      meta += ' &mdash; code near this changed since it was linked; run <code>specpin link ' + esc(doc.doc) + ' --only changed</code> to check if it’s done now';
+    }
 
     return (
       '<div class="card" data-doc="' + esc(doc.doc) + '" data-req="' + esc(req.id) + '">' +
@@ -780,6 +783,9 @@
     setView(
       '<div class="crumbs"><a href="#docs/' + esc(slug) + '">' + esc(docRep.title) + "</a> / " + esc(req.id) + "</div>" +
       "<h1>" + esc(req.id) + " &middot; " + esc(req.state) + "</h1>" +
+      (req.relink_hint
+        ? '<p class="subtitle">Code near this changed since it was linked; run <code>specpin link ' + esc(slug) + ' --only changed</code> to check if it’s done now.</p>'
+        : "") +
       '<div class="card">' + decideHTML + "</div>" +
       "<h2>Commits</h2><ul class=\"commit-list\">" + (commitItems.join("") || "<li>No commits recorded.</li>") + "</ul>" +
       '<h2>Code</h2><div id="code-diff" class="card">Loading…</div>' +

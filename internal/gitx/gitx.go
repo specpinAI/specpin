@@ -298,6 +298,20 @@ func ListFilesAt(root, commit string) ([]string, error) {
 	return strings.Split(out, "\n"), nil
 }
 
+// ChangedFiles returns the repo-relative paths (forward slashes) that
+// differ between from and to -- either may be a commit or a ref like
+// "HEAD".
+func ChangedFiles(root, from, to string) ([]string, error) {
+	out, err := run(root, "diff", "--name-only", from, to)
+	if err != nil {
+		return nil, err
+	}
+	if out == "" {
+		return nil, nil
+	}
+	return strings.Split(out, "\n"), nil
+}
+
 // ShowFileAt returns path's content as it was at commit.
 func ShowFileAt(root, commit, path string) ([]byte, error) {
 	out, err := runRaw(root, "show", commit+":"+path)

@@ -116,6 +116,14 @@ type ReqReport struct {
 	// requirement and it has neither been acked since nor reverted to
 	// ok on its own (D7). nil otherwise.
 	FixRequestedAt *time.Time `json:"fix_requested_at,omitempty"`
+	// RelinkHint is true for a ReqNotImplemented requirement when a
+	// file a sibling requirement in the same doc is linked to has
+	// changed since this doc's link set was approved -- a
+	// not_implemented requirement has no symbols of its own to notice
+	// drift with, so nothing flags it when the gap gets closed; this
+	// is the closest available signal that nearby code moved on and a
+	// relink might be worth checking. Never set for any other state.
+	RelinkHint bool `json:"relink_hint,omitempty"`
 }
 
 // DocReport is one doc's drift state. LinkSet is 0 when the doc has no
@@ -191,6 +199,10 @@ func Verify(st *store.Store, root string) (*Report, error) {
 	return rep, nil
 }
 
+// fillBlame fills each changed/moved/missing symbol's commits, and
+// sets RelinkHint on any not_implemented requirement in dr when a
+// sibling requirement's linked file has changed since this doc's link
+// set was approved.
 func fillBlame(st *store.Store, root string, dr *DocReport) error {
 	d, err := st.Doc(dr.Doc)
 	if err != nil {
@@ -200,9 +212,18 @@ func fillBlame(st *store.Store, root string, dr *DocReport) error {
 	if ls == nil || ls.Commit == "" {
 		return nil
 	}
+	linkedFiles := map[string]bool{}
+	hasNotImplemented := false
 	for ri := range dr.Requirements {
-		for si := range dr.Requirements[ri].Symbols {
-			sym := &dr.Requirements[ri].Symbols[si]
+		req := &dr.Requirements[ri]
+		if req.State == ReqNotImplemented {
+			hasNotImplemented = true
+		}
+		for si := range req.Symbols {
+			sym := &req.Symbols[si]
+			if sym.File != "" {
+				linkedFiles[sym.File] = true
+			}
 			if sym.State == SymOK || sym.File == "" {
 				continue
 			}
@@ -218,6 +239,27 @@ func fillBlame(st *store.Store, root string, dr *DocReport) error {
 				return err
 			}
 			sym.Commits = commits
+		}
+	}
+
+	if hasNotImplemented && len(linkedFiles) > 0 {
+		changed, err := gitx.ChangedFiles(root, ls.Commit, "HEAD")
+		if err != nil {
+			return err
+		}
+		anyLinkedFileChanged := false
+		for _, f := range changed {
+			if linkedFiles[f] {
+				anyLinkedFileChanged = true
+				break
+			}
+		}
+		if anyLinkedFileChanged {
+			for ri := range dr.Requirements {
+				if dr.Requirements[ri].State == ReqNotImplemented {
+					dr.Requirements[ri].RelinkHint = true
+				}
+			}
 		}
 	}
 	return nil

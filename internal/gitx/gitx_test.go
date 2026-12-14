@@ -111,6 +111,45 @@ func TestListAndShowFileAt(t *testing.T) {
 	}
 }
 
+func TestChangedFiles(t *testing.T) {
+	r := testrepo.New(t)
+	r.Write("a.go", "package a\n")
+	r.Write("sub/b.go", "package sub\n")
+	old := r.Commit("first")
+
+	r.Write("a.go", "package a\n\nconst X = 1\n") // changed
+	r.Write("c.go", "package a\n")                // added
+	r.Commit("second")
+
+	files, err := ChangedFiles(r.Dir, old, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"a.go": true, "c.go": true}
+	if len(files) != len(want) {
+		t.Fatalf("got %v", files)
+	}
+	for _, f := range files {
+		if !want[f] {
+			t.Errorf("unexpected changed file %q", f)
+		}
+	}
+}
+
+func TestChangedFilesNoneWhenIdentical(t *testing.T) {
+	r := testrepo.New(t)
+	r.Write("a.go", "package a\n")
+	commit := r.Commit("first")
+
+	files, err := ChangedFiles(r.Dir, commit, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("got %v, want none", files)
+	}
+}
+
 func TestUntrackedListsNewFiles(t *testing.T) {
 	r := testrepo.New(t)
 	r.Write("main.go", "package main\n")
