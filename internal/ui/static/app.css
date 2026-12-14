@@ -304,3 +304,131 @@ tr:last-child td {
   color: var(--text-muted);
   border: 1px solid var(--border);
 }
+
+td a {
+  color: var(--navy);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+td a:hover {
+  text-decoration: underline;
+}
+
+/* --- docs / doc detail --- */
+
+.crumbs {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+}
+
+.crumbs a {
+  color: var(--text-muted);
+  text-decoration: underline;
+}
+
+.base-bar {
+  background: var(--cyan-dim);
+  color: var(--cyan-text);
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 16px;
+  display: inline-block;
+}
+
+.doc-layout {
+  display: grid;
+  grid-template-columns: 1fr 280px;
+  gap: 16px;
+  align-items: start;
+}
+
+.doc-source pre {
+  font-family: var(--font-sans);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 14px;
+  line-height: 1.6;
+  margin: 0;
+}
+
+.doc-source mark {
+  background: var(--cyan-dim);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.req-id {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--cyan-text);
+  background: var(--cyan-dim);
+  border-radius: 4px;
+  padding: 1px 4px;
+  margin-right: 3px;
+  vertical-align: 2px;
+}
+
+.version-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+}
+
+.version-list li {
+  border-bottom: 1px solid var(--border);
+}
+
+.version-list li:last-child {
+  border-bottom: none;
+}
+
+.version-list a {
+  display: block;
+  padding: 8px 4px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.version-list a:hover {
+  color: var(--navy);
+}
+
+.version-list a.active {
+  font-weight: 700;
+  color: var(--navy);
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-bottom: 12px;
+  cursor: pointer;
+}
+
+.change-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+}
+
+.change-list li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  line-height: 1.5;
+}
+
+.change-list li:last-child {
+  border-bottom: none;
+}

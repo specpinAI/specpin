@@ -98,7 +98,7 @@
       if (d.latest_status) draft += '<span class="tag">v' + d.latest + " " + esc(d.latest_status) + "</span> ";
       if (d.link_set_status) draft += '<span class="tag">l' + d.link_set_k + " " + esc(d.link_set_status) + "</span>";
       return (
-        "<tr><td>" + esc(d.title) + "</td><td>" + baseline + "</td><td>" + d.requirement_count +
+        '<tr><td><a href="#docs/' + esc(d.slug) + '">' + esc(d.title) + "</a></td><td>" + baseline + "</td><td>" + d.requirement_count +
         "</td><td>" + (draft || "&ndash;") + "</td></tr>"
       );
     }).join("");
@@ -203,6 +203,290 @@
     });
   }
 
+  // ---- Docs list ----
+
+  function loadDocsList() {
+    api("/api/docs").then(function (r) { return r.json(); }).then(function (docs) {
+      setView(
+        '<div class="today-header"><h1>Docs</h1></div>' +
+        '<p class="subtitle">Every doc SpecPin knows about, with its approved baseline.</p>' +
+        docsTable(docs)
+      );
+    }).catch(function (e) {
+      setView('<div class="empty-state">Could not load docs: ' + esc(e.message) + "</div>");
+    });
+  }
+
+  // ---- Doc detail ----
+
+  // highlightSource wraps each requirement's quote, found verbatim in
+  // source (SpecPin never saves a requirement whose quote doesn't
+  // appear in the doc exactly), in a <mark> with its ID shown just
+  // before it. A quote SpecPin can't find (should not happen) is
+  // silently skipped rather than breaking the whole page.
+  function highlightSource(source, reqs) {
+    var spans = [];
+    reqs.forEach(function (r) {
+      if (!r.quote) return;
+      var at = source.indexOf(r.quote);
+      if (at < 0) return;
+      spans.push({ start: at, end: at + r.quote.length, id: r.id });
+    });
+    spans.sort(function (a, b) { return a.start - b.start; });
+
+    var out = [];
+    var pos = 0;
+    spans.forEach(function (s) {
+      if (s.start < pos) return; // overlapping quote; keep the earlier one
+      out.push(esc(source.slice(pos, s.start)));
+      out.push('<span class="req-id">' + esc(s.id) + "</span>");
+      out.push("<mark>" + esc(source.slice(s.start, s.end)) + "</mark>");
+      pos = s.end;
+    });
+    out.push(esc(source.slice(pos)));
+    return out.join("");
+  }
+
+  function versionList(slug, versions, current) {
+    var items = versions.slice().reverse().map(function (v) {
+      var sub = v.status === "approved"
+        ? "Approved" + (v.approved_by ? " by " + esc(v.approved_by) : "") + (v.approved_at ? " on " + esc(relDate(v.approved_at)) : "")
+        : v.status === "tagged" ? "Tagged, waiting for approval"
+        : "Imported, not tagged yet";
+      var cls = v.v === current ? ' class="active"' : "";
+      return (
+        '<li><a href="#docs/' + esc(slug) + "?v=" + v.v + '"' + cls + '>v' + v.v + " &mdash; " + sub + "</a></li>"
+      );
+    }).join("");
+    return '<ul class="version-list">' + items + "</ul>";
+  }
+
+  function wireDocActions(slug) {
+    var approveBtn = document.getElementById("doc-approve");
+    if (approveBtn) {
+      approveBtn.addEventListener("click", function () {
+        approveBtn.disabled = true;
+        postJSON("/api/docs/" + encodeURIComponent(slug) + "/approve", { accept_renumbers: false })
+          .then(function (r) {
+            if (!r.ok) return r.json().then(function (e) { throw new Error(e.error); });
+            return loadDocDetail(slug, {});
+          })
+          .catch(function (e) { window.alert("Could not approve: " + e.message); approveBtn.disabled = false; });
+      });
+    }
+    var tagBtn = document.getElementById("doc-tag");
+    if (tagBtn) {
+      tagBtn.addEventListener("click", function () { runAgentJob(tagBtn, "tag", slug, "", function () { loadDocDetail(slug, {}); }); });
+    }
+    var linkApproveBtn = document.getElementById("doc-approve-links");
+    if (linkApproveBtn) {
+      linkApproveBtn.addEventListener("click", function () {
+        linkApproveBtn.disabled = true;
+        postJSON("/api/docs/" + encodeURIComponent(slug) + "/links/approve", {})
+          .then(function (r) {
+            if (!r.ok) return r.json().then(function (e) { throw new Error(e.error); });
+            return loadDocDetail(slug, {});
+          })
+          .catch(function (e) { window.alert("Could not approve links: " + e.message); linkApproveBtn.disabled = false; });
+      });
+    }
+  }
+
+  // readSSE consumes a GET /api/.../events stream via fetch rather
+  // than the built-in EventSource, which cannot send a custom header
+  // at all -- and the token is a header, on every /api/ request, with
+  // no query-string fallback, so EventSource simply can't authenticate
+  // against this API. onEvent(type, parsedData) runs per SSE message.
+  function readSSE(url, onEvent) {
+    return api(url).then(function (r) {
+      if (!r.ok) return r.json().then(function (e) { throw new Error(e.error); });
+      var reader = r.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = "";
+      function pump() {
+        return reader.read().then(function (res) {
+          if (res.done) return;
+          buf += decoder.decode(res.value, { stream: true });
+          var chunks = buf.split("\n\n");
+          buf = chunks.pop();
+          chunks.forEach(function (chunk) {
+            var type = "message", data = "";
+            chunk.split("\n").forEach(function (line) {
+              if (line.indexOf("event:") === 0) type = line.slice(6).trim();
+              else if (line.indexOf("data:") === 0) data = line.slice(5).trim();
+            });
+            if (data) {
+              var parsed = {};
+              try { parsed = JSON.parse(data); } catch (e) {}
+              onEvent(type, parsed);
+            }
+          });
+          return pump();
+        });
+      }
+      return pump();
+    });
+  }
+
+  // runAgentJob starts a job, streams its progress into btn's own
+  // label, and calls done() once it finishes either way.
+  function runAgentJob(btn, kind, doc, id, done) {
+    btn.disabled = true;
+    var original = btn.textContent;
+    postJSON("/api/jobs", { kind: kind, doc: doc, id: id || undefined })
+      .then(function (r) {
+        if (!r.ok) return r.json().then(function (e) { throw new Error(e.error); });
+        return r.json();
+      })
+      .then(function (j) {
+        return readSSE("/api/jobs/" + encodeURIComponent(j.job) + "/events", function (type, data) {
+          if (type === "progress") {
+            btn.textContent = data.message || "Working…";
+          } else if (type === "error") {
+            window.alert(kind + " failed: " + (data.message || "unknown error"));
+          }
+        });
+      })
+      .then(function () { done(); })
+      .catch(function (e) { window.alert("Could not run " + kind + ": " + e.message); })
+      .finally(function () { btn.disabled = false; btn.textContent = original; });
+  }
+
+  function changeKindLabel(k) {
+    return { added: "Added", changed: "Changed", removed: "Removed", same: "Unchanged" }[k] || k;
+  }
+
+  function changesList(changes) {
+    var interesting = (changes || []).filter(function (c) { return c.kind !== "same"; });
+    if (!interesting.length) {
+      return '<div class="empty-state">No changes between these two versions.</div>';
+    }
+    return (
+      '<ul class="change-list">' +
+      interesting.map(function (c) {
+        var req = c.new || c.old;
+        var text = c.kind === "removed" ? esc(c.old.text) : esc(c.new.text);
+        return (
+          '<li><span class="tag">' + changeKindLabel(c.kind) + "</span> <b>" + esc(req.id) + "</b>: " + text + "</li>"
+        );
+      }).join("") +
+      "</ul>"
+    );
+  }
+
+  function loadDocDetail(slug, opts) {
+    Promise.all([
+      api("/api/docs/" + encodeURIComponent(slug)).then(function (r) {
+        if (!r.ok) return r.json().then(function (e) { throw new Error(e.error); });
+        return r.json();
+      }),
+    ]).then(function (results) {
+      var doc = results[0];
+      var versions = doc.versions || [];
+      if (!versions.length) {
+        setView(
+          '<div class="crumbs"><a href="#docs">Docs</a> / ' + esc(doc.title) + "</div>" +
+          "<h1>" + esc(doc.title) + "</h1>" +
+          '<div class="empty-state">This doc has been imported but never tagged. Run <code>specpin tag ' + esc(slug) + '</code>.</div>'
+        );
+        return;
+      }
+      var current = opts.v || versions[versions.length - 1].v;
+      var v = versions.find(function (x) { return x.v === current; }) || versions[versions.length - 1];
+      var vIndex = versions.indexOf(v);
+      var prev = vIndex > 0 ? versions[vIndex - 1] : null;
+
+      var mainContent = opts.cmp && prev
+        ? api("/api/docs/" + encodeURIComponent(slug) + "/diff?from=" + prev.v + "&to=" + v.v)
+            .then(function (r) { return r.json(); })
+            .then(function (changes) {
+              return '<h2>Changes from v' + prev.v + " to v" + v.v + "</h2>" + changesList(changes);
+            })
+        : api("/api/docs/" + encodeURIComponent(slug) + "/v/" + v.v).then(function (r) { return r.json(); }).then(function (vd) {
+            return "<h2>v" + v.v + " source</h2><pre>" + highlightSource(vd.source || "", vd.requirements || []) + "</pre>";
+          });
+
+      return mainContent.then(function (bodyHTML) {
+        var baselineLine = "";
+        var baseline = versions.find(function (x) { return x.status === "approved"; });
+        if (baseline) {
+          baselineLine = '<div class="base-bar">Baseline is v' + baseline.v + (baseline.approved_by ? " by " + esc(baseline.approved_by) : "") + ".</div>";
+        }
+
+        var actions = "";
+        if (v.status === "imported") {
+          actions = '<button id="doc-tag" class="primary">Tag with the agent</button>';
+        } else if (v.status === "tagged") {
+          actions = '<button id="doc-approve" class="primary">Approve v' + v.v + "</button>";
+        }
+        var latestLS = (doc.linksets || [])[((doc.linksets || []).length - 1)];
+        if (latestLS && latestLS.status === "proposed") {
+          actions += ' <button id="doc-approve-links">Approve link set l' + latestLS.k + "</button>";
+        }
+
+        var cmpToggle = prev
+          ? '<label class="toggle"><input type="checkbox" id="cmp-toggle"' + (opts.cmp ? " checked" : "") + '> Compare with the version before</label>'
+          : "";
+
+        setView(
+          '<div class="crumbs"><a href="#docs">Docs</a> / ' + esc(doc.title) + "</div>" +
+          '<div class="today-header"><h1>' + esc(doc.title) + "</h1>" + (actions ? '<div class="card-actions">' + actions + "</div>" : "") + "</div>" +
+          baselineLine +
+          '<div class="doc-layout">' +
+            '<div class="card doc-source">' + cmpToggle + bodyHTML + "</div>" +
+            '<div class="card doc-versions">' +
+              "<h2>Versions</h2>" +
+              versionList(slug, versions, v.v) +
+            "</div>" +
+          "</div>"
+        );
+        wireDocActions(slug);
+        var cmpBox = document.getElementById("cmp-toggle");
+        if (cmpBox) {
+          cmpBox.addEventListener("change", function () {
+            window.location.hash = "#docs/" + encodeURIComponent(slug) + "?v=" + v.v + (cmpBox.checked ? "&cmp=1" : "");
+          });
+        }
+      });
+    }).catch(function (e) {
+      setView('<div class="empty-state">Could not load this doc: ' + esc(e.message) + "</div>");
+    });
+  }
+
+  // ---- router ----
+
+  function parseHash() {
+    var h = window.location.hash.replace(/^#/, "");
+    var q = "";
+    var qi = h.indexOf("?");
+    if (qi >= 0) { q = h.slice(qi + 1); h = h.slice(0, qi); }
+    var parts = h.split("/").filter(Boolean);
+    var params = new URLSearchParams(q);
+    return { parts: parts, params: params };
+  }
+
+  function setActiveNav(route) {
+    document.querySelectorAll(".nav-item[data-route]").forEach(function (a) {
+      a.classList.toggle("active", a.dataset.route === route);
+    });
+  }
+
+  function route() {
+    var r = parseHash();
+    if (r.parts[0] === "docs" && r.parts[1]) {
+      setActiveNav("docs");
+      var vParam = r.params.get("v");
+      loadDocDetail(r.parts[1], { v: vParam ? parseInt(vParam, 10) : null, cmp: r.params.get("cmp") === "1" });
+    } else if (r.parts[0] === "docs") {
+      setActiveNav("docs");
+      loadDocsList();
+    } else {
+      setActiveNav("today");
+      loadToday();
+    }
+  }
+
+  window.addEventListener("hashchange", route);
   window.specpin = { api: api, postJSON: postJSON };
-  loadToday();
+  route();
 })();
