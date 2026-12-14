@@ -118,6 +118,27 @@ func cmdAck(args []string, out io.Writer) error {
 	return nil
 }
 
+func cmdFix(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("fix", flag.ContinueOnError)
+	note := fs.String("note", "", "say what needs to change")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return usageError("fix takes a doc name and a requirement ID")
+	}
+	st, err := open()
+	if err != nil {
+		return err
+	}
+	if err := drift.Fix(st, pos[0], pos[1], *note, now()); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%s's %s is flagged to fix in the code. It will show in `specpin verify` until it's acked or the code reverts.\n", pos[0], pos[1])
+	return nil
+}
+
 func filterDocs(docs []drift.DocReport, want []string) []drift.DocReport {
 	wantSet := map[string]bool{}
 	for _, w := range want {
@@ -205,6 +226,9 @@ func printDocRequirements(out io.Writer, d drift.DocReport) {
 				cached = " (cached)"
 			}
 			fmt.Fprintf(out, "      %s%s: %s\n", e.Verdict, cached, e.Why)
+		}
+		if r.FixRequestedAt != nil {
+			fmt.Fprintf(out, "      fix requested on %s\n", r.FixRequestedAt.Local().Format("2 Jan 2006"))
 		}
 	}
 }

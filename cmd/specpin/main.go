@@ -50,6 +50,7 @@ Usage:
   specpin verify [--doc name] [--json] [--quiet] [--explain]  check linked code against what was agreed
   specpin ack <doc> <ID> [--note msg] [--dirty]  say a requirement's drift is fine as-is
   specpin relink <doc> <ID> [--allow-secrets] [--commit sha|--pick-commit]  relink one requirement, carrying the rest over
+  specpin fix <doc> <ID> [--note msg]     flag a requirement's drift as something to fix in the code
   specpin version
 `
 
@@ -118,6 +119,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdAck(rest, out)
 	case "relink":
 		return cmdRelink(rest, out, errOut)
+	case "fix":
+		return cmdFix(rest, out)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil

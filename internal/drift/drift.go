@@ -3,6 +3,7 @@
 package drift
 
 import (
+	"fmt"
 	"sort"
 	"time"
 
@@ -82,6 +83,10 @@ type ReqReport struct {
 	State       ReqState       `json:"state"`
 	Symbols     []SymbolReport `json:"symbols,omitempty"`
 	Explanation *Explanation   `json:"explanation,omitempty"`
+	// FixRequestedAt is set when `specpin fix` was run for this
+	// requirement and it has neither been acked since nor reverted to
+	// ok on its own (D7). nil otherwise.
+	FixRequestedAt *time.Time `json:"fix_requested_at,omitempty"`
 }
 
 // DocReport is one doc's drift state. LinkSet is 0 when the doc has no
@@ -198,7 +203,74 @@ func Check(st *store.Store, ix *codeindex.Index) (*Report, error) {
 	}
 	sort.Slice(report.Docs, func(i, j int) bool { return report.Docs[i].Doc < report.Docs[j].Doc })
 	report.Summary = Summarize(report.Docs)
+
+	decisions, err := st.Decisions()
+	if err != nil {
+		return nil, err
+	}
+	open := openFixRequests(decisions)
+	for di := range report.Docs {
+		for ri := range report.Docs[di].Requirements {
+			req := &report.Docs[di].Requirements[ri]
+			if req.State == ReqOK {
+				continue // reverted to the baseline's fingerprint on its own
+			}
+			if t, ok := open[[2]string{report.Docs[di].Doc, req.ID}]; ok {
+				tt := t
+				req.FixRequestedAt = &tt
+			}
+		}
+	}
 	return report, nil
+}
+
+// openFixRequests scans the decision log once for every requirement
+// with an open "fix the code" request: the time of its most recent
+// fix_requested, unless an ack happened after it (acking always
+// supersedes a fix request -- there is nothing left to fix once the
+// change is accepted as-is).
+func openFixRequests(decisions []store.Decision) map[[2]string]time.Time {
+	open := map[[2]string]time.Time{}
+	for _, d := range decisions {
+		key := [2]string{d.Doc, d.Req}
+		switch d.Kind {
+		case "fix_requested":
+			open[key] = d.At
+		case "ack":
+			delete(open, key)
+		}
+	}
+	return open
+}
+
+// Fix records that a person wants reqID's code changed back to match
+// the doc, rather than acking the drift. Shown by Check/Verify next to
+// the requirement until it is acked or the code reverts to the
+// baseline's fingerprint on its own.
+func Fix(st *store.Store, slug, reqID, note string, now time.Time) error {
+	d, err := st.Doc(slug)
+	if err != nil {
+		return err
+	}
+	baseline := d.Baseline()
+	if baseline == nil {
+		return fmt.Errorf("%s has no approved baseline yet", slug)
+	}
+	reqs, err := st.Requirements(slug, baseline.N)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, r := range reqs {
+		if r.ID == reqID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("%s has no requirement %q", slug, reqID)
+	}
+	return st.AppendDecision(store.Decision{At: now.UTC(), By: gitx.User(st.Root), Kind: "fix_requested", Doc: slug, Req: reqID, Note: note})
 }
 
 func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codeindex.Index) (DocReport, error) {

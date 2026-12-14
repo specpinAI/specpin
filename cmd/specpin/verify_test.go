@@ -233,6 +233,38 @@ func TestRelinkCLI(t *testing.T) {
 	}
 }
 
+func TestFixCLI(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\treturn len(code) == 8\n}\n")
+	repo.Commit("widen the code to 8 digits")
+
+	out := mustRun(t, "fix", "doc", "O-1", "--note", "please narrow it back to 6 digits")
+	if !strings.Contains(out, "O-1") {
+		t.Fatalf("got %s", out)
+	}
+
+	verifyOut, err := runVerify(t)
+	if !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(verifyOut, "fix requested on") {
+		t.Fatalf("expected a fix-requested note in the output:\n%s", verifyOut)
+	}
+
+	// Reverting the code back to the baseline should clear the fix
+	// request on its own, without ever acking anything.
+	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\treturn len(code) == 6\n}\n")
+	repo.Commit("revert back to 6 digits")
+
+	verifyOut2, err := runVerify(t)
+	if err != nil {
+		t.Fatalf("a reverted change should go clean: %v", err)
+	}
+	if strings.Contains(verifyOut2, "fix requested") {
+		t.Fatalf("the fix request should have cleared itself:\n%s", verifyOut2)
+	}
+}
+
 func TestVerifyGoldenAllClean(t *testing.T) {
 	setupVerifiedDoc(t)
 	out, err := runVerify(t)
