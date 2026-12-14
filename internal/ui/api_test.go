@@ -362,6 +362,31 @@ func TestPostFixUnknownRequirement(t *testing.T) {
 	}
 }
 
+func TestGetDriftCode(t *testing.T) {
+	st, r, _ := seedLinkedDoc(t)
+	r.Write("f.go", "package x\n\nfunc Login() { _ = 1 }\n")
+	r.Commit("change it")
+
+	h := newHandler(st, "tok", testAddr)
+	w := doReq(t, h, http.MethodGet, "/api/drift/doc/O-1/code", "tok", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("got %d: %s", w.Code, w.Body)
+	}
+	cmp := decodeBody[drift.CodeComparison](t, w)
+	if cmp.OldCode == "" || cmp.NewCode == "" || cmp.OldCode == cmp.NewCode {
+		t.Fatalf("got %+v", cmp)
+	}
+}
+
+func TestGetDriftCodeUnknownRequirement(t *testing.T) {
+	st, _, _ := seedLinkedDoc(t)
+	h := newHandler(st, "tok", testAddr)
+	w := doReq(t, h, http.MethodGet, "/api/drift/doc/O-9/code", "tok", nil)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("got %d: %s", w.Code, w.Body)
+	}
+}
+
 // --- jobs ---
 
 func configureFakeAgent(t *testing.T, st *store.Store, replies ...string) {

@@ -29,6 +29,7 @@ func newAPI(st *store.Store) http.Handler {
 	mux.HandleFunc("POST /api/verify", a.postVerify)
 	mux.HandleFunc("POST /api/docs/{doc}/approve", a.postApprove)
 	mux.HandleFunc("POST /api/docs/{doc}/links/approve", a.postApproveLinks)
+	mux.HandleFunc("GET /api/drift/{doc}/{id}/code", a.getDriftCode)
 	mux.HandleFunc("POST /api/drift/{doc}/{id}/ack", a.postAck)
 	mux.HandleFunc("POST /api/drift/{doc}/{id}/fix", a.postFix)
 	mux.HandleFunc("POST /api/jobs", a.postJob)
@@ -350,6 +351,16 @@ func (a *api) postApproveLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ls)
+}
+
+func (a *api) getDriftCode(w http.ResponseWriter, r *http.Request) {
+	slug, id := r.PathValue("doc"), r.PathValue("id")
+	cmp, err := drift.BuildCodeComparison(a.st, a.st.Root, slug, id)
+	if err != nil {
+		a.fail(w, err, http.StatusConflict)
+		return
+	}
+	writeJSON(w, http.StatusOK, cmp)
 }
 
 type noteRequest struct {

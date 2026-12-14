@@ -82,7 +82,7 @@
         '<div class="card-actions">' +
           '<button class="btn-ack">Ack, it still matches</button>' +
           '<button class="btn-fix">Mark fix needed</button>' +
-          '<button class="btn-proof" title="Coming in a future update" disabled>See the proof</button>' +
+          '<a class="btn btn-proof" href="#drift/' + esc(doc.doc) + "/" + esc(req.id) + '">See the proof</a>' +
         "</div>" +
       "</div>"
     );
@@ -453,6 +453,162 @@
     });
   }
 
+  // ---- Drift proof ----
+
+  // diffLines is a small line-level LCS diff (the same idea `diff`
+  // uses): good enough for a single symbol's code, which is never
+  // more than a few dozen lines.
+  function diffLines(oldLines, newLines) {
+    var n = oldLines.length, m = newLines.length;
+    var dp = [];
+    for (var i = 0; i <= n; i++) dp.push(new Array(m + 1).fill(0));
+    for (i = n - 1; i >= 0; i--) {
+      for (var j = m - 1; j >= 0; j--) {
+        dp[i][j] = oldLines[i] === newLines[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    var oldOut = [], newOut = [];
+    i = 0;
+    var jj = 0;
+    while (i < n && jj < m) {
+      if (oldLines[i] === newLines[jj]) {
+        oldOut.push({ text: oldLines[i], kind: "same" });
+        newOut.push({ text: newLines[jj], kind: "same" });
+        i++; jj++;
+      } else if (dp[i + 1][jj] >= dp[i][jj + 1]) {
+        oldOut.push({ text: oldLines[i], kind: "del" });
+        i++;
+      } else {
+        newOut.push({ text: newLines[jj], kind: "add" });
+        jj++;
+      }
+    }
+    while (i < n) { oldOut.push({ text: oldLines[i], kind: "del" }); i++; }
+    while (jj < m) { newOut.push({ text: newLines[jj], kind: "add" }); jj++; }
+    return { old: oldOut, new: newOut };
+  }
+
+  function codeDiffHTML(oldCode, newCode) {
+    var d = diffLines((oldCode || "").split("\n"), (newCode || "").split("\n"));
+    function col(lines) {
+      return lines.map(function (l) {
+        var cls = l.kind === "same" ? "" : ' class="diff-' + l.kind + '"';
+        return "<div" + cls + ">" + (esc(l.text) || "&nbsp;") + "</div>";
+      }).join("");
+    }
+    return (
+      '<div class="code-diff">' +
+        '<div class="code-col mono">' + col(d.old) + "</div>" +
+        '<div class="code-col mono">' + col(d.new) + "</div>" +
+      "</div>"
+    );
+  }
+
+  function loadDriftProof(slug, reqID) {
+    api("/api/verify").then(function (r) {
+      if (!r.ok) return r.json().then(function (e) { throw new Error(e.error); });
+      return r.json();
+    }).then(function (rep) {
+      var docRep = (rep.docs || []).find(function (d) { return d.doc === slug; });
+      var req = docRep && (docRep.requirements || []).find(function (r) { return r.id === reqID; });
+      if (!docRep || !req) throw new Error("no drift record for " + slug + " " + reqID + " -- run Run check first");
+      renderDriftProof(slug, docRep, req);
+    }).catch(function (e) {
+      setView('<div class="empty-state">Could not load this: ' + esc(e.message) + "</div>");
+    });
+  }
+
+  function renderDriftProof(slug, docRep, req) {
+    var decideHTML;
+    if (req.explanation) {
+      var ex = req.explanation;
+      decideHTML = (
+        '<div class="compare">' +
+          '<div class="compare-col agreed"><div class="label">Agreed</div><div class="text">' + esc(ex.agreed) + "</div></div>" +
+          '<div class="compare-col built"><div class="label">Built</div><div class="text">' + esc(ex.built) + "</div></div>" +
+        "</div>" +
+        '<p class="why"><b>' + esc(ex.verdict) + ":</b> " + esc(ex.why) + (ex.cached ? ' <span class="tag">cached</span>' : "") + "</p>"
+      );
+    } else {
+      decideHTML = (
+        '<div class="compare">' +
+          '<div class="compare-col agreed"><div class="label">Agreed</div><div class="text">' + esc(req.text) + "</div></div>" +
+          '<div class="compare-col built"><div class="label">Built</div><div class="text">Explanation not run yet.</div></div>' +
+        "</div>" +
+        '<button id="pf-explain">Explain this</button>'
+      );
+    }
+
+    var commitItems = [];
+    (req.symbols || []).forEach(function (s) {
+      (s.commits || []).forEach(function (c) {
+        commitItems.push(
+          '<li><span class="mono">' + esc(s.file) + "</span> " +
+          (c.sha
+            ? '<span class="mono">' + esc(c.sha.slice(0, 7)) + "</span> by " + esc(c.author) + ": " + esc(c.subject)
+            : "uncommitted changes") +
+          "</li>"
+        );
+      });
+    });
+
+    setView(
+      '<div class="crumbs"><a href="#docs/' + esc(slug) + '">' + esc(docRep.title) + "</a> / " + esc(req.id) + "</div>" +
+      "<h1>" + esc(req.id) + " &middot; " + esc(req.state) + "</h1>" +
+      '<div class="card">' + decideHTML + "</div>" +
+      "<h2>Commits</h2><ul class=\"commit-list\">" + (commitItems.join("") || "<li>No commits recorded.</li>") + "</ul>" +
+      '<h2>Code</h2><div id="code-diff" class="card">Loading…</div>' +
+      "<h2>Decide</h2>" +
+      '<div class="card-actions">' +
+        '<button id="pf-ack">Ack, it still matches</button>' +
+        '<button id="pf-fix">Mark fix needed</button>' +
+        '<button id="pf-plan">Change the plan</button>' +
+      "</div>"
+    );
+
+    api("/api/drift/" + encodeURIComponent(slug) + "/" + encodeURIComponent(req.id) + "/code").then(function (r) {
+      if (!r.ok) return r.json().then(function (e) { throw new Error(e.error); });
+      return r.json();
+    }).then(function (code) {
+      document.getElementById("code-diff").innerHTML = codeDiffHTML(code.old, code.new);
+    }).catch(function (e) {
+      document.getElementById("code-diff").innerHTML = '<div class="empty-state">Could not load code: ' + esc(e.message) + "</div>";
+    });
+
+    var explainBtn = document.getElementById("pf-explain");
+    if (explainBtn) {
+      explainBtn.addEventListener("click", function () {
+        runAgentJob(explainBtn, "explain", slug, req.id, function () { loadDriftProof(slug, req.id); });
+      });
+    }
+    document.getElementById("pf-ack").addEventListener("click", function () {
+      var note = window.prompt("Note for this ack (optional):", "") || "";
+      postJSON("/api/drift/" + encodeURIComponent(slug) + "/" + encodeURIComponent(req.id) + "/ack", { note: note })
+        .then(function (r) {
+          if (!r.ok) return r.json().then(function (e) { throw new Error(e.error); });
+          window.location.hash = "#today";
+        })
+        .catch(function (e) { window.alert("Could not ack: " + e.message); });
+    });
+    document.getElementById("pf-fix").addEventListener("click", function () {
+      var note = window.prompt("What needs to change back?", "") || "";
+      postJSON("/api/drift/" + encodeURIComponent(slug) + "/" + encodeURIComponent(req.id) + "/fix", { note: note })
+        .then(function (r) {
+          if (!r.ok) return r.json().then(function (e) { throw new Error(e.error); });
+          window.location.hash = "#today";
+        })
+        .catch(function (e) { window.alert("Could not mark fix needed: " + e.message); });
+    });
+    document.getElementById("pf-plan").addEventListener("click", function () {
+      window.alert(
+        "To change the plan, edit the doc and bring the new version in:\n\n" +
+        "specpin import <file> --doc " + slug + "\n" +
+        "specpin tag " + slug + "\n" +
+        "specpin approve " + slug
+      );
+    });
+  }
+
   // ---- router ----
 
   function parseHash() {
@@ -473,7 +629,10 @@
 
   function route() {
     var r = parseHash();
-    if (r.parts[0] === "docs" && r.parts[1]) {
+    if (r.parts[0] === "drift" && r.parts[1] && r.parts[2]) {
+      setActiveNav("today");
+      loadDriftProof(r.parts[1], r.parts[2]);
+    } else if (r.parts[0] === "docs" && r.parts[1]) {
       setActiveNav("docs");
       var vParam = r.params.get("v");
       loadDocDetail(r.parts[1], { v: vParam ? parseInt(vParam, 10) : null, cmp: r.params.get("cmp") === "1" });
