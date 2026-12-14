@@ -1,6 +1,6 @@
 # 0003: Linking granularity (values, and narrower fingerprints)
 
-Date: 14 December 2026. Status: open -- findings recorded, no mechanism chosen yet.
+Date: 14 December 2026, updated 15 December 2026. Status: accepted -- design below; implemented as the plan's M6 (G1-G5).
 
 ## Context
 
@@ -68,31 +68,117 @@ whole declaration). Then:
   today as a whole symbol; a literal buried in an anonymous struct literal
   or inline in a call argument might still need care).
 
-Open questions this decision doc does not answer yet:
+## Concrete design
 
-- **Stability of sub-range fingerprints across reformatting.** A whole-symbol
-  fingerprint already has to tolerate comment-only changes (`D` tests this);
-  a line-range fingerprint needs the same care, probably more of it, since a
-  narrower range is more sensitive to how it's carved out (does an added
-  blank line inside the range shift it; does the range follow a `gofmt`
-  reflow).
-- **How "moved" detection interacts.** Whole-symbol move detection
-  (`ByFingerprint`) assumes a fingerprint uniquely identifies a relocatable
-  unit; a sub-range's fingerprint inside a function that itself moved needs
-  its own answer for what "moved" even means at that granularity.
-- **Backward compatibility.** Existing link sets have no sub-range data;
-  they must keep meaning "the whole symbol," unchanged, so this has to be
-  purely additive to `store.SymbolRef`, not a breaking schema change.
-- **Agent-facing complexity.** The tagging/linking prompts already ask an
-  agent to name symbols by ID; asking it to also name line ranges accurately
-  is a real increase in what the agent has to get right, and `internal/link`'s
-  `Validate` needs new checks for a range that doesn't exist, is backwards,
-  or spans a point the symbol doesn't actually cover.
+**Scope for v1: funcs and methods only.** A `const`/`var`/`type` declaration
+is already small; the narrowing problem is specifically "a big function body
+with several unrelated requirements hiding inside it." `FingerprintRange`
+(below) refuses any other `Kind`.
+
+**Scope for v1: top-level statements of the function body only.** A
+sub-range selects whole statements from `fn.Body.List` -- not inside a nested
+`if`/`for`/`switch` block. Pointing at something nested is a known v1
+limitation (a relink against the enclosing statement is the workaround),
+not solved here.
+
+**`store.SymbolRef` gains two optional fields, purely additive:**
+
+```go
+type SymbolRef struct {
+    ID          string
+    Role        SymbolRole
+    File        string
+    Lines       [2]int
+    Fingerprint string
+    // SubLines, when non-zero, narrows this ref to specific statements
+    // within the symbol: a 1-indexed, inclusive line range *relative to
+    // the symbol's own StartLine* (line 1 is the symbol's own first
+    // line), not an absolute file line number. Relative, not absolute,
+    // so the range survives the symbol itself moving to a different
+    // place in the file or to a different file entirely -- exactly the
+    // same reason whole-symbol fingerprints hash content, not position.
+    // Zero value means "the whole symbol," unchanged from before this
+    // existed.
+    SubLines       [2]int `json:"sub_lines,omitempty"`
+    SubFingerprint string `json:"sub_fingerprint,omitempty"`
+}
+```
+
+A relative range is *not* immune to every kind of shift: inserting or
+removing a statement earlier in the *same* function still shifts everything
+below it, the same way inserting a line earlier in a file shifts absolute
+line numbers today. `FingerprintRange` cannot detect "this range used to mean
+something else now" on its own -- its only promise is that it never silently
+misses a real change to the lines it's actually given: if the statements at
+the (re-anchored) range no longer match what was fingerprinted, it reports
+changed. That can occasionally flag a wider blast radius than the one true
+edit (an unrelated insert earlier in the function nudges an unrelated
+sub-range's line numbers, making it look different even though the
+statements didn't change) -- an occasional false positive, never a false
+negative. A relink clears it.
+
+**`codeindex` gains one function:**
+
+```go
+// FingerprintRange returns a fingerprint for the whole statements of
+// symbolID's body falling within relStart..relEnd (1-indexed, inclusive,
+// relative to the symbol's own current StartLine -- so moving the
+// symbol elsewhere in the file does not itself invalidate the range).
+// Uses the same position/comment-stripped hashing as a whole symbol's
+// fingerprint, so a reformat or a comment edit inside the range does
+// not change the result, matching fingerprint()'s existing guarantee.
+//
+// Errors if symbolID is not a func or method, if the range falls
+// outside the symbol's own body, if it selects zero statements, or if
+// it cuts through a statement without fully containing it (a range
+// must bracket whole top-level statements of the body, never slice
+// through the middle of one) -- each a clear, specific message, never a
+// guess at what was meant.
+func (ix *Index) FingerprintRange(symbolID string, relStart, relEnd int) (string, error)
+```
+
+Implemented by re-parsing the symbol's own file (`Index` keeps `root` since
+`Build`/`BuildAt` already have it), locating the `*ast.FuncDecl`, converting
+relStart/relEnd to that file's current absolute lines via the symbol's
+*current* `StartLine`, selecting the contained statements from `Body.List`,
+and reusing the same `stripNode` + `printer.Fprint` + sha256 pipeline
+`fingerprint()` already uses on a synthetic `*ast.BlockStmt` built from just
+those statements.
+
+**`internal/link.Validate`** accepts `sub_lines` on a symbol ref it is
+otherwise about to accept, and rejects one on a symbol whose `Kind` is not
+func/method, or whose range `FingerprintRange` itself rejects (reusing its
+error text) -- no separate validation logic duplicating the same rules.
+
+**`internal/link.Fill`** computes `SubFingerprint` via `FingerprintRange`
+whenever the (now-validated) reply supplies `sub_lines`, the same way it
+already computes the whole-symbol `Fingerprint` from `ix.Lookup` -- never
+trusting an agent-supplied fingerprint for either.
+
+**`internal/drift.checkSymbol`** compares `SubFingerprint` instead of
+`Fingerprint` when `ref.SubLines != [2]int{}`, re-fingerprinting at the
+symbol's *current* `StartLine` (so a symbol that merely moved, but whose
+sub-range content is unchanged, still reads `ok`). A sub-ranged ref whose
+range `FingerprintRange` now rejects (fewer statements than before, say)
+reports `changed` rather than erroring verify -- consistent with "a
+false positive, never a false negative" above.
+
+**Linking prompt and agent-facing schema:** `sub_lines` is optional and
+mentioned as such in the link prompt template -- an agent that never uses it
+gets exactly today's behavior, unchanged. `docs/formats.md` documents the
+relative-line convention explicitly, since it is the one easy-to-misread
+detail (not absolute file lines).
+
+**Backward compatibility:** every field is additive with an omitted/zero
+default meaning "whole symbol" -- no existing link set's meaning changes.
 
 ## Consequences
 
-No code changes from this doc. The partial/not_implemented fix (finding 1)
-already shipped. Findings 2 and 3 need a real design pass -- probably a new
-milestone's worth of tasks once a concrete mechanism is chosen, written with
-tests the way every other task in `docs/plan/v0.1.md` is -- not a quick patch
-alongside drift.go's existing logic.
+The partial/not_implemented fix (finding 1) already shipped. Findings 2 and 3
+are implemented as the plan's M6 (G1-G5): `FingerprintRange` and the
+`SymbolRef` schema change (G1), `link.Validate`/`Fill` support (G2),
+`drift.checkSymbol` using it (G3), the CLI/UI surfacing a sub-range's own
+code instead of the whole symbol's (G4), and docs/prompt updates (G5). Known,
+accepted v1 limits: funcs/methods only, top-level statements only, and a
+relative range can occasionally over-flag (never under-flag) when an edit
+lands earlier in the same function.
