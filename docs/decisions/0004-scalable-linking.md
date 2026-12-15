@@ -88,9 +88,15 @@ run.** The existing "a reply that fails twice saves nothing" rule
 fails its one retry contributes nothing for its own requirements, while
 every other batch's results are still proposed normally -- the same
 principle G6 established for one bad `sub_stmts` range inside one reply,
-one level up. Failed requirements are reported by ID, with the existing
-`specpin link <doc> --only <ids>` (D6) as the retry path -- no new retry
-mechanism needed.
+one level up. Failed requirements are reported by ID, with
+`specpin link <doc> --only <ids>` as the retry path. `--only` already
+existed (D6) but only ever accepted one ID at a time via `specpin
+relink`; `specpin link`'s own `--only` flag only accepted the literal
+word `"changed"`. Rather than add a second retry command, `--only` was
+extended to also accept a comma-separated ID list directly -- found
+missing only once this decision's own end-to-end verification (K6)
+tried to actually run the retry command it suggests, not just checked
+that the message was printed.
 
 **The manual workflow (`--print-prompt` / `--from`) stays single-file.**
 Because batching never depends on any agent reply, every batch's prompt
@@ -104,12 +110,16 @@ how many real calls an automated agent makes under the hood. A doc small
 enough to need only one batch (true for every repo this project has
 tested before gin) sees no change in shape at all.
 
-**Progress and concurrency reuse existing patterns.** Multi-call
-progress reporting reuses `ExplainReport`'s existing `progress
-func(doc, reqID string)` callback shape (D4), wired to batches instead
-of individual explanations. Concurrent batches reuse D10's bounded
-`--parallel` pattern (capped the same way `MaxExplainParallel` already
-is), rather than inventing a new concurrency control.
+**Progress reuses an existing pattern.** Multi-call progress reporting
+reuses `ExplainReport`'s existing `progress func(doc, reqID string)`
+callback shape (D4), wired to batches instead of individual
+explanations, printed only when there is more than one batch so the
+common, single-batch case shows no new output at all. Running batches
+concurrently (the same bounded `--parallel` pattern D10 already uses
+for explanations) is deliberately not built here -- batches are asked
+one at a time; nothing yet has shown sequential asking is actually too
+slow in practice, and concurrency is a contained addition later if it
+does.
 
 ## Consequences
 
@@ -129,3 +139,52 @@ findings still open in `docs/decisions/0003-linking-granularity.md`'s
 Round 7 (drift of omission, method-call reference resolution, struct-
 field addressing) -- none of them are about scale, and none are
 entangled with this design.
+
+## Verification (K6)
+
+Unit and CLI-level tests cover each piece in isolation (K1-K5). End-to-end
+verification against real, built binaries found two real bugs neither
+layer of unit testing had reason to catch, since both only show up once
+a *real, moderately large, varied* repository is actually scored:
+
+1. **Common English words made the relevance cutoff nearly meaningless.**
+   Against a hand-built 23-package repository (3 genuinely relevant
+   packages, 20 unrelated ones with deliberately varied real-world
+   vocabulary), `RelevantPackages`' word-overlap scorer counted a shared
+   "a" as enough overlap to call a package relevant -- 15 of 20
+   genuinely unrelated packages matched every requirement, purely on
+   function words. Unlike `Outline`'s own ranking (G10), which only ever
+   *reorders* a list (a stray stopword match rarely changes who sorts
+   first), `RelevantPackages` uses a hard `score > 0` cutoff, where even
+   one spurious match is enough to wrongly include an entire package.
+   Fixed: `tokenize` now drops a standard set of English stopwords
+   entirely, for every caller (sharpens `Outline`'s existing ranking
+   too, not only this new use). A second, related artifact -- splitting
+   a possessive ("user's") on its apostrophe leaves a bare "s" token,
+   which matched any other doc with a possessive or plural in it --
+   needed the same fix, adding "s" and "t" (from "doesn't"-style
+   contractions) to the same stopword set. Re-verified against the same
+   23-package repository after the fix: all 20 unrelated packages were
+   correctly excluded from every batch; the only remaining cross-batch
+   overlap was two requirements that both, genuinely, use the word
+   "user".
+2. **The retry command this decision itself specifies didn't exist.**
+   `specpin link <doc> --only <ids>` was written into this design (and
+   into `reportLink`'s own output, K5) before checking that `--only`
+   actually accepted more than the literal word `"changed"` -- it
+   didn't; multi-ID retry only existed internally
+   (`link.Options.OnlyReqs`), never wired to a CLI flag. Found by
+   actually running the suggested retry command against a real failed
+   batch, not by reading the code. Fixed: `specpin link`'s `--only` flag
+   now also accepts a comma-separated requirement ID list.
+
+Both fixes are covered by regression tests (`TestRelevantPackagesIgnoresStopwordOnlyOverlap`,
+`TestRelevantPackagesIgnoresContractionArtifacts`,
+`TestLinkOnlyAcceptsCommaSeparatedRequirementIDs`) and were confirmed
+against the real repository with the rebuilt binary, not just by the
+unit tests. After both fixes: `specpin link doc --print-prompt` against
+the 23-package repository produced 3 correctly scoped batches; a
+combined `--from` reply linking all three at once produced the same
+result an automated multi-call run would; a deliberately incomplete
+`--only O-1,O-2` reply correctly failed only O-1, naming the exact
+retry command, which was then run for real and completed the link set.

@@ -110,3 +110,31 @@ func TestReportLinkShowsFailedReqsWithRetryCommand(t *testing.T) {
 		t.Fatalf("want O-2 still reported as linked, got:\n%s", out)
 	}
 }
+
+// TestLinkOnlyAcceptsCommaSeparatedRequirementIDs is the exact retry
+// command reportLink suggests after a partial failure (K5) --
+// --only must actually accept more than one requirement ID, not just
+// "changed", or that suggested command would be a dead end.
+func TestLinkOnlyAcceptsCommaSeparatedRequirementIDs(t *testing.T) {
+	repo := setupMultiBatchDoc(t)
+	setAgentReply(t, repo, authBatchReply, billingBatchReply)
+	mustRun(t, "link", "doc")
+	mustRun(t, "approve", "doc", "--links")
+
+	reply := `{"items":[{"req":"O-2","status":"partial","how":"Bills a customer via invoice, now with tax.","symbols":[{"id":"x/billing.Invoice","role":"implements"}]}]}`
+	tmp := filepath.Join(t.TempDir(), "reply.json")
+	if err := os.WriteFile(tmp, []byte(reply), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := run([]string{"link", "doc", "--only", "O-1,O-2", "--from", tmp}, &buf, &buf); err != nil {
+		t.Fatalf("got %v\n%s", err, buf.String())
+	}
+	out := buf.String()
+	if !strings.Contains(out, "could not be linked this run: O-1") {
+		t.Fatalf("O-1 was asked about (--only O-1,O-2) but not answered in the reply, want it reported failed, got:\n%s", out)
+	}
+	if !strings.Contains(out, "O-2") {
+		t.Fatalf("want O-2's updated link reported, got:\n%s", out)
+	}
+}

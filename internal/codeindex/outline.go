@@ -343,15 +343,48 @@ func symbolName(id string) string {
 	return id
 }
 
+// stopwords are common English function words excluded from
+// tokenize's output entirely -- found necessary by RelevantPackages'
+// own real-repo verification (M7, K6): unlike Outline's ranking,
+// which only ever reorders a list (a stray match on "a" rarely flips
+// the overall order), RelevantPackages uses a hard score > 0 cutoff
+// to decide whether a package is relevant at all, where even one
+// stopword match is enough to wrongly include an entirely unrelated
+// package -- confirmed against a real 23-package repository, where
+// 15 of 20 genuinely unrelated packages matched purely on words like
+// "a" before this existed.
+var stopwords = map[string]bool{
+	"a": true, "an": true, "and": true, "are": true, "as": true, "at": true,
+	"be": true, "but": true, "by": true, "can": true, "did": true, "do": true,
+	"does": true, "for": true, "from": true, "had": true, "has": true,
+	"have": true, "he": true, "her": true, "his": true, "how": true, "i": true,
+	"if": true, "in": true, "is": true, "it": true, "its": true, "no": true,
+	"not": true, "of": true, "on": true, "or": true, "she": true, "so": true,
+	"that": true, "the": true, "their": true, "they": true, "this": true,
+	"to": true, "was": true, "we": true, "when": true, "where": true,
+	"which": true, "who": true, "why": true, "will": true, "with": true,
+	"you": true, "your": true,
+	// "s" and "t" are not real words here -- splitting on the
+	// apostrophe in a contraction ("user's", "doesn't") leaves them
+	// as their own bare-letter tokens, which otherwise matched almost
+	// any other doc with a possessive or negation in it.
+	"s": true, "t": true,
+}
+
 // tokenize lowercases s and splits it into words, additionally breaking
 // camelCase/PascalCase identifiers apart (codeTTL -> code, TTL), since
-// most of what it tokenizes is Go identifier text, not prose.
+// most of what it tokenizes is Go identifier text, not prose -- then
+// drops common English stopwords, which carry no real relevance signal
+// but match almost any doc comment's prose.
 func tokenize(s string) []string {
 	var words []string
 	var cur []rune
 	flush := func() {
 		if len(cur) > 0 {
-			words = append(words, strings.ToLower(string(cur)))
+			w := strings.ToLower(string(cur))
+			if !stopwords[w] {
+				words = append(words, w)
+			}
 			cur = cur[:0]
 		}
 	}

@@ -645,6 +645,44 @@ func TestRelevantPackagesIgnoresZeroScoringPackages(t *testing.T) {
 	}
 }
 
+// TestRelevantPackagesIgnoresStopwordOnlyOverlap is a real bug found
+// against an actual 23-package repository (M7, K6): two packages
+// sharing nothing but common English words like "a" scored as
+// "relevant" to every requirement, since any overlap at all passed
+// the > 0 cutoff -- 15 of 20 genuinely unrelated packages matched
+// this way before stopwords were excluded from tokenize.
+func TestRelevantPackagesIgnoresStopwordOnlyOverlap(t *testing.T) {
+	ix := relevancePkgFixture(t)
+	// Shares only "a", "is", "to" with alpha/beta/gamma's own doc
+	// text -- no real content word in common with any of them.
+	got := RelevantPackages(ix, "a cat is here to stay")
+	if len(got) != 0 {
+		t.Fatalf("stopword-only overlap should never count as relevant, got %v", got)
+	}
+}
+
+// TestRelevantPackagesIgnoresContractionArtifacts is the second half
+// of the same real bug: splitting a possessive ("user's") on its
+// apostrophe leaves a bare "s" token, which then matched any other
+// doc with a possessive or plural ending in "'s" in it, purely by
+// tokenizer accident.
+func TestRelevantPackagesIgnoresContractionArtifacts(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"audio/audio.go": "package audio\n\n" +
+			"// Resample changes an audio stream's sample rate.\n" +
+			"func Resample() bool { return true }\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := RelevantPackages(ix, "a user's credentials are validated at login")
+	if len(got) != 0 {
+		t.Fatalf("want no overlap (the only shared token was the bare 's' from each side's own possessive), got %v", got)
+	}
+}
+
 func TestOutlinePackagesFilterRestrictsSummaryAndBody(t *testing.T) {
 	ix := multiPkgOutlineFixture(t)
 	out := Outline(ix, OutlineOptions{Packages: []string{"x/zzz"}})

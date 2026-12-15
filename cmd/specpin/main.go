@@ -942,7 +942,7 @@ func cmdLink(args []string, out, errOut io.Writer) error {
 	printPrompt := fs.Bool("print-prompt", false, "print the prompt instead of running the agent")
 	from := fs.String("from", "", "read the agent's reply from this file (- for stdin)")
 	timeout := fs.Duration("timeout", 5*time.Minute, "how long to wait for the agent")
-	only := fs.String("only", "", `relink only what changed since the approved link set (pass "changed")`)
+	only := fs.String("only", "", `relink only what changed since the approved link set (pass "changed"), or these specific requirement IDs, comma-separated (e.g. "O-1,O-2") -- the exact form a failed batch's retry command (M7) uses`)
 	allowSecrets := fs.Bool("allow-secrets", false, "send the prompt even if it looks like it contains a secret")
 	commitFlag := fs.String("commit", "", "pin the proposed link set to this commit instead of HEAD")
 	pickCommitFlag := fs.Bool("pick-commit", false, "show recent commits and choose one instead of using HEAD")
@@ -953,15 +953,16 @@ func cmdLink(args []string, out, errOut io.Writer) error {
 	if len(pos) != 1 {
 		return usageError("link takes one doc name")
 	}
+	var onlyReqs []string
 	if *only != "" && *only != "changed" {
-		return usageError(`--only must be "changed"`)
+		onlyReqs = strings.Split(*only, ",")
 	}
 	slug := pos[0]
 	st, err := open()
 	if err != nil {
 		return err
 	}
-	opts := link.Options{Paths: []string(paths), OnlyChanged: *only == "changed"}
+	opts := link.Options{Paths: []string(paths), OnlyChanged: *only == "changed", OnlyReqs: onlyReqs}
 
 	// Code from the repo goes into this prompt, so it is scanned for
 	// likely secrets before it is ever sent or printed -- but not for
