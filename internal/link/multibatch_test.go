@@ -184,6 +184,66 @@ func TestLinkRespondTransportErrorAbortsWholeRun(t *testing.T) {
 	}
 }
 
+const combinedReply = `{"items":[` +
+	`{"req":"O-1","status":"implemented","how":"Logs the user in.","symbols":[{"id":"x/auth.Login","role":"implements"}]},` +
+	`{"req":"O-2","status":"implemented","how":"Creates an invoice.","symbols":[{"id":"x/billing.Invoice","role":"implements"}]}` +
+	`]}`
+
+// TestAcceptRoutesCombinedReplyToMatchingBatches is the manual
+// workflow's whole point: one file, written in one sitting, covering
+// every batch's requirements together -- exactly as --print-prompt
+// showed them -- produces the same result an automated multi-call run
+// would.
+func TestAcceptRoutesCombinedReplyToMatchingBatches(t *testing.T) {
+	st, commit := newMultiBatchDoc(t)
+	res, err := Accept(st, "doc", combinedReply, "you", commit, Options{}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Items) != 2 {
+		t.Fatalf("want both requirements linked from the one combined reply, got %+v", res.Items)
+	}
+	if len(res.FailedReqs) != 0 {
+		t.Fatalf("want no failures, got %v", res.FailedReqs)
+	}
+}
+
+// TestAcceptPartialReplyFailsOnlyItsOwnBatch checks that a combined
+// reply missing one batch's requirement only fails that batch --
+// Validate's existing "this requirement was not linked" check catches
+// it, and the other batch's result is still saved.
+func TestAcceptPartialReplyFailsOnlyItsOwnBatch(t *testing.T) {
+	st, commit := newMultiBatchDoc(t)
+	onlyO2 := `{"items":[{"req":"O-2","status":"implemented","how":"Creates an invoice.","symbols":[{"id":"x/billing.Invoice","role":"implements"}]}]}`
+	res, err := Accept(st, "doc", onlyO2, "you", commit, Options{}, t0)
+	if err != nil {
+		t.Fatalf("a partial success should not return an error, got %v", err)
+	}
+	if len(res.Items) != 1 || res.Items[0].Req != "O-2" {
+		t.Fatalf("want only O-2 saved, got %+v", res.Items)
+	}
+	if len(res.FailedReqs) != 1 || res.FailedReqs[0] != "O-1" {
+		t.Fatalf("want FailedReqs [O-1] (missing from the reply), got %v", res.FailedReqs)
+	}
+}
+
+// TestAcceptSingleBatchUnchangedFromBeforeMultiCall checks the common
+// case (every repo this project tested before gin): a single-batch
+// doc's Accept behaves exactly as it did before M7 existed.
+func TestAcceptSingleBatchUnchangedFromBeforeMultiCall(t *testing.T) {
+	st, commit := newLinkableDoc(t, "doc")
+	res, err := Accept(st, "doc", goodReply, "you", commit, Options{}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Items) != 1 || res.Items[0].Req != "O-1" {
+		t.Fatalf("got %+v", res.Items)
+	}
+	if len(res.FailedReqs) != 0 {
+		t.Fatalf("want no failures, got %v", res.FailedReqs)
+	}
+}
+
 func TestLinkProgressCalledOncePerBatchInOrder(t *testing.T) {
 	st, commit := newMultiBatchDoc(t)
 	var calls int
