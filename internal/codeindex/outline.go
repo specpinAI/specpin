@@ -25,80 +25,159 @@ type OutlineOptions struct {
 }
 
 // Outline renders ix as text for the link prompt: a summary line per
-// symbol (grouped by package), then as much full source as the budget
-// allows, ranked by relevance to Requirements. Among equally-ranked
-// symbols, a test's body is included only once every non-test symbol
-// that fits already has been.
+// symbol (grouped by package, packages ordered by relevance to
+// Requirements), then as much full source as the budget allows,
+// ranked by relevance to Requirements. Among equally-ranked symbols, a
+// test's body is included only once every non-test symbol that fits
+// already has been.
+//
+// The summary is capped at half the budget, so a huge repository's
+// summary can never crowd out all space for full source; whatever a
+// smaller summary doesn't use rolls over to bodies, same as before
+// this cap existed. Anything left out -- a package from the summary,
+// a symbol's full source from the body -- is counted and named in a
+// short note, so the result never silently reads as complete when it
+// isn't (found against a real repo at scale: with no cap and no note,
+// gin's own summary alone could exceed the whole budget, and the
+// result was truncated mid-file with no sign anything was missing).
 func Outline(ix *Index, opts OutlineOptions) string {
 	budget := opts.Budget
 	if budget <= 0 {
 		budget = DefaultBudget
 	}
+	want := wantWords(opts.Requirements)
 
-	var summary strings.Builder
-	writeSummary(&summary, ix.Symbols)
-	head := summary.String()
-	if remaining := budget - runeLen(head); remaining <= 0 {
-		return truncate(head, budget)
+	summary, omittedPkgs := writeSummary(ix.Symbols, rankPackagesForBudget(ix.Symbols, want), budget/2)
+	if omittedPkgs > 0 {
+		summary += fmt.Sprintf("\n(%d package(s) omitted from the summary above -- the repository is too large for this budget)\n", omittedPkgs)
 	}
 
 	var body strings.Builder
-	remaining := budget - runeLen(head)
-	for _, s := range rankForBudget(ix.Symbols, opts.Requirements) {
-		src, err := ix.Source(s.ID)
-		if err != nil || src == "" {
-			continue
-		}
-		entry := fmt.Sprintf("\n%s:\n%s\n", s.ID, src)
-		if n := runeLen(entry); n <= remaining {
-			body.WriteString(entry)
-			remaining -= n
+	omittedSymbols := 0
+	if remaining := budget - runeLen(summary); remaining > 0 {
+		for _, s := range rankForBudget(ix.Symbols, want) {
+			src, err := ix.Source(s.ID)
+			if err != nil || src == "" {
+				continue
+			}
+			entry := fmt.Sprintf("\n%s:\n%s\n", s.ID, src)
+			if n := runeLen(entry); n <= remaining {
+				body.WriteString(entry)
+				remaining -= n
+			} else {
+				omittedSymbols++
+			}
 		}
 	}
-	return head + body.String()
+	bodyStr := body.String()
+	if omittedSymbols > 0 {
+		bodyStr += fmt.Sprintf("\n(%d symbol(s)' full source omitted above -- the repository is too large for this budget)\n", omittedSymbols)
+	}
+
+	// A hard guarantee regardless of the arithmetic above: the notes
+	// themselves could push a tiny budget over the edge, so the
+	// complete result is always clamped, at a whole-line boundary,
+	// rather than trusting every piece above to have left exactly
+	// enough room.
+	return truncateAtLine(summary+bodyStr, budget)
 }
 
 func runeLen(s string) int { return len([]rune(s)) }
 
-func writeSummary(b *strings.Builder, symbols []Symbol) {
-	last := ""
-	first := true
-	for _, s := range symbols {
-		if s.Package != last {
-			if !first {
-				b.WriteString("\n")
-			}
-			fmt.Fprintf(b, "## package %s\n\n", s.Package)
-			last, first = s.Package, false
-		}
-		fmt.Fprintf(b, "%s | %s | %s | %s\n", s.ID, s.Kind, s.Signature, s.Doc)
+// truncateAtLine returns s unchanged if it already fits within budget
+// runes; otherwise the longest prefix of s that both fits and ends at
+// a full line, never a partial one -- the exact "truncated mid-file"
+// bug field-testing found with the old plain rune-count truncate
+// (still used, unchanged, for single-line text like signatures, where
+// a mid-line cut is not a new kind of problem).
+func truncateAtLine(s string, budget int) string {
+	r := []rune(s)
+	if len(r) <= budget {
+		return s
 	}
+	cut := string(r[:budget])
+	if i := strings.LastIndexByte(cut, '\n'); i >= 0 {
+		return cut[:i+1]
+	}
+	return ""
 }
 
-// rankForBudget sorts a copy of symbols by relevance to requirements
-// (word overlap, descending), then non-test before test, then by ID --
-// so the result is fully deterministic even when every score ties.
-func rankForBudget(symbols []Symbol, requirements []string) []Symbol {
-	want := map[string]bool{}
-	for _, r := range requirements {
-		for _, w := range tokenize(r) {
-			want[w] = true
+// writeSummary renders one "## package" block per entry in pkgOrder,
+// in that order, keeping a block only if it fits within limit -- so a
+// cut always lands between whole blocks, never mid-line. Returns the
+// text and how many packages in pkgOrder did not fit.
+func writeSummary(symbols []Symbol, pkgOrder []string, limit int) (string, int) {
+	byPkg := map[string][]Symbol{}
+	for _, s := range symbols {
+		byPkg[s.Package] = append(byPkg[s.Package], s)
+	}
+
+	var b strings.Builder
+	used, wrote, omitted := 0, false, 0
+	for _, pkg := range pkgOrder {
+		var block strings.Builder
+		if wrote {
+			block.WriteString("\n")
+		}
+		fmt.Fprintf(&block, "## package %s\n\n", pkg)
+		for _, s := range byPkg[pkg] {
+			fmt.Fprintf(&block, "%s | %s | %s | %s\n", s.ID, s.Kind, s.Signature, s.Doc)
+		}
+		entry := block.String()
+		if n := runeLen(entry); used+n <= limit {
+			b.WriteString(entry)
+			used += n
+			wrote = true
+		} else {
+			omitted++
 		}
 	}
+	return b.String(), omitted
+}
+
+// rankPackagesForBudget orders every package in symbols by its best
+// (highest-scoring) symbol's relevance to want, descending, ties
+// broken by package path -- so writeSummary cuts the least relevant
+// packages first, not whichever happens to sort first alphabetically.
+func rankPackagesForBudget(symbols []Symbol, want map[string]bool) []string {
+	best := map[string]int{}
+	seen := map[string]bool{}
+	var order []string
+	for _, s := range symbols {
+		if !seen[s.Package] {
+			seen[s.Package] = true
+			order = append(order, s.Package)
+		}
+		// best[s.Package] correctly reads as 0 for a package not yet
+		// scored -- seen (not best's own presence) is what tracks
+		// whether a package has already been added to order, since a
+		// package whose first symbol scores exactly 0 would otherwise
+		// never actually create a key in best, and so would look
+		// "not yet in order" again on its second symbol too.
+		if sc := scoreSymbol(s, want); sc > best[s.Package] {
+			best[s.Package] = sc
+		}
+	}
+	sort.Slice(order, func(i, j int) bool {
+		if best[order[i]] != best[order[j]] {
+			return best[order[i]] > best[order[j]]
+		}
+		return order[i] < order[j]
+	})
+	return order
+}
+
+// rankForBudget sorts a copy of symbols by relevance to want (word
+// overlap, descending), then non-test before test, then by ID -- so
+// the result is fully deterministic even when every score ties.
+func rankForBudget(symbols []Symbol, want map[string]bool) []Symbol {
 	type scored struct {
 		sym   Symbol
 		score int
 	}
 	list := make([]scored, len(symbols))
 	for i, s := range symbols {
-		text := symbolName(s.ID) + " " + s.Signature + " " + s.Doc
-		score := 0
-		for _, w := range tokenize(text) {
-			if want[w] {
-				score++
-			}
-		}
-		list[i] = scored{sym: s, score: score}
+		list[i] = scored{sym: s, score: scoreSymbol(s, want)}
 	}
 	sort.SliceStable(list, func(i, j int) bool {
 		a, b := list[i], list[j]
@@ -115,6 +194,31 @@ func rankForBudget(symbols []Symbol, requirements []string) []Symbol {
 		out[i] = sc.sym
 	}
 	return out
+}
+
+// wantWords collects every tokenized word across requirements into a
+// set, for scoreSymbol to test membership against.
+func wantWords(requirements []string) map[string]bool {
+	want := map[string]bool{}
+	for _, r := range requirements {
+		for _, w := range tokenize(r) {
+			want[w] = true
+		}
+	}
+	return want
+}
+
+// scoreSymbol counts how many of s's own tokenized name, signature
+// and doc words appear in want.
+func scoreSymbol(s Symbol, want map[string]bool) int {
+	text := symbolName(s.ID) + " " + s.Signature + " " + s.Doc
+	score := 0
+	for _, w := range tokenize(text) {
+		if want[w] {
+			score++
+		}
+	}
+	return score
 }
 
 func symbolName(id string) string {

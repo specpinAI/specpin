@@ -457,3 +457,79 @@ verify/ack time, so a renamed-but-otherwise-identical referenced const
 is treated as a new, unrelated name, not a move) -- none of these were
 reported by field-testing yet, so none are addressed here; they would be
 if or when a real repo surfaces one.
+
+## Round 6: the link prompt's character budget (G10)
+
+The second of Round 4's two open findings, picked up next, right after
+Round 5 landed: gin's own outline exceeded the 60,000-character default,
+truncating mid-file, so the agent could not see most function bodies or
+several sub-packages.
+
+**Design.** Extends `codeindex.Outline` directly rather than building a
+new mechanism (multiple agent calls per doc, "linking in rounds", was
+considered and set aside -- it would handle an unbounded repo with no
+ceiling, but costs more real agent calls and real complexity reconciling
+replies across rounds; nothing field-tested so far has shown a repo that
+actually outgrows a well-prioritized single prompt).
+
+Three changes, all in `internal/codeindex/outline.go`:
+
+1. The summary section is now written in *package* relevance order: each
+   package is scored by its best-matching symbol, reusing the exact
+   word-overlap scoring `rankForBudget` already used for individual
+   symbols (`rankPackagesForBudget`, `scoreSymbol`, `wantWords` factored
+   out so both the symbol- and package-level ranking share one scorer).
+   Previously the summary was written in whatever order symbols
+   naturally appeared in (effectively alphabetical by package path), so
+   if a cut had to happen, whichever package sorted first survived --
+   not whichever was actually relevant.
+2. The summary is capped at half the budget and built one whole package
+   block at a time, keeping a block only if it fits in what is left of
+   that cap -- a cut always lands between whole blocks, never mid-line,
+   which is the literal "truncated mid-file" bug. A summary smaller than
+   the cap is unaffected: the body still gets whatever is left over,
+   exactly as before this change, so a small repo's output is unchanged.
+3. Anything actually left out -- a package from the summary, a symbol's
+   full source from the body -- is counted and named in a short
+   plain-English note appended after that section, so the agent is never
+   silently working from a view of the repo it doesn't know is
+   incomplete, and the same text is visible to a person via
+   `--print-prompt`. A final whole-line-boundary clamp
+   (`truncateAtLine`, new, distinct from the existing single-line
+   `truncate` still used for signatures) guarantees the overall result
+   never exceeds budget even in the rare case where the notes themselves
+   would have pushed it over.
+
+A real bug surfaced while building this, not by field-testing: the first
+version of `rankPackagesForBudget` tracked "have I already added this
+package to the order" by checking whether the package had a key in the
+score map -- but a package whose first-encountered symbol scores exactly
+0 never actually writes that key (`0 > 0` is false), so the same package
+got appended to the order list a second time on its next symbol, with a
+second, wasted (and double-counted) summary attempt. Caught by a
+deliberately adversarial test fixture (two packages, one scoring 0 on
+every symbol) before it ever reached a real repo. Fixed by tracking
+"already added" with its own `seen` set, independent of the score map's
+zero-value ambiguity.
+
+**Verification.** Unit tests for the ranking, the clean-truncation
+helper, the body-budget floor, and both omission notes, plus a tight
+budget sweep (5 to 400 characters against a small fixture) asserting the
+hard cap is never exceeded. Then the real thing: a synthetic 61-package,
+~900-symbol repository (60 irrelevant packages, one `authpkg` with the
+actual requirement's `const`/`func`) -- large enough that its full
+outline is far past 60,000 characters. `specpin link doc --print-prompt`
+against it: the outline came out at exactly 59,975 runes, under budget,
+ending on a whole line; `authpkg`'s summary block was the *first* one in
+the output despite sorting after all 60 numbered packages alphabetically
+("pkg000".."pkg059" < "authpkg" lexically); a note read
+"(42 package(s) omitted from the summary above -- the repository is too
+large for this budget)" -- 19 packages kept plus 42 omitted correctly
+summed to all 61; and `Abort`'s and `abortLimit`'s full source both made
+it into the body.
+
+**Consequences.** No design questions left open in this decision as of
+G10 -- both of Round 4's findings are now addressed. If a real repo is
+ever found to outgrow even a well-prioritized single prompt (not
+reported by field-testing yet), linking in rounds would be the next
+thing to design, as a genuinely new mechanism, not a patch to this one.

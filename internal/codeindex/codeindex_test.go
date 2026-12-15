@@ -434,6 +434,124 @@ func TestOutlineDeterministic(t *testing.T) {
 	}
 }
 
+// multiPkgOutlineFixture builds a two-package module: x/aaa (sorts
+// first alphabetically, but irrelevant to the requirement) and
+// x/zzz (sorts last, but relevant) -- so any test using it can tell
+// relevance-ordering apart from alphabetical ordering.
+func multiPkgOutlineFixture(t *testing.T) *Index {
+	t.Helper()
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"aaa/aaa.go": "package aaa\n\n" +
+			"// Unrelated does something else entirely.\n" +
+			"func Unrelated() bool { return false }\n\n" +
+			"// AlsoUnrelated does yet another unrelated thing.\n" +
+			"func AlsoUnrelated() bool { return false }\n",
+		"zzz/zzz.go": "package zzz\n\n" +
+			"// codeTTL sets how long a code stays valid before it must expire.\n" +
+			"const codeTTL = 5\n\n" +
+			"// Verify checks whether a code is about to expire.\n" +
+			"func Verify() bool { return true }\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ix
+}
+
+var outlineReqWords = []string{"codes expire after 5 minutes and can be verified"}
+
+func TestOutlineRanksPackagesByRelevanceInSummary(t *testing.T) {
+	ix := multiPkgOutlineFixture(t)
+	// A budget whose summary half is big enough for exactly one
+	// package's block, not both.
+	out := Outline(ix, OutlineOptions{Budget: 450, Requirements: outlineReqWords})
+	if !strings.Contains(out, "## package x/zzz") {
+		t.Fatalf("the relevant package (x/zzz) should survive the cut:\n%s", out)
+	}
+	if strings.Contains(out, "## package x/aaa") {
+		t.Fatalf("the irrelevant package (x/aaa) sorts first alphabetically but should be the one cut:\n%s", out)
+	}
+}
+
+func TestOutlineSummaryTruncatesAtLineBoundary(t *testing.T) {
+	s := "x.A | func | func A() | \nx.B | func | func B() | \n"
+	firstLineLen := strings.Index(s, "\n") + 1
+
+	if got := truncateAtLine(s, firstLineLen-1); got != "" {
+		t.Fatalf("a budget shorter than the first line should yield nothing, not a partial line: got %q", got)
+	}
+	if got := truncateAtLine(s, firstLineLen+5); got != s[:firstLineLen] {
+		t.Fatalf("got %q, want exactly the first whole line %q", got, s[:firstLineLen])
+	}
+	if got := truncateAtLine(s, 1000); got != s {
+		t.Fatalf("a budget bigger than s should return s unchanged, got %q", got)
+	}
+}
+
+func TestOutlineReservesBodyBudgetWhenSummaryIsLarge(t *testing.T) {
+	ix := multiPkgOutlineFixture(t)
+	// A budget just big enough for one package's summary block to
+	// consume nearly all of it under the old (uncapped) design --
+	// Verify's own body must still appear.
+	out := Outline(ix, OutlineOptions{Budget: 300, Requirements: outlineReqWords})
+	if !strings.Contains(out, "\nx/zzz.Verify:\n") {
+		t.Fatalf("the body must still get space even with a relatively large summary:\n%s", out)
+	}
+}
+
+func TestOutlineNoNotesWhenNothingOmitted(t *testing.T) {
+	ix := multiPkgOutlineFixture(t)
+	out := Outline(ix, OutlineOptions{Requirements: outlineReqWords}) // default budget, everything fits
+	if strings.Contains(out, "omitted") {
+		t.Fatalf("nothing should be reported omitted when everything fit:\n%s", out)
+	}
+}
+
+func TestOutlineNotesOmittedPackages(t *testing.T) {
+	ix := multiPkgOutlineFixture(t)
+	out := Outline(ix, OutlineOptions{Budget: 450, Requirements: outlineReqWords})
+	if !strings.Contains(out, "1 package(s) omitted from the summary above") {
+		t.Fatalf("expected a note naming the omitted package, got:\n%s", out)
+	}
+}
+
+func TestOutlineNotesOmittedSymbols(t *testing.T) {
+	// One large function (C) next to two tiny ones (A, B), so there is
+	// a budget wide enough for A and B's bodies plus the note, but not
+	// for C's too.
+	src := "package x\n\n" +
+		"func A() int { return 1 }\n\n" +
+		"func B() int { return 2 }\n\n" +
+		"func C() int {\n" + strings.Repeat("\t_ = 1\n", 60) + "\treturn 3\n}\n"
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go":   src,
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := Outline(ix, OutlineOptions{Budget: 300})
+	if !strings.Contains(out, "1 symbol(s)' full source omitted above") {
+		t.Fatalf("expected a note naming the omitted symbol body, got:\n%s", out)
+	}
+	if strings.Contains(out, "\nx.C:\n") {
+		t.Fatalf("x.C's body should be exactly what got omitted:\n%s", out)
+	}
+}
+
+func TestOutlineNeverExceedsBudgetEvenWithNotes(t *testing.T) {
+	ix := multiPkgOutlineFixture(t)
+	for _, budget := range []int{5, 10, 20, 30, 50, 80, 150, 260, 300, 400} {
+		out := Outline(ix, OutlineOptions{Budget: budget, Requirements: outlineReqWords})
+		if n := len([]rune(out)); n > budget {
+			t.Errorf("budget %d: got %d runes (including any omission notes)", budget, n)
+		}
+	}
+}
+
 func TestBuildAtCommit(t *testing.T) {
 	r := testrepo.New(t)
 	r.Write("go.mod", "module x\n\ngo 1.22\n")
