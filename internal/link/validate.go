@@ -178,6 +178,17 @@ func Fill(items []store.LinkItem, ix *codeindex.Index) ([]store.LinkItem, []stri
 					}
 				}
 			}
+			if refs, err := ix.ReferencedSymbols(s.ID); err == nil && len(refs) > 0 {
+				// A const/var/type ref, or a func/method that references
+				// nothing, errors or returns none here -- both are the
+				// ordinary case, not a degraded one, so unlike a bad
+				// sub_stmts this is never worth a note.
+				m := make(map[string]string, len(refs))
+				for _, r := range refs {
+					m[r.ID] = r.Fingerprint
+				}
+				ref.RefFingerprints = m
+			}
 			cp.Symbols[j] = ref
 		}
 		out[i] = cp

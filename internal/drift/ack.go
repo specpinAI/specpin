@@ -95,6 +95,17 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 			anyChanged = true
 			sym, _ := ix.Lookup(sr.ID)
 			newFPs = append(newFPs, sym.Fingerprint)
+			for _, refID := range sr.ChangedRefs {
+				// Without this, two different reference-only drifts
+				// (the linked symbol's own fingerprint never changes in
+				// either) would share the exact same oldFPs/newFPs, and
+				// so the exact same explain cache key -- returning a
+				// stale cached verdict from the first for the second.
+				oldFPs = append(oldFPs, ref.RefFingerprints[refID])
+				if cur, ok := ix.Lookup(refID); ok {
+					newFPs = append(newFPs, cur.Fingerprint)
+				}
+			}
 			newRef := store.SymbolRef{ID: sr.ID, Role: ref.Role, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, Fingerprint: sym.Fingerprint}
 			if ref.SubStmts != nil {
 				// Carry the sub-range forward (re-resolved against
@@ -112,6 +123,19 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 						newRef.SubLines = &lines
 					}
 				}
+			}
+			if refs, err := ix.ReferencedSymbols(sr.ID); err == nil && len(refs) > 0 {
+				// Carry RefFingerprints forward too, recomputed against
+				// wherever the symbol is now -- the same reasoning as
+				// SubStmts just above: acking means "this is fine now",
+				// so the new baseline must reflect what the referenced
+				// symbols currently look like, not silently drop back to
+				// never tracking them again.
+				m := make(map[string]string, len(refs))
+				for _, r := range refs {
+					m[r.ID] = r.Fingerprint
+				}
+				newRef.RefFingerprints = m
 			}
 			newSymbols[i] = newRef
 			changes = append(changes, store.FingerprintChange{ID: ref.ID, From: ref.Fingerprint, To: sym.Fingerprint})

@@ -94,6 +94,18 @@ func BuildCodeComparison(st *store.Store, root, slug, reqID string) (*CodeCompar
 		} else if src, err := ix.Source(sr.ID); err == nil {
 			newParts = append(newParts, src)
 		}
+		// When this symbol's own text is unchanged and what actually
+		// drifted is a package-level reference, show that referenced
+		// symbol's own old/new code too -- otherwise both sides would
+		// read identically here, leaving the real change invisible.
+		for _, refID := range sr.ChangedRefs {
+			if src, err := oldIx.Source(refID); err == nil {
+				oldParts = append(oldParts, src)
+			}
+			if src, err := ix.Source(refID); err == nil {
+				newParts = append(newParts, src)
+			}
+		}
 	}
 	return &CodeComparison{
 		OldCode: strings.Join(oldParts, "\n\n"),

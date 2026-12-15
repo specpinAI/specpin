@@ -385,3 +385,75 @@ just at verify time) would make the budget problem worse, not better, so
 whichever design addresses the budget question should keep finding E's
 basic needs in mind -- a file that cannot be parsed should never silently
 consume prompt budget pretending to be real code either.
+
+## Round 5: fingerprinting what a linked symbol references (G9)
+
+The first of Round 4's two open findings, picked up directly off the
+user's own diagnosis: a requirement linked to function F did not notice a
+change to a package-level const/var/func F reads (gin's real example: an
+abort-limit constant). The user chose this one to build first, ahead of
+the link prompt's budget problem.
+
+**Design.** `codeindex.Index.ReferencedSymbols(symbolID)`: for a func or
+method, walks its body for bare identifiers and matches them by *name*
+against that function's own package's top-level consts, vars and funcs --
+one level deep, never looking at what those symbols themselves reference,
+and never resolving a method call (both need `go/types`, deliberately
+avoided throughout this project, same reasoning as the rest of 0003). No
+scope or shadowing tracking: a local variable or parameter sharing a
+package-level name is still reported, the same false-positive-over-
+false-negative tradeoff `sub_stmts` already makes for an agent's own range
+choice.
+
+`store.SymbolRef` gains `RefFingerprints map[string]string`, computed by
+`link.Fill` for any func/method ref (whole-symbol or sub-ranged) and
+carried forward by `drift.Ack`, exactly where `SubFingerprint` already is.
+`drift.checkSymbol` compares it only when nothing else already explains
+drift (the symbol's own fingerprint, or sub-fingerprint, is unchanged) --
+checking it unconditionally would be redundant noise on top of a real
+text change. `SymbolReport` gains `ChangedRefs`, naming exactly which
+referenced symbol drifted, so a function that looks untouched is never
+reported "changed" with no visible reason.
+
+Two surfaces needed updating beyond detection, both because the linked
+symbol's own text is unchanged in this case -- showing its own lines or
+history would be misleading, not just incomplete:
+
+- `fillBlame` blames the (first, sorted) changed reference's own current
+  file/lines instead of the linked symbol's unchanged ones.
+- `BuildCodeComparison` and `buildExplainInput` also show the changed
+  reference's own old/new code, so the Drift proof screen and `--explain`
+  never show identical old/new text for a symbol that really did drift.
+
+A real correctness bug surfaced while wiring this in, not by field-
+testing but by reasoning through the existing explain-cache key: both
+`Ack` and `ExplainReport`/`buildExplainInput` key a cached explanation on
+the linked symbols' own old/new fingerprints. Since a reference-only
+drift leaves those fingerprints identical, two *different* reference-only
+changes (say, an abort limit lowered twice, to different values) would
+have shared the exact same cache key -- returning a stale cached verdict
+from the first change for the second. Fixed by folding each changed
+reference's own old/new fingerprint into the same key material.
+
+**Verification.** Unit tests at every layer (`codeindex.ReferencedSymbols`,
+`link.Fill`, `drift.Ack`, `drift.checkSymbol`, blame, code comparison).
+Then the real thing, end to end, against a hand-built scratch repo with
+the binary (not go test): a package-level `abortIndex` const read by an
+otherwise-untouched `Abort` function, lowered from 63 to 31 in its own
+commit. `specpin verify` reported `changed` and printed
+`"abortIndex changed, not Abort itself"`, blaming the real commit; the UI
+(checked with headless Chrome against the running server, not just the
+JSON API) showed the same note on the Today card and on the Drift proof
+screen, whose code diff showed `abortIndex = 63` next to `abortIndex = 31`
+rather than two identical copies of `Abort`'s own unchanged body.
+
+**Consequences.** Still open from Round 4: the link prompt's character
+budget not scaling to a large repo. Known, accepted limits of this
+design, matching `sub_stmts`'s own: no cross-package resolution, no
+method-call resolution, no scope/shadowing tracking (false positives
+possible, false negatives are not), and no tracking of a *rename* of the
+referenced symbol itself (`ReferencedSymbols` matches by name at
+verify/ack time, so a renamed-but-otherwise-identical referenced const
+is treated as a new, unrelated name, not a move) -- none of these were
+reported by field-testing yet, so none are addressed here; they would be
+if or when a real repo surfaces one.

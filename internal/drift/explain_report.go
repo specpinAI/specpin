@@ -134,6 +134,10 @@ func linkItemsByReq(st *store.Store, slug string, ls *store.LinkSetMeta) (map[st
 // of each side for the cache key.
 func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.Index) (in ExplainInput, oldFingerprints, newFingerprints string) {
 	var oldParts, newParts, idents, oldFPs, newFPs, subjects []string
+	refsByID := map[string]store.SymbolRef{}
+	for _, ref := range item.Symbols {
+		refsByID[ref.ID] = ref
+	}
 	for _, ref := range item.Symbols {
 		if ref.SubLines != nil {
 			// Only the linked lines, not the whole symbol -- less
@@ -167,6 +171,28 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 				}
 			} else if src, err := ix.Source(sr.ID); err == nil {
 				newParts = append(newParts, src)
+			}
+		}
+		// When this symbol's own text is unchanged and what actually
+		// drifted is a package-level reference, include that
+		// referenced symbol's own old/new code and fingerprints too --
+		// otherwise the agent would see identical old/new code for sr
+		// itself, and two different reference-only changes would share
+		// an explain cache key (oldFPs/newFPs below unchanged between
+		// them), returning a stale cached explanation for the second.
+		if origRef, ok := refsByID[sr.ID]; ok {
+			for _, refID := range sr.ChangedRefs {
+				oldFPs = append(oldFPs, origRef.RefFingerprints[refID])
+				if src, err := oldIx.Source(refID); err == nil {
+					oldParts = append(oldParts, src)
+				}
+				if cur, ok := ix.Lookup(refID); ok {
+					newFPs = append(newFPs, cur.Fingerprint)
+					if src, err := ix.Source(refID); err == nil {
+						newParts = append(newParts, src)
+					}
+				}
+				idents = append(idents, symbolBareName(refID))
 			}
 		}
 	}

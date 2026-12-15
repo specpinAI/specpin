@@ -39,6 +39,15 @@
     return d.innerHTML;
   }
 
+  // bareName returns id without its package or receiver type, e.g.
+  // "example.com/app/otp.codeTTL" -> "codeTTL" -- mirrors cmd/specpin's
+  // symbolTail, so a changed reference is named the same short way the
+  // CLI names it.
+  function bareName(id) {
+    var dot = (id || "").lastIndexOf(".");
+    return dot >= 0 ? id.slice(dot + 1) : id;
+  }
+
   // relDate renders an ISO timestamp the same plain way the CLI does:
   // just a readable local date, nothing fancier needed here.
   function relDate(iso) {
@@ -80,7 +89,10 @@
       ? (sym.parse_error
           ? esc(sym.parse_error) + " (shown as missing because this file doesn't parse right now, not because it was deleted)"
           : '<span class="mono">' + esc(sym.file) + ":" + symLine + "</span>" +
-            (commit && commit.sha ? ", changed in <span class=\"mono\">" + esc(commit.sha.slice(0, 7)) + "</span> by " + esc(commit.author) : ""))
+            (commit && commit.sha ? ", changed in <span class=\"mono\">" + esc(commit.sha.slice(0, 7)) + "</span> by " + esc(commit.author) : "") +
+            (sym.changed_refs && sym.changed_refs.length
+              ? " &mdash; " + esc(sym.changed_refs.map(bareName).join(", ")) + " changed, not " + esc(bareName(sym.id)) + " itself"
+              : ""))
       : "no linked symbol";
     if (req.relink_hint) {
       meta += ' &mdash; code near this changed since it was linked; run <code>specpin link ' + esc(doc.doc) + ' --only changed</code> to check if it’s done now';
@@ -777,6 +789,9 @@
           (c.sha
             ? '<span class="mono">' + esc(c.sha.slice(0, 7)) + "</span> by " + esc(c.author) + ": " + esc(c.subject)
             : "uncommitted changes") +
+          (s.changed_refs && s.changed_refs.length
+            ? " &mdash; " + esc(s.changed_refs.map(bareName).join(", ")) + " changed, not " + esc(bareName(s.id)) + " itself"
+            : "") +
           "</li>"
         );
       });

@@ -313,18 +313,29 @@ func symbolDetail(s drift.SymbolReport) string {
 	case s.File != "":
 		loc = fmt.Sprintf("%s:%d %s", s.File, s.Lines[0], symbolTail(s.ID))
 	}
+	refNote := ""
+	if len(s.ChangedRefs) > 0 {
+		// The symbol's own text is unchanged; name what it reads that
+		// actually drifted, so this never reads as an unexplained
+		// "changed" on code that looks untouched.
+		names := make([]string, len(s.ChangedRefs))
+		for i, id := range s.ChangedRefs {
+			names[i] = symbolTail(id)
+		}
+		refNote = fmt.Sprintf(" (%s changed, not %s itself)", strings.Join(names, ", "), symbolTail(s.ID))
+	}
 	if len(s.Commits) == 0 {
-		return fmt.Sprintf("%s, %s", loc, s.State)
+		return fmt.Sprintf("%s, %s%s", loc, s.State, refNote)
 	}
 	c := s.Commits[0]
 	if c.SHA == "" {
-		return fmt.Sprintf("%s, %s: uncommitted changes", loc, s.State)
+		return fmt.Sprintf("%s, %s%s: uncommitted changes", loc, s.State, refNote)
 	}
 	suffix := ""
 	if len(s.Commits) > 1 {
 		suffix = fmt.Sprintf(" (+%d earlier commit(s))", len(s.Commits)-1)
 	}
-	return fmt.Sprintf("%s, %s in %s by %s %s: %q%s", loc, s.State, c.Short(), c.Author, relativeDate(c.Date), c.Subject, suffix)
+	return fmt.Sprintf("%s, %s%s in %s by %s %s: %q%s", loc, s.State, refNote, c.Short(), c.Author, relativeDate(c.Date), c.Subject, suffix)
 }
 
 // symbolTail returns id without its package, e.g.

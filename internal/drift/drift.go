@@ -100,6 +100,14 @@ type SymbolReport struct {
 	// makes every requirement linked anywhere in it look identically
 	// like a deletion, with no way to tell the two apart.
 	ParseError string `json:"parse_error,omitempty"`
+	// ChangedRefs names which of this symbol's package-level
+	// references (store.SymbolRef.RefFingerprints) have themselves
+	// changed since linking -- set only when that is the actual reason
+	// this symbol reports SymChanged while its own fingerprint (or
+	// sub-fingerprint) is unchanged, so the report can name the real
+	// cause (e.g. "abortIndex changed") instead of leaving a function
+	// that looks untouched marked changed with no visible reason.
+	ChangedRefs []string `json:"changed_refs,omitempty"`
 }
 
 // ReqReport is one requirement's drift state. Explanation is left nil
@@ -201,7 +209,7 @@ func Verify(st *store.Store, root string) (*Report, error) {
 		return nil, err
 	}
 	for i := range rep.Docs {
-		if err := fillBlame(st, root, &rep.Docs[i]); err != nil {
+		if err := fillBlame(st, root, &rep.Docs[i], ix); err != nil {
 			return nil, err
 		}
 	}
@@ -212,7 +220,7 @@ func Verify(st *store.Store, root string) (*Report, error) {
 // sets RelinkHint on any not_implemented requirement in dr when a
 // sibling requirement's linked file has changed since this doc's link
 // set was approved.
-func fillBlame(st *store.Store, root string, dr *DocReport) error {
+func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index) error {
 	d, err := st.Doc(dr.Doc)
 	if err != nil {
 		return err
@@ -236,14 +244,25 @@ func fillBlame(st *store.Store, root string, dr *DocReport) error {
 			if sym.State == SymOK || sym.File == "" {
 				continue
 			}
-			lines := sym.Lines
+			file, lines := sym.File, sym.Lines
 			if sym.SubLines != nil {
 				// Blame the requirement's own lines, not the whole
 				// symbol's -- an unrelated commit touching a different
 				// part of the same function should not show up here.
 				lines = *sym.SubLines
 			}
-			commits, err := gitx.Blame(root, ls.Commit, sym.File, lines[0], lines[1])
+			if len(sym.ChangedRefs) > 0 {
+				// sym's own lines are unchanged text; blaming them would
+				// show stale, unrelated history. Blame the (first,
+				// sorted) changed reference's own current location
+				// instead -- that is where the real edit actually is.
+				// Falls back to sym's own lines if the reference is now
+				// missing (ix has nothing to look up).
+				if ref, ok := ix.Lookup(sym.ChangedRefs[0]); ok {
+					file, lines = ref.File, [2]int{ref.StartLine, ref.EndLine}
+				}
+			}
+			commits, err := gitx.Blame(root, ls.Commit, file, lines[0], lines[1])
 			if err != nil {
 				return err
 			}
@@ -486,7 +505,18 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index) SymbolReport {
 		case sym.Fingerprint != ref.Fingerprint:
 			state = SymChanged
 		}
-		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, SubLines: currentSubLines(ref, ref.ID, ix)}
+		var changedRefs []string
+		if state == SymOK {
+			// Only worth checking when nothing else already explains
+			// drift: if the symbol's own text (or its sub-range) already
+			// changed, that is reported already, and checking references
+			// too would be redundant.
+			changedRefs = changedReferences(ref, ix)
+			if len(changedRefs) > 0 {
+				state = SymChanged
+			}
+		}
+		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, SubLines: currentSubLines(ref, ref.ID, ix), ChangedRefs: changedRefs}
 	}
 	if matches := ix.ByFingerprint(ref.Fingerprint); len(matches) == 1 {
 		m := matches[0]
@@ -516,6 +546,23 @@ func parseErrorFor(file string, ix *codeindex.Index) string {
 		return e
 	}
 	return ""
+}
+
+// changedReferences returns, sorted, the IDs of every symbol in
+// ref.RefFingerprints whose current fingerprint no longer matches what
+// was recorded at link/ack time -- including one that has disappeared
+// entirely (treated as changed, not missing: ref's own symbol is still
+// right where it was, only what it reads is gone).
+func changedReferences(ref store.SymbolRef, ix *codeindex.Index) []string {
+	var changed []string
+	for id, oldFP := range ref.RefFingerprints {
+		cur, ok := ix.Lookup(id)
+		if !ok || cur.Fingerprint != oldFP {
+			changed = append(changed, id)
+		}
+	}
+	sort.Strings(changed)
+	return changed
 }
 
 // currentSubLines resolves ref.SubStmts against curID's current body

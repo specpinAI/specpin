@@ -81,6 +81,16 @@ type SymbolRef struct {
 	// SubStmts above for why omitempty needs one on a fixed-size array.
 	SubLines       *[2]int `json:"sub_lines,omitempty"`
 	SubFingerprint string  `json:"sub_fingerprint,omitempty"`
+	// RefFingerprints is the fingerprint of every package-level const,
+	// var or func this symbol's own body directly references, one
+	// level deep (codeindex.Index.ReferencedSymbols), keyed by that
+	// referenced symbol's own ID -- captured whenever this ref is
+	// filled or acked, same as SubFingerprint. Lets drift notice a
+	// change to a value a linked function reads, not just to the
+	// function's own text. nil for a const/var/type ref (only a func
+	// or method has anything to reference) or a func/method that
+	// happens to reference nothing.
+	RefFingerprints map[string]string `json:"ref_fingerprints,omitempty"`
 }
 
 // LinkItem is one requirement's link: its status, a plain-English

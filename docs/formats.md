@@ -116,6 +116,24 @@ fingerprint, computed the same comment/formatting-tolerant way as
 flags a sub-ranged symbol when `sub_fingerprint` itself changes, not
 when anything else in the function does.
 
+`ref_fingerprints` is a map from a referenced symbol's own ID to its
+fingerprint, present whenever a linked `func` or `method` symbol's
+body directly names a package-level `const`, `var` or `func` of its
+own package (`codeindex.Index.ReferencedSymbols`, one level deep: it
+never looks at what those symbols themselves reference, and never
+resolves a method call, since both need `go/types`, deliberately
+avoided). Computed whenever the ref is filled or acked, same as
+`sub_fingerprint`. Lets drift notice a change to a value a linked
+function reads, not just to the function's own text (a real gap found
+against a real repo at scale: a requirement linked to a function did
+not notice a change to a package-level constant it read). There is no
+scope or shadowing tracking -- a local variable or parameter that
+happens to share a package-level name is still recorded as a
+reference, an occasional false positive, never a false negative, the
+same tradeoff `sub_stmts` makes for an agent's own range choice. nil
+for a `const`/`var`/`type` ref, or a `func`/`method` that happens to
+reference nothing.
+
 `file`, `lines` and `fingerprint` always come from SpecPin's own code
 index, never from the agent's reply -- an agent's values for these, if
 it supplies any, are ignored.
@@ -216,6 +234,17 @@ the symbol was never deleted, the file just could not be indexed.
 `state` is still `missing` (nothing can be found in a file that
 doesn't parse), but the real cause is different and worth knowing
 before assuming the code was removed.
+
+A `changed` symbol's `changed_refs`, when present, names which of its
+`ref_fingerprints` entries have themselves changed or disappeared --
+set only when that is the actual reason this symbol is `changed` while
+its own fingerprint (or `sub_fingerprint`) is unchanged, so a person
+is told the real cause (e.g. "abortIndex changed") instead of seeing a
+function that looks untouched reported as plain "changed" with nothing
+visibly different. `commits` for such a symbol point at the changed
+reference's own current location, not the unchanged linked symbol's --
+blaming the linked symbol's own lines here would show stale, unrelated
+history.
 
 `explanation` is only present for a `changed` or `moved` requirement,
 and only when `specpin verify --explain` was used -- a plain `verify`
