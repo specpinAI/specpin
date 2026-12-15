@@ -47,9 +47,12 @@ func Outline(ix *Index, opts OutlineOptions) string {
 	}
 	want := wantWords(opts.Requirements)
 
-	summary, omittedPkgs := writeSummary(ix.Symbols, rankPackagesForBudget(ix.Symbols, want), budget/2)
+	summary, omittedPkgs, omittedLines := writeSummary(ix.Symbols, rankPackagesForBudget(ix.Symbols, want), want, budget/2)
 	if omittedPkgs > 0 {
 		summary += fmt.Sprintf("\n(%d package(s) omitted from the summary above -- the repository is too large for this budget)\n", omittedPkgs)
+	}
+	if omittedLines > 0 {
+		summary += fmt.Sprintf("\n(%d symbol summary line(s) omitted from large packages above -- the repository is too large for this budget)\n", omittedLines)
 	}
 
 	var body strings.Builder
@@ -103,36 +106,90 @@ func truncateAtLine(s string, budget int) string {
 }
 
 // writeSummary renders one "## package" block per entry in pkgOrder,
-// in that order, keeping a block only if it fits within limit -- so a
-// cut always lands between whole blocks, never mid-line. Returns the
-// text and how many packages in pkgOrder did not fit.
-func writeSummary(symbols []Symbol, pkgOrder []string, limit int) (string, int) {
+// in that order. It tries a package's whole block first -- the common
+// case, unchanged from before this fallback existed. When the whole
+// block doesn't fit, it falls back to as many of that package's own
+// symbol lines as fit, ranked by relevance to want first (so the
+// symbols actually needed survive the cut, not whichever happen to
+// come first in the file) -- the real fix for a single package bigger
+// than the entire summary cap on its own (gin's own main, ~132K
+// characters) vanishing entirely rather than being partially visible.
+// If not even the header fits, or the header fits but zero lines do,
+// the package is omitted entirely: a header with nothing under it
+// helps no one.
+//
+// Returns the text, how many packages were omitted entirely, and how
+// many individual symbol lines were omitted from a package that was
+// otherwise at least partially shown -- two different situations
+// worth naming separately to a person or agent reading the result.
+func writeSummary(symbols []Symbol, pkgOrder []string, want map[string]bool, limit int) (string, int, int) {
 	byPkg := map[string][]Symbol{}
 	for _, s := range symbols {
 		byPkg[s.Package] = append(byPkg[s.Package], s)
 	}
 
 	var b strings.Builder
-	used, wrote, omitted := 0, false, 0
+	used, wrote := 0, false
+	omittedPkgs, omittedLines := 0, 0
 	for _, pkg := range pkgOrder {
-		var block strings.Builder
+		lines := append([]Symbol{}, byPkg[pkg]...)
+		sort.SliceStable(lines, func(i, j int) bool { return scoreSymbol(lines[i], want) > scoreSymbol(lines[j], want) })
+
+		sep := ""
 		if wrote {
-			block.WriteString("\n")
+			sep = "\n"
 		}
-		fmt.Fprintf(&block, "## package %s\n\n", pkg)
-		for _, s := range byPkg[pkg] {
-			fmt.Fprintf(&block, "%s | %s | %s | %s\n", s.ID, s.Kind, s.Signature, s.Doc)
+		header := sep + fmt.Sprintf("## package %s\n\n", pkg)
+
+		var full strings.Builder
+		full.WriteString(header)
+		for _, s := range lines {
+			fmt.Fprintf(&full, "%s | %s | %s | %s\n", s.ID, s.Kind, s.Signature, s.Doc)
 		}
-		entry := block.String()
-		if n := runeLen(entry); used+n <= limit {
-			b.WriteString(entry)
+		if n := runeLen(full.String()); used+n <= limit {
+			// The whole package fits -- include it exactly as before,
+			// in its original (not relevance-sorted) order, so a
+			// package small enough to fit whole never changes shape.
+			b.WriteString(sep)
+			fmt.Fprintf(&b, "## package %s\n\n", pkg)
+			for _, s := range byPkg[pkg] {
+				fmt.Fprintf(&b, "%s | %s | %s | %s\n", s.ID, s.Kind, s.Signature, s.Doc)
+			}
 			used += n
 			wrote = true
-		} else {
-			omitted++
+			continue
 		}
+
+		headerLen := runeLen(header)
+		if used+headerLen > limit {
+			omittedPkgs++
+			continue
+		}
+		var kept []string
+		remaining := limit - used - headerLen
+		for _, s := range lines {
+			line := fmt.Sprintf("%s | %s | %s | %s\n", s.ID, s.Kind, s.Signature, s.Doc)
+			if n := runeLen(line); n <= remaining {
+				kept = append(kept, line)
+				remaining -= n
+			}
+		}
+		if len(kept) == 0 {
+			omittedPkgs++
+			continue
+		}
+		b.WriteString(header)
+		for _, l := range kept {
+			b.WriteString(l)
+		}
+		used += headerLen
+		for _, l := range kept {
+			used += runeLen(l)
+		}
+		omittedLines += len(lines) - len(kept)
+		wrote = true
 	}
-	return b.String(), omitted
+	return b.String(), omittedPkgs, omittedLines
 }
 
 // rankPackagesForBudget orders every package in symbols by its best

@@ -595,14 +595,8 @@ Eight findings total. Four small, clear ones, fixed directly:
 Four findings are real and larger, deliberately not attempted here --
 each is a new mechanism or a real scope decision, not a quick patch:
 
-- **The prompt still drops gin's whole `main` package.** The fix the
-  user already validated in a scratch copy -- falling back to per-symbol
-  summary lines within a package that doesn't fit whole, and raising or
-  exposing the 60K default -- deliberately breaks an existing test's
-  contract (`TestOutlineRanksPackagesByRelevanceInSummary` and its
-  neighbors currently assume a package is kept whole or dropped whole,
-  never partially represented), so it needs a deliberate decision about
-  that contract, not a silent change under it.
+- **The prompt still drops gin's whole `main` package.** *Fixed in G12,
+  Round 8 below.*
 - **Drift of omission.** A new rate limiter added after the baseline,
   violating non-goal NG-2, got no flag at all -- nothing today looks for
   exported code added since the baseline that no link covers at all.
@@ -638,3 +632,57 @@ score candidate changed files by the same word-overlap relevance
 fallback (and the 60K default itself), drift of omission, method-call
 reference resolution, and struct-field addressing. None are attempted
 here; each is its own round when picked up.
+
+## Round 8: the main-package summary fallback (G12)
+
+The first of Round 7's four larger findings, picked up on its own, ahead
+of (and deliberately separated from) the bigger batching/multi-call
+redesign discussed next -- small enough to land by itself, so a mistake
+here is easy to isolate from a much larger change landing at the same
+time.
+
+**Design.** `writeSummary` tries a package's whole block first, exactly
+as before -- the common case is unchanged. When the whole block doesn't
+fit, instead of dropping the package, it now falls back to as many of
+that package's own symbol lines as fit, ranked by relevance to the same
+word-overlap scoring `rankForBudget` already uses for body selection --
+so the symbols a spec actually needs survive the cut, not whichever
+happen to come first in the file. If not even the header fits, or the
+header fits but zero lines do, the package is omitted entirely (an
+empty-looking header helps no one). The two omission notes became
+independent counts -- packages dropped entirely, and individual lines
+dropped from a package that was otherwise shown -- rather than one
+combined number, since they describe genuinely different situations to
+a reader.
+
+This deliberately changes an existing contract, named directly in
+Round 7: `TestOutlineRanksPackagesByRelevanceInSummary` and its
+neighbors previously assumed a package is kept whole or dropped whole,
+never partial. Updated to match -- a budget that used to produce "one
+package shown, one omitted" now, at the same size, can produce "one
+package partially shown, nothing else" instead, which is strictly more
+information, not less.
+
+**Verification.** Unit tests directly against `writeSummary` for all
+four outcomes (whole block fits; falls back to partial, relevance-
+ranked lines; header alone doesn't fit; header fits but no line does),
+plus an `Outline`-level test confirming both omission notes can appear
+together and independently. Then the real thing: a synthetic package
+~61K characters by itself (400 unrelated helpers plus the two symbols
+that actually matter, modeled directly on gin's `main`), inside a repo
+with several other small packages, linked for real with the built
+binary. `specpin link doc --print-prompt` showed both `AbortLimit`'s and
+`Abort`'s own summary lines surviving the cut (with a note naming 99
+other lines and 10 whole packages omitted), and -- more importantly --
+their full source still present in the body section, ranked first,
+exactly as needed to actually link the requirement. Before this fix,
+neither would have appeared in the summary at all.
+
+**Consequences.** Three open findings remain from Round 7: drift of
+omission, method-call reference resolution, and struct-field
+addressing. The "linking in rounds" question (Round 6) is no longer
+simply deferred -- it is the subject of active design discussion
+(Round 9 below) following direct field evidence that the 60K default
+cannot simply be raised far enough for a real legacy-scale repository,
+and that genuinely separate, bounded agent calls are necessary, not
+optional.

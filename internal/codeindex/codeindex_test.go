@@ -494,10 +494,104 @@ func TestOutlineReservesBodyBudgetWhenSummaryIsLarge(t *testing.T) {
 	ix := multiPkgOutlineFixture(t)
 	// A budget just big enough for one package's summary block to
 	// consume nearly all of it under the old (uncapped) design --
-	// Verify's own body must still appear.
-	out := Outline(ix, OutlineOptions{Budget: 300, Requirements: outlineReqWords})
-	if !strings.Contains(out, "\nx/zzz.Verify:\n") {
+	// codeTTL's own body must still appear.
+	out := Outline(ix, OutlineOptions{Budget: 400, Requirements: outlineReqWords})
+	if !strings.Contains(out, "\nx/zzz.codeTTL:\n") {
 		t.Fatalf("the body must still get space even with a relatively large summary:\n%s", out)
+	}
+}
+
+// bigPkgFixture builds one package with three symbols: two unrelated
+// to oversizedPkgReqWords, named so they sort *before* the relevant
+// one alphabetically (AVeryUnrelated, BAlsoUnrelated), and ZRelevant,
+// which sorts last but is the one that actually matters -- so a test
+// proving relevance-ranked survival can't pass by accident of natural
+// ID order.
+func bigPkgFixture(t *testing.T) *Index {
+	t.Helper()
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"big/big.go": "package big\n\n" +
+			"// AVeryUnrelated does something else entirely.\n" +
+			"func AVeryUnrelated() bool { return false }\n\n" +
+			"// BAlsoUnrelated does yet another unrelated thing.\n" +
+			"func BAlsoUnrelated() bool { return false }\n\n" +
+			"// ZRelevant checks whether a code is about to expire.\n" +
+			"func ZRelevant() bool { return true }\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ix
+}
+
+var oversizedPkgReqWords = map[string]bool{"code": true, "expire": true}
+
+// TestWriteSummaryFallsBackToPartialLinesForOversizedPackage is the
+// real fix for the "gin's main package vanishes entirely" bug: a
+// package whose whole block doesn't fit still shows as many of its
+// own symbol lines as do, rather than nothing at all.
+func TestWriteSummaryFallsBackToPartialLinesForOversizedPackage(t *testing.T) {
+	ix := bigPkgFixture(t)
+	out, omittedPkgs, omittedLines := writeSummary(ix.Symbols, []string{"x/big"}, oversizedPkgReqWords, 120)
+	if omittedPkgs != 0 {
+		t.Fatalf("the package itself should not be omitted (it's partially shown), got omittedPkgs=%d:\n%q", omittedPkgs, out)
+	}
+	if !strings.Contains(out, "## package x/big") {
+		t.Fatalf("want the package header present, got %q", out)
+	}
+	if omittedLines != 2 {
+		t.Fatalf("want 2 lines omitted (3 symbols, 1 kept), got %d", omittedLines)
+	}
+}
+
+// TestWriteSummaryPartialLinesRankedByRelevance checks that when a
+// package can't show all its symbols, the one that survives is the
+// one actually relevant to the requirements -- not whichever sorts
+// first naturally.
+func TestWriteSummaryPartialLinesRankedByRelevance(t *testing.T) {
+	ix := bigPkgFixture(t)
+	out, _, _ := writeSummary(ix.Symbols, []string{"x/big"}, oversizedPkgReqWords, 120)
+	if !strings.Contains(out, "x/big.ZRelevant") {
+		t.Fatalf("the relevant symbol (sorts last alphabetically) should be the one kept, got %q", out)
+	}
+	if strings.Contains(out, "x/big.AVeryUnrelated") || strings.Contains(out, "x/big.BAlsoUnrelated") {
+		t.Fatalf("the unrelated symbols (sort first alphabetically) should have been cut instead, got %q", out)
+	}
+}
+
+func TestWriteSummaryOmitsPackageWhenHeaderAloneDoesNotFit(t *testing.T) {
+	ix := bigPkgFixture(t)
+	out, omittedPkgs, omittedLines := writeSummary(ix.Symbols, []string{"x/big"}, oversizedPkgReqWords, 18)
+	if out != "" || omittedPkgs != 1 || omittedLines != 0 {
+		t.Fatalf("want nothing shown and the whole package counted as omitted, got out=%q omittedPkgs=%d omittedLines=%d", out, omittedPkgs, omittedLines)
+	}
+}
+
+func TestWriteSummaryOmitsPackageWhenNoLinesFitAfterHeader(t *testing.T) {
+	ix := bigPkgFixture(t)
+	// The header alone fits in 50 runes, but not even the shortest
+	// symbol line does -- an empty-looking header helps no one, so
+	// the whole package is omitted instead of showing just a header.
+	out, omittedPkgs, omittedLines := writeSummary(ix.Symbols, []string{"x/big"}, oversizedPkgReqWords, 50)
+	if out != "" || omittedPkgs != 1 || omittedLines != 0 {
+		t.Fatalf("want nothing shown and the whole package counted as omitted, got out=%q omittedPkgs=%d omittedLines=%d", out, omittedPkgs, omittedLines)
+	}
+}
+
+// TestOutlineNotesOmittedSummaryLinesSeparatelyFromOmittedPackages
+// checks that Outline's two omission notes are independent: a doc can
+// have both a package omitted entirely and, separately, lines omitted
+// from a package that was only partially shown.
+func TestOutlineNotesOmittedSummaryLinesSeparatelyFromOmittedPackages(t *testing.T) {
+	ix := multiPkgOutlineFixture(t)
+	out := Outline(ix, OutlineOptions{Budget: 350, Requirements: outlineReqWords})
+	if !strings.Contains(out, "package(s) omitted from the summary above") {
+		t.Fatalf("want a whole-package omission note, got:\n%s", out)
+	}
+	if !strings.Contains(out, "symbol summary line(s) omitted from large packages above") {
+		t.Fatalf("want a separate omitted-lines note, got:\n%s", out)
 	}
 }
 
