@@ -3,6 +3,7 @@ package link
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -30,6 +31,13 @@ type Options struct {
 	// OnlyChanged: relink asks about specific IDs regardless of
 	// whether the doc has moved on since they were linked.
 	OnlyReqs []string
+	// Progress, when set, is called once before each batch is asked
+	// about -- a repository large enough to need more than one batch
+	// (M7) can mean `specpin link` takes noticeably longer than a
+	// single call used to, so the caller has a hook for telling a
+	// person something is actually happening. Never called for the
+	// zero-batches case (everything carried over).
+	Progress func(batchIndex, totalBatches int, reqIDs []string)
 }
 
 // Result is what Link or Accept did.
@@ -44,9 +52,17 @@ type Result struct {
 	// whole-symbol tracking for that one ref rather than failing the
 	// whole reply.
 	Notes []string
+	// FailedReqs lists, in ID order, every requirement whose batch
+	// failed validation on every attempt (M7) -- not linked this run,
+	// but every other batch's results are still saved. Retry with
+	// `specpin link <doc> --only <these IDs>`. Empty when every batch
+	// that was asked about succeeded.
+	FailedReqs []string
 }
 
-// ErrRejected means the agent's link set failed validation every time.
+// ErrRejected means every batch's agent reply failed validation every
+// time, so nothing at all was saved -- a partial run (at least one
+// batch succeeded) returns normally instead, with FailedReqs set.
 var ErrRejected = errors.New("the agent's links did not pass the checks")
 
 // ErrNoApprovedDoc means the doc has no approved version to link against.
@@ -57,30 +73,37 @@ var ErrNoApprovedDoc = errors.New("has no approved version yet")
 var ErrNoApprovedLinkSet = errors.New("has no approved link set yet to compare against")
 
 // Link proposes a link set for slug's baseline requirements and saves
-// it, under status "proposed" at commit, if it passes every check. The
-// agent gets one retry, with the problems spelled out.
+// it, under status "proposed" at commit, if it passes every check.
+// Requirements are split into batches (M7), each scoped to just the
+// packages relevant to it (docs/decisions/0004-scalable-linking.md);
+// each batch is asked independently, with one retry of its own,
+// problems spelled out. A batch failing every attempt does not block
+// any other batch's results from saving.
 func Link(st *store.Store, slug string, respond Respond, agentName, commit string, opts Options, now time.Time) (*Result, error) {
-	return run(st, slug, respond, agentName, commit, opts, now, 2)
+	p, err := prepare(st, slug, opts)
+	if err != nil {
+		return nil, err
+	}
+	return runBatches(st, p, slug, respond, agentName, commit, opts, now, 2)
 }
 
-// Accept saves a link set a person or another tool produced (for
-// example the reply to a prompt printed with --print-prompt), with the
-// same checks.
-func Accept(st *store.Store, slug, reply, by, commit string, opts Options, now time.Time) (*Result, error) {
-	// One attempt: there is no agent to ask for a correction.
-	return run(st, slug, func(string) (string, error) { return reply, nil }, by, commit, opts, now, 1)
+// preparedBatch is one batch (link/batch.go) with its own prompt
+// already built from a codeindex.Outline scoped to its own packages.
+type preparedBatch struct {
+	reqs     []store.Requirement
+	packages []string
+	prompt   string
 }
 
-// prepared holds everything built before the agent is ever asked
-// anything, shared by run and PromptFor.
+// prepared holds everything built before any agent is ever asked
+// anything, shared by Link, Accept and PromptFor.
 type prepared struct {
-	doc        *store.Doc
-	baseline   *store.Version
-	ix         *codeindex.Index
-	reqsToSend []store.Requirement
-	carried    []store.LinkItem
-	prevItems  []store.LinkItem
-	prompt     string
+	doc       *store.Doc
+	baseline  *store.Version
+	ix        *codeindex.Index
+	carried   []store.LinkItem
+	prevItems []store.LinkItem
+	batches   []preparedBatch
 }
 
 func prepare(st *store.Store, slug string, opts Options) (*prepared, error) {
@@ -169,39 +192,82 @@ func prepare(st *store.Store, slug string, opts Options) (*prepared, error) {
 		}
 	}
 
-	var reqTexts []string
-	for _, r := range reqsToSend {
-		reqTexts = append(reqTexts, r.Text)
+	var prepBatches []preparedBatch
+	for _, b := range batchRequirements(reqsToSend, ix) {
+		var reqTexts []string
+		for _, r := range b.reqs {
+			reqTexts = append(reqTexts, r.Text)
+		}
+		outline := codeindex.Outline(ix, codeindex.OutlineOptions{Requirements: reqTexts, Packages: b.packages})
+		prompt := Prompt(d.Title, b.reqs, outline, prevItems)
+		prepBatches = append(prepBatches, preparedBatch{reqs: b.reqs, packages: b.packages, prompt: prompt})
 	}
-	outline := codeindex.Outline(ix, codeindex.OutlineOptions{Requirements: reqTexts})
-	prompt := Prompt(d.Title, reqsToSend, outline, prevItems)
 
-	return &prepared{doc: d, baseline: baseline, ix: ix, reqsToSend: reqsToSend, carried: carried, prevItems: prevItems, prompt: prompt}, nil
+	return &prepared{doc: d, baseline: baseline, ix: ix, carried: carried, prevItems: prevItems, batches: prepBatches}, nil
 }
 
-// PromptFor builds the prompt a Link call would send, without calling an
-// agent or saving anything -- for `specpin link --print-prompt`.
+// PromptFor builds the prompt(s) a Link call would send, without
+// calling an agent or saving anything -- for `specpin link
+// --print-prompt`. Exactly one batch (every repository this project
+// tested before gin) returns that one prompt, unchanged in shape from
+// before M7. More than one batch prints all of them in sequence, each
+// labeled with its position, requirement IDs and scoped packages, so
+// a person without an agent CLI signed in can answer every batch in
+// one sitting and submit one combined reply (--from) covering all of
+// them, exactly as if there had been only one call.
 func PromptFor(st *store.Store, slug string, opts Options) (string, error) {
 	p, err := prepare(st, slug, opts)
 	if err != nil {
 		return "", err
 	}
-	return p.prompt, nil
+	if len(p.batches) == 0 {
+		return "", errors.New("nothing to link -- every requirement was carried over unchanged")
+	}
+	if len(p.batches) == 1 {
+		return p.batches[0].prompt, nil
+	}
+	var out strings.Builder
+	for i, b := range p.batches {
+		pkgs := "unscoped -- shown the full repository outline"
+		if len(b.packages) > 0 {
+			pkgs = strings.Join(b.packages, ", ")
+		}
+		fmt.Fprintf(&out, "=== Batch %d of %d -- %s -- packages: %s ===\n\n", i+1, len(p.batches), strings.Join(reqIDs(b.reqs), ", "), pkgs)
+		out.WriteString(b.prompt)
+		out.WriteString("\n\n")
+	}
+	return out.String(), nil
 }
 
-func run(st *store.Store, slug string, respond Respond, agentName, commit string, opts Options, now time.Time, attempts int) (*Result, error) {
-	p, err := prepare(st, slug, opts)
-	if err != nil {
-		return nil, err
-	}
-
+// runBatches asks each of p's batches independently, up to attempts
+// tries each, merging every batch's results into one saved link set.
+// A batch that fails every attempt contributes nothing for its own
+// requirements -- reported in Result.FailedReqs -- without blocking
+// any other batch's results from being proposed.
+func runBatches(st *store.Store, p *prepared, slug string, respond Respond, agentName, commit string, opts Options, now time.Time, attempts int) (*Result, error) {
 	res := &Result{DocVersion: p.baseline.N}
-	if len(p.reqsToSend) == 0 {
+	if len(p.batches) == 0 {
 		// Everything needed was carried over; nothing to ask the agent.
 		res.Items = p.carried
-	} else {
-		prompt := p.prompt
-		for res.Attempts < attempts {
+		k, err := save(st, p.doc, slug, p.baseline.N, res.Items, agentName, commit, now)
+		if err != nil {
+			return nil, err
+		}
+		res.K = k
+		return res, nil
+	}
+
+	var allItems []store.LinkItem
+	var allNotes []string
+	var failed []string
+	for i, b := range p.batches {
+		if opts.Progress != nil {
+			opts.Progress(i+1, len(p.batches), reqIDs(b.reqs))
+		}
+		prompt := b.prompt
+		var batchProblems []Problem
+		ok := false
+		for tries := 0; tries < attempts; tries++ {
 			res.Attempts++
 			reply, err := respond(prompt)
 			if err != nil {
@@ -209,27 +275,40 @@ func run(st *store.Store, slug string, respond Respond, agentName, commit string
 			}
 			items, perr := Parse(reply)
 			if perr != nil {
-				res.Problems = []Problem{{Msg: perr.Error()}}
+				batchProblems = []Problem{{Msg: perr.Error()}}
 			} else {
-				res.Problems = Validate(items, p.reqsToSend, p.ix)
+				batchProblems = Validate(items, b.reqs, p.ix)
 			}
-			if len(res.Problems) == 0 {
+			if len(batchProblems) == 0 {
 				filled, notes := Fill(items, p.ix)
-				res.Items = append(append([]store.LinkItem{}, p.carried...), filled...)
-				res.Notes = notes
+				allItems = append(allItems, filled...)
+				allNotes = append(allNotes, notes...)
+				ok = true
 				break
 			}
 			var fix strings.Builder
-			fix.WriteString(p.prompt)
+			fix.WriteString(b.prompt)
 			fix.WriteString("\n\nYour previous reply was rejected for these reasons. Reply again with the complete corrected JSON:\n")
-			for _, pr := range res.Problems {
+			for _, pr := range batchProblems {
 				fix.WriteString("- " + pr.String() + "\n")
 			}
 			prompt = fix.String()
 		}
-		if len(res.Problems) > 0 {
-			return res, ErrRejected
+		if !ok {
+			res.Problems = append(res.Problems, batchProblems...)
+			failed = append(failed, reqIDs(b.reqs)...)
 		}
+	}
+
+	res.Notes = allNotes
+	sort.Strings(failed)
+	res.FailedReqs = failed
+	res.Items = append(append([]store.LinkItem{}, p.carried...), allItems...)
+
+	if len(allItems) == 0 {
+		// Every batch failed every attempt -- nothing new to save,
+		// exactly like before M7's batching existed.
+		return res, ErrRejected
 	}
 
 	k, err := save(st, p.doc, slug, p.baseline.N, res.Items, agentName, commit, now)
@@ -238,6 +317,15 @@ func run(st *store.Store, slug string, respond Respond, agentName, commit string
 	}
 	res.K = k
 	return res, nil
+}
+
+// reqIDs returns reqs' own IDs, in their given order.
+func reqIDs(reqs []store.Requirement) []string {
+	ids := make([]string, len(reqs))
+	for i, r := range reqs {
+		ids[i] = r.ID
+	}
+	return ids
 }
 
 // save writes items as a new or replaced proposed link set, following
