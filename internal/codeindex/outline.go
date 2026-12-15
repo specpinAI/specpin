@@ -22,6 +22,13 @@ type OutlineOptions struct {
 	// signature and doc comment. Empty ranks by ID instead -- still
 	// deterministic, just not relevance-ordered.
 	Requirements []string
+	// Packages, when non-empty, restricts both the summary and body
+	// sections to symbols in exactly these packages, before any
+	// ranking or truncation runs -- used by link's batching (M7) to
+	// scope one deep-link call to only the packages relevant to a
+	// handful of requirements, instead of the whole repository. Empty
+	// means every package, exactly as before this field existed.
+	Packages []string
 }
 
 // Outline renders ix as text for the link prompt: a summary line per
@@ -47,7 +54,22 @@ func Outline(ix *Index, opts OutlineOptions) string {
 	}
 	want := wantWords(opts.Requirements)
 
-	summary, omittedPkgs, omittedLines := writeSummary(ix.Symbols, rankPackagesForBudget(ix.Symbols, want), want, budget/2)
+	symbols := ix.Symbols
+	if len(opts.Packages) > 0 {
+		keep := map[string]bool{}
+		for _, p := range opts.Packages {
+			keep[p] = true
+		}
+		var filtered []Symbol
+		for _, s := range symbols {
+			if keep[s.Package] {
+				filtered = append(filtered, s)
+			}
+		}
+		symbols = filtered
+	}
+
+	summary, omittedPkgs, omittedLines := writeSummary(symbols, rankPackagesForBudget(symbols, want), want, budget/2)
 	if omittedPkgs > 0 {
 		summary += fmt.Sprintf("\n(%d package(s) omitted from the summary above -- the repository is too large for this budget)\n", omittedPkgs)
 	}
@@ -58,7 +80,7 @@ func Outline(ix *Index, opts OutlineOptions) string {
 	var body strings.Builder
 	omittedSymbols := 0
 	if remaining := budget - runeLen(summary); remaining > 0 {
-		for _, s := range rankForBudget(ix.Symbols, want) {
+		for _, s := range rankForBudget(symbols, want) {
 			src, err := ix.Source(s.ID)
 			if err != nil || src == "" {
 				continue
@@ -192,11 +214,12 @@ func writeSummary(symbols []Symbol, pkgOrder []string, want map[string]bool, lim
 	return b.String(), omittedPkgs, omittedLines
 }
 
-// rankPackagesForBudget orders every package in symbols by its best
-// (highest-scoring) symbol's relevance to want, descending, ties
-// broken by package path -- so writeSummary cuts the least relevant
-// packages first, not whichever happens to sort first alphabetically.
-func rankPackagesForBudget(symbols []Symbol, want map[string]bool) []string {
+// bestPackageScores returns each package's own top symbol score
+// against want, and every package in first-encountered order (a
+// stable base for a caller to sort its own way) -- shared by
+// rankPackagesForBudget (every package, scored or not) and
+// RelevantPackages (only the ones that scored at all).
+func bestPackageScores(symbols []Symbol, want map[string]bool) (map[string]int, []string) {
 	best := map[string]int{}
 	seen := map[string]bool{}
 	var order []string
@@ -215,6 +238,15 @@ func rankPackagesForBudget(symbols []Symbol, want map[string]bool) []string {
 			best[s.Package] = sc
 		}
 	}
+	return best, order
+}
+
+// rankPackagesForBudget orders every package in symbols by its best
+// (highest-scoring) symbol's relevance to want, descending, ties
+// broken by package path -- so writeSummary cuts the least relevant
+// packages first, not whichever happens to sort first alphabetically.
+func rankPackagesForBudget(symbols []Symbol, want map[string]bool) []string {
+	best, order := bestPackageScores(symbols, want)
 	sort.Slice(order, func(i, j int) bool {
 		if best[order[i]] != best[order[j]] {
 			return best[order[i]] > best[order[j]]
@@ -222,6 +254,32 @@ func rankPackagesForBudget(symbols []Symbol, want map[string]bool) []string {
 		return order[i] < order[j]
 	})
 	return order
+}
+
+// RelevantPackages returns every package in ix with any word-overlap
+// score against reqText's own tokenized words (the same scorer
+// rankForBudget/rankPackagesForBudget already use), ordered by that
+// score descending, ties broken by package path. Empty means no
+// package shares any word with reqText at all -- a caller (link's
+// batching, M7) treats that as "no real signal," never as "the first
+// package alphabetically," since every zero-scoring package would
+// otherwise tie for first place.
+func RelevantPackages(ix *Index, reqText string) []string {
+	want := wantWords([]string{reqText})
+	best, order := bestPackageScores(ix.Symbols, want)
+	var relevant []string
+	for _, p := range order {
+		if best[p] > 0 {
+			relevant = append(relevant, p)
+		}
+	}
+	sort.Slice(relevant, func(i, j int) bool {
+		if best[relevant[i]] != best[relevant[j]] {
+			return best[relevant[i]] > best[relevant[j]]
+		}
+		return relevant[i] < relevant[j]
+	})
+	return relevant
 }
 
 // rankForBudget sorts a copy of symbols by relevance to want (word

@@ -681,8 +681,9 @@ neither would have appeared in the summary at all.
 **Consequences.** Three open findings remain from Round 7: drift of
 omission, method-call reference resolution, and struct-field
 addressing. The "linking in rounds" question (Round 6) is no longer
-simply deferred -- it is the subject of active design discussion
-(Round 9 below) following direct field evidence that the 60K default
-cannot simply be raised far enough for a real legacy-scale repository,
-and that genuinely separate, bounded agent calls are necessary, not
-optional.
+simply deferred -- it is now the subject of active design, following
+direct field evidence that the 60K default cannot simply be raised far
+enough for a real legacy-scale repository, and that genuinely separate,
+bounded agent calls are necessary, not optional. That design is its own
+decision, not a further round of this one: see
+`docs/decisions/0004-scalable-linking.md`.

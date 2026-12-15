@@ -595,6 +595,76 @@ func TestOutlineNotesOmittedSummaryLinesSeparatelyFromOmittedPackages(t *testing
 	}
 }
 
+// relevancePkgFixture builds three packages with controlled, distinct
+// relevance to "a code is about to expire soon": alpha overlaps the
+// most, beta overlaps a little, gamma not at all.
+func relevancePkgFixture(t *testing.T) *Index {
+	t.Helper()
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"alpha/alpha.go": "package alpha\n\n" +
+			"// Expire checks whether a code is about to expire soon.\n" +
+			"func Expire() bool { return true }\n",
+		"beta/beta.go": "package beta\n\n" +
+			"// Check checks whether a code is valid.\n" +
+			"func Check() bool { return true }\n",
+		"gamma/gamma.go": "package gamma\n\n" +
+			"// Unrelated does something else entirely.\n" +
+			"func Unrelated() bool { return false }\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ix
+}
+
+func TestRelevantPackagesOrdersByScoreDescending(t *testing.T) {
+	ix := relevancePkgFixture(t)
+	got := RelevantPackages(ix, "a code is about to expire soon")
+	if len(got) != 2 || got[0] != "x/alpha" || got[1] != "x/beta" {
+		t.Fatalf("got %v, want [x/alpha x/beta] in that order (alpha overlaps more)", got)
+	}
+}
+
+func TestRelevantPackagesEmptyWhenNoOverlap(t *testing.T) {
+	ix := relevancePkgFixture(t)
+	got := RelevantPackages(ix, "zebra quantum hologram flux capacitor")
+	if len(got) != 0 {
+		t.Fatalf("want no packages (no real lexical overlap at all), got %v", got)
+	}
+}
+
+func TestRelevantPackagesIgnoresZeroScoringPackages(t *testing.T) {
+	ix := relevancePkgFixture(t)
+	got := RelevantPackages(ix, "a code is about to expire soon")
+	for _, p := range got {
+		if p == "x/gamma" {
+			t.Fatalf("x/gamma has zero overlap and should never appear, got %v", got)
+		}
+	}
+}
+
+func TestOutlinePackagesFilterRestrictsSummaryAndBody(t *testing.T) {
+	ix := multiPkgOutlineFixture(t)
+	out := Outline(ix, OutlineOptions{Packages: []string{"x/zzz"}})
+	if !strings.Contains(out, "x/zzz") {
+		t.Fatalf("want x/zzz present, got:\n%s", out)
+	}
+	if strings.Contains(out, "x/aaa") {
+		t.Fatalf("want x/aaa entirely excluded by the Packages filter, got:\n%s", out)
+	}
+}
+
+func TestOutlinePackagesFilterEmptyMeansWholeRepo(t *testing.T) {
+	ix := multiPkgOutlineFixture(t)
+	withNilFilter := Outline(ix, OutlineOptions{Packages: nil})
+	noFilterAtAll := Outline(ix, OutlineOptions{})
+	if withNilFilter != noFilterAtAll {
+		t.Fatalf("an empty Packages filter should behave identically to no filter at all:\n%q\nvs\n%q", withNilFilter, noFilterAtAll)
+	}
+}
+
 func TestOutlineNoNotesWhenNothingOmitted(t *testing.T) {
 	ix := multiPkgOutlineFixture(t)
 	out := Outline(ix, OutlineOptions{Requirements: outlineReqWords}) // default budget, everything fits
