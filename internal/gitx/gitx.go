@@ -19,6 +19,25 @@ import (
 // ErrNotRepo means the directory is not inside a git work tree.
 var ErrNotRepo = errors.New("not inside a git repository")
 
+// ErrCommitUnreachable means a commit this package was asked to look
+// up history relative to is not actually present in the repository --
+// the signature of a shallow checkout that never fetched back far
+// enough, not an ordinary git failure. Blame and ChangedFiles both
+// check for this with CommitReachable before running real git
+// plumbing, so detecting it is deterministic and does not depend on
+// matching git's own stderr text (which can vary by git version or
+// locale).
+var ErrCommitUnreachable = errors.New("commit is not reachable in this repository's history (a shallow checkout?); fetch more history to see this")
+
+// CommitReachable reports whether commit actually exists as an object
+// in root's repository -- false for a shallow checkout's history
+// boundary, not a typo'd or unknown ref (ResolveCommit, used earlier
+// at approve time, already catches that).
+func CommitReachable(root, commit string) bool {
+	_, err := run(root, "cat-file", "-e", commit)
+	return err == nil
+}
+
 func run(dir string, args ...string) (string, error) {
 	out, err := runRaw(dir, args...)
 	return strings.TrimSpace(out), err
@@ -205,6 +224,9 @@ var hunkHeaderRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 // HEAD in that same range, a pseudo-commit with an empty SHA and
 // subject "uncommitted changes" is appended last.
 func Blame(root, base, file string, start, end int) ([]Commit, error) {
+	if !CommitReachable(root, base) {
+		return nil, ErrCommitUnreachable
+	}
 	commits, err := blameRange(root, base, file, start, end)
 	if err != nil {
 		// -L can fail to trace a line's history across a rename, or any
@@ -302,6 +324,9 @@ func ListFilesAt(root, commit string) ([]string, error) {
 // differ between from and to -- either may be a commit or a ref like
 // "HEAD".
 func ChangedFiles(root, from, to string) ([]string, error) {
+	if !CommitReachable(root, from) {
+		return nil, ErrCommitUnreachable
+	}
 	out, err := run(root, "diff", "--name-only", from, to)
 	if err != nil {
 		return nil, err

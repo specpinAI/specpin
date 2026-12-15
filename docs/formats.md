@@ -87,6 +87,11 @@ A non-goal (`"kind": "nongoal"`) may be `not_applicable` (nothing needs to
 guard it), `implemented` (code actively guards the boundary), or
 `not_implemented` (nothing guards it -- including an active violation:
 code that does exactly the forbidden thing). It may not be `partial`.
+A non-goal's `not_implemented` is also the one case, for any kind of
+requirement, where `not_implemented` may still list `implements`
+symbols: the exact code that violates the boundary, so it is visible
+rather than only described in `how`. For every other kind, and for
+`not_applicable` on any kind, `symbols` must still be empty.
 
 `sub_stmts` is optional, only meaningful on a `func` or `method` symbol,
 and narrows the link to specific statements inside a larger function --
@@ -132,7 +137,11 @@ happens to share a package-level name is still recorded as a
 reference, an occasional false positive, never a false negative, the
 same tradeoff `sub_stmts` makes for an agent's own range choice. nil
 for a `const`/`var`/`type` ref, or a `func`/`method` that happens to
-reference nothing.
+reference nothing. A selected member's name (the right-hand side of
+`x.Name`) and a struct literal's field key are never treated as a
+reference, even sharing a name with a real package-level symbol --
+without that exclusion, a real repo's `log.New` (the standard
+library call) matched its own unrelated `New` purely by name.
 
 `file`, `lines` and `fingerprint` always come from SpecPin's own code
 index, never from the agent's reply -- an agent's values for these, if
@@ -279,10 +288,21 @@ relink (`specpin link <doc> --only changed`) might turn up something
 new. It is not a guarantee the gap is closed, only a hint worth
 checking.
 
+A doc's `blame_unavailable`, when present, means its approved link
+set's commit is not reachable in this repository's history at all --
+the signature of a shallow checkout (a CI job's default clone depth,
+most often) that never fetched back far enough, not an ordinary git
+failure. Every requirement and symbol above it are still fully
+correct (fingerprints never needed history); only `commits` and
+`relink_hint`, both computed from history, are skipped for the whole
+doc rather than failing `specpin verify` outright or silently showing
+nothing. Set once per doc, not repeated per symbol.
+
 Requirement `state`: `ok`, `partial` (link status `partial`: the
 agent found the code only partly carries this, whether or not the
 linked code has changed since), `not_implemented` (link status
-`not_implemented`: the agent found nothing implementing it, which is
+`not_implemented`: the agent found nothing implementing it -- or, for
+a non-goal, found the code that violates it instead -- which is
 not the same as `unlinked` below), `changed`, `moved`, `missing`,
 `stale` (the requirement changed in the doc since linking), `unlinked`
 (no link item for it at all -- never linked, not merely linked and

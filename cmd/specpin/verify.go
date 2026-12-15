@@ -242,6 +242,9 @@ func printVerifyHuman(out io.Writer, rep *drift.Report) {
 			fmt.Fprintln(out)
 			continue
 		}
+		if e.doc.BlameUnavailable != "" {
+			fmt.Fprintf(out, "  %s\n", e.doc.BlameUnavailable)
+		}
 		printDocRequirements(out, e.doc)
 		fmt.Fprintln(out)
 	}
@@ -261,11 +264,20 @@ func printDocRequirements(out io.Writer, d drift.DocReport) {
 		}
 		return reqs[i].ID < reqs[j].ID
 	})
+
+	grouped := groupedParseErrors(reqs)
+	for _, pe := range sortedKeys(grouped) {
+		fmt.Fprintf(out, "  %d requirement(s) affected by: %s\n", len(grouped[pe]), pe)
+	}
+
 	for _, r := range reqs {
 		fmt.Fprintf(out, "  %s %s: %s\n", r.ID, r.State, reqDetail(d.Doc, r))
 		for _, s := range r.Symbols {
 			if s.State == drift.SymOK {
 				continue
+			}
+			if s.ParseError != "" && grouped[s.ParseError] != nil {
+				continue // already summarized in the one grouped line above
 			}
 			fmt.Fprintf(out, "      %s\n", symbolDetail(s))
 		}
@@ -286,6 +298,41 @@ func printDocRequirements(out io.Writer, d drift.DocReport) {
 			fmt.Fprintf(out, "      fix requested on %s\n", r.FixRequestedAt.Local().Format("2 Jan 2006"))
 		}
 	}
+}
+
+// groupedParseErrors returns, keyed by the exact parse-error text,
+// every requirement ID that has at least one symbol reporting it --
+// but only for an error shared by more than one requirement. A build
+// broken in one file can leave every requirement linked anywhere in
+// it reporting the identical message; printing that once, naming how
+// many requirements it affects, reads far better than repeating the
+// same line per requirement.
+func groupedParseErrors(reqs []drift.ReqReport) map[string][]string {
+	byError := map[string][]string{}
+	for _, r := range reqs {
+		seen := map[string]bool{}
+		for _, s := range r.Symbols {
+			if s.ParseError != "" && !seen[s.ParseError] {
+				seen[s.ParseError] = true
+				byError[s.ParseError] = append(byError[s.ParseError], r.ID)
+			}
+		}
+	}
+	for pe, ids := range byError {
+		if len(ids) < 2 {
+			delete(byError, pe)
+		}
+	}
+	return byError
+}
+
+func sortedKeys(m map[string][]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // reqDetail is the one-line description after "ID state:" -- the

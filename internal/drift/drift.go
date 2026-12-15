@@ -151,6 +151,14 @@ type DocReport struct {
 	Baseline     int         `json:"baseline"`
 	LinkSet      int         `json:"linkset"`
 	Requirements []ReqReport `json:"requirements"`
+	// BlameUnavailable, when non-empty, means this doc's link set
+	// commit is not reachable in the repository's history (a shallow
+	// checkout that never fetched back far enough) -- fillBlame checks
+	// this once per doc, before running any blame or relink-hint git
+	// calls that would otherwise fail outright. Every symbol's state
+	// and fingerprint are still fully correct; only history-dependent
+	// commits and relink hints are unavailable.
+	BlameUnavailable string `json:"blame_unavailable,omitempty"`
 }
 
 // Summary totals every requirement's state across every doc.
@@ -227,6 +235,16 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 	}
 	ls := d.ApprovedLinkSet()
 	if ls == nil || ls.Commit == "" {
+		return nil
+	}
+	if !gitx.CommitReachable(root, ls.Commit) {
+		// Checked once per doc, before any of the git calls below that
+		// would otherwise all fail identically -- a shallow checkout
+		// that never fetched back to this commit. Every symbol's state
+		// and fingerprint above are already correct (codeindex never
+		// needed history); only blame and the relink hint, both
+		// history-dependent, are unavailable.
+		dr.BlameUnavailable = "the approved commit is not in this repository's history (a shallow checkout?); fetch more history to see blame and relink hints"
 		return nil
 	}
 	linkedFiles := map[string]bool{}

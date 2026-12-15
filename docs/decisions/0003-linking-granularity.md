@@ -533,3 +533,108 @@ G10 -- both of Round 4's findings are now addressed. If a real repo is
 ever found to outgrow even a well-prioritized single prompt (not
 reported by field-testing yet), linking in rounds would be the next
 thing to design, as a genuinely new mechanism, not a patch to this one.
+
+## Round 7: rebuilding gin's drift cases by hand (G11)
+
+The user re-tested gin again, this time rebuilding its 9 planted drift
+cases from the original description rather than reusing the exact same
+edits, and -- with no agent CLI signed in on this machine -- writing the
+tag and link replies by hand and loading them with `--from`. Crucially,
+the link reply was restricted to symbols that actually appear in the
+prompt, honestly simulating what a real agent could do under G10's
+budget, rather than cheating with knowledge of the whole repo.
+
+Result: caught 2 of 9 with only the links an honest agent could make from
+the (still-truncated) prompt, 7 of 9 after the user hand-corrected the 11
+"can't tell" requirements (up from 5 of 9 and 2 hand-fixes in the first
+gin round, though the counts aren't directly comparable -- this round
+rebuilt the cases rather than reusing them). The headline finding: G10
+does not fix gin's own shape. gin's `main` package alone is about 132K
+characters -- bigger than the entire 30K summary cap by itself -- so it
+is dropped from the summary *entirely*, not partially; small packages
+fill the freed space instead, which G10's own synthetic test (uniform
+small packages) never exercised. The user confirmed the fix direction in
+a scratch copy at a 300K budget: every symbol the spec needed became
+visible, and both planted wrong defaults showed up.
+
+Eight findings total. Four small, clear ones, fixed directly:
+
+1. **A shallow checkout crashed `verify` outright.** When the approved
+   link set's commit isn't reachable (a CI job's default shallow clone),
+   both `git log -L` and the whole-file blame fallback fail, and the raw
+   git error used to propagate straight out of `specpin verify`. Fixed:
+   `gitx.CommitReachable` (`git cat-file -e`, deliberately not matching
+   git's own stderr text, which can vary by version or locale) lets
+   `Blame` and `ChangedFiles` return `ErrCommitUnreachable`; `fillBlame`
+   checks it once per doc before running any of its git calls, setting
+   `DocReport.BlameUnavailable` instead of failing -- every symbol's
+   fingerprint and state were already correct without any history.
+2. **A violated non-goal couldn't point at the code that violates it.**
+   gin ships HTTP/3 (`RunQUIC`) unguarded; the prompt already told the
+   agent to use `not_implemented` for exactly this case (G8), but
+   `link.Validate` rejected the whole 22-item reply the moment that
+   status carried any `implements` symbol. Fixed: a non-goal marked
+   `not_implemented` may now carry symbols; every other status and kind
+   is unchanged.
+3. **A broken build read as deafening, not just broken.** 10 requirements
+   linked anywhere in one unparseable file each showed their own
+   `missing` line with the identical parse error repeated. Fixed:
+   `specpin verify`'s output now groups every requirement sharing the
+   exact same parse-error text under one line, naming the count.
+4. **A false reference match, exactly the residual risk `0003` already
+   named as theoretical in Round 5, turned out to be real.**
+   `codeindex.ReferencedSymbols` matched `log.New` (the standard
+   library's call) against gin's own unrelated `New`, purely because
+   `ast.Inspect`'s generic traversal visits a selector's right-hand name
+   the same way it visits a genuine bare reference. Fixed with a
+   pre-pass that marks the specific `*ast.Ident` nodes to skip (a
+   selector's `Sel`, a struct literal's `Key`) rather than trying to
+   exclude by name, which would risk excluding a real reference that
+   happens to share a name with some unrelated field or method.
+
+Four findings are real and larger, deliberately not attempted here --
+each is a new mechanism or a real scope decision, not a quick patch:
+
+- **The prompt still drops gin's whole `main` package.** The fix the
+  user already validated in a scratch copy -- falling back to per-symbol
+  summary lines within a package that doesn't fit whole, and raising or
+  exposing the 60K default -- deliberately breaks an existing test's
+  contract (`TestOutlineRanksPackagesByRelevanceInSummary` and its
+  neighbors currently assume a package is kept whole or dropped whole,
+  never partially represented), so it needs a deliberate decision about
+  that contract, not a silent change under it.
+- **Drift of omission.** A new rate limiter added after the baseline,
+  violating non-goal NG-2, got no flag at all -- nothing today looks for
+  exported code added since the baseline that no link covers at all.
+  This is a different kind of check than everything built so far (all of
+  which compares *linked* code against what it was); it would need to
+  diff the symbol list itself against the baseline.
+- **Method calls and functions passed as values aren't followed.**
+  `ReferencedSymbols` only matches a bare identifier; `recv.Method()` and
+  a function passed as a value are both invisible to it, missing real
+  cases (`ClientIP`, a bind helper, `Recovery`'s 500, a two-level
+  validate call). The user's own proposed fix -- match `recv.Method()`
+  against methods of the same package's types by name, no receiver-type
+  resolution -- stays within this project's no-`go/types` constraint,
+  but is a real addition to `ReferencedSymbols`, not a one-line fix.
+- **A single struct-literal field as its own addressable unit.** One
+  default change touched several fields in one statement
+  (`gin.New`'s own defaults); `sub_stmts` cannot separate them, since
+  they are one statement. Naming a single field by key, the way
+  `sub_stmts` names a statement range, would be a new, smaller-grained
+  addressing unit -- a real design question in its own right, not a
+  variant of `sub_stmts`.
+
+A smaller, related observation: the not_implemented relink hint still
+fires on almost any commit (it is scoped to "any sibling's linked file
+changed", not to files actually relevant to *that* specific requirement)
+-- not fixed here, since a `not_implemented` requirement has no symbols
+of its own to scope a better match against; the closest real fix would
+score candidate changed files by the same word-overlap relevance
+`codeindex.Outline` already uses for ranking, not by file identity.
+
+**Consequences.** Four open findings now stand alongside the still-open
+"linking in rounds" question from Round 6: the main-package summary
+fallback (and the 60K default itself), drift of omission, method-call
+reference resolution, and struct-field addressing. None are attempted
+here; each is its own round when picked up.

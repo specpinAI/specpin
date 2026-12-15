@@ -172,11 +172,16 @@
       : count + " requirement" + (count === 1 ? "" : "s") + " need" + (count === 1 ? "s" : "") + " a decision.";
 
     var cardsHTML = "";
+    var blameNotesHTML = "";
     if (verifyMissing) {
       cardsHTML = '<div class="empty-state">Verify has never been run. Click "Run check" to see where things stand.</div>';
     } else if (verify) {
       var cards = [];
+      var blameNotes = [];
       (verify.docs || []).forEach(function (d) {
+        if (d.blame_unavailable) {
+          blameNotes.push('<p class="subtitle">' + esc(d.title) + ": " + esc(d.blame_unavailable) + "</p>");
+        }
         (d.requirements || []).forEach(function (r) {
           if (NEEDS_DECISION_STATES[r.state]) {
             cards.push(driftCard(d, r));
@@ -184,13 +189,14 @@
         });
       });
       cardsHTML = cards.length ? cards.join("") : '<div class="empty-state">Everything checked matches what was agreed.</div>';
+      blameNotesHTML = blameNotes.join("");
     }
 
     setView(
       '<div class="today-header"><h1>Today</h1><button id="run-check" class="primary">Run check</button></div>' +
       '<p class="subtitle">' + esc(headline) +
         (summary.last_verify_at ? " Last checked " + esc(relDate(summary.last_verify_at)) + "." : "") +
-      "</p>" +
+      "</p>" + blameNotesHTML +
       "<h2>Needs a decision</h2>" + cardsHTML +
       "<h2>Docs</h2>" + docsTable(docs)
     );

@@ -120,6 +120,10 @@ func TestValidate(t *testing.T) {
 			{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{{ID: "x.Login", Role: store.Implements}}},
 			{Req: "NG-1", Status: store.NotImplemented, How: "Nothing stops this; it happens anyway."},
 		}, ""},
+		{"nongoal not_implemented may carry the violating symbol", []store.LinkItem{
+			{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{{ID: "x.Login", Role: store.Implements}}},
+			{Req: "NG-1", Status: store.NotImplemented, How: "Nothing stops this; it happens anyway.", Symbols: []store.SymbolRef{{ID: "x.helper", Role: store.Implements}}},
+		}, ""},
 		{"empty how", []store.LinkItem{
 			{Req: "O-1", Status: store.Implemented, How: "", Symbols: []store.SymbolRef{{ID: "x.Login", Role: store.Implements}}},
 			{Req: "NG-1", Status: store.NotApplicable, How: "x"},

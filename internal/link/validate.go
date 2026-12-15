@@ -127,7 +127,16 @@ func Validate(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.In
 			if implementsCount == 0 {
 				add(`status %q needs at least one "implements" symbol`, item.Status)
 			}
-		case store.NotImplemented, store.NotApplicable:
+		case store.NotImplemented:
+			// A non-goal marked not_implemented is the one case allowed
+			// to carry implements symbols: the exact code that violates
+			// it, the thing a violated non-goal most needs to show.
+			// Every other kind still needs zero -- "not implemented"
+			// otherwise means there is nothing to point at yet.
+			if implementsCount != 0 && req.Kind != "nongoal" {
+				add(`status %q must have no "implements" symbols`, item.Status)
+			}
+		case store.NotApplicable:
 			if implementsCount != 0 {
 				add(`status %q must have no "implements" symbols`, item.Status)
 			}

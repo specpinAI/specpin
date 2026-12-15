@@ -48,11 +48,33 @@ func (ix *Index) ReferencedSymbols(symbolID string) ([]Symbol, error) {
 		return nil, fmt.Errorf("%s: could not re-locate this symbol's body", symbolID)
 	}
 
+	// skip marks every *ast.Ident that is a selected member's name
+	// (the Sel in x.Name) or a struct literal's field key (the Key in
+	// a KeyValueExpr) -- neither is a reference to one of this
+	// package's own top-level declarations, even when it happens to
+	// share a name with one. Without this, ast.Inspect's generic
+	// traversal visits both the same way it visits a genuine bare
+	// reference, which produced a real false match found against a
+	// real repo: log.New, the standard library call, matched an
+	// unrelated New in the symbol's own package purely by name.
+	skip := map[*ast.Ident]bool{}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.SelectorExpr:
+			skip[node.Sel] = true
+		case *ast.KeyValueExpr:
+			if id, ok := node.Key.(*ast.Ident); ok {
+				skip[id] = true
+			}
+		}
+		return true
+	})
+
 	seen := map[string]bool{}
 	var refs []Symbol
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		id, ok := n.(*ast.Ident)
-		if !ok {
+		if !ok || skip[id] {
 			return true
 		}
 		candidate := sym.Package + "." + id.Name

@@ -113,3 +113,68 @@ func TestReferencedSymbolsDeduplicatesAndSkipsSelf(t *testing.T) {
 		t.Fatalf("want exactly one deduplicated reference and no self-reference, got %+v", refs)
 	}
 }
+
+// TestReferencedSymbolsIgnoresSelectorRightHandName is the real false
+// match found against gin: the symbol's own package happens to
+// declare a top-level New, unrelated to a call to the standard
+// library's log.New in the body -- log.New's Sel ("New") must not be
+// treated as a reference to x.New just because the names collide.
+func TestReferencedSymbolsIgnoresSelectorRightHandName(t *testing.T) {
+	src := "package x\n\n" +
+		"import \"log\"\n\n" +
+		"func New() int { return 1 }\n\n" +
+		"func F() {\n" +
+		"\tlog.New(nil, \"\", 0)\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.F")
+	refs, err := ix.ReferencedSymbols("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("log.New should never be mistaken for x.New, got %+v", refs)
+	}
+}
+
+// TestReferencedSymbolsIgnoresStructLiteralFieldKeys checks that a
+// struct literal's field key is never treated as a reference, even
+// when it happens to share a name with a real package-level symbol.
+func TestReferencedSymbolsIgnoresStructLiteralFieldKeys(t *testing.T) {
+	src := "package x\n\n" +
+		"const Name = \"unrelated\"\n\n" +
+		"type T struct{ Name string }\n\n" +
+		"func F() T {\n" +
+		"\treturn T{Name: \"hi\"}\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.F")
+	refs, err := ix.ReferencedSymbols("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("a struct literal's field key should never be treated as a reference, got %+v", refs)
+	}
+}
+
+// TestReferencedSymbolsStillFindsGenuineSamePackageReference is the
+// regression guard for the two fixes above: a real bare reference
+// elsewhere in the same function, alongside a selector and a struct
+// literal, must still be found.
+func TestReferencedSymbolsStillFindsGenuineSamePackageReference(t *testing.T) {
+	src := "package x\n\n" +
+		"import \"log\"\n\n" +
+		"const Limit = 5\n\n" +
+		"type T struct{ Name string }\n\n" +
+		"func F() T {\n" +
+		"\tlog.Println(Limit)\n" +
+		"\treturn T{Name: \"hi\"}\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.F")
+	refs, err := ix.ReferencedSymbols("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].ID != "x.Limit" {
+		t.Fatalf("want exactly the genuine reference to x.Limit, got %+v", refs)
+	}
+}

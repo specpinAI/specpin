@@ -1,7 +1,9 @@
 package gitx
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -339,6 +341,35 @@ func TestBlameFallbackOnRename(t *testing.T) {
 	}
 	if len(commits) != 1 || commits[0].SHA != rename {
 		t.Fatalf("want the fallback whole-file log to find the rename commit: got %+v", commits)
+	}
+}
+
+// TestBlameReturnsErrCommitUnreachableOnShallowCheckout is the real
+// scenario field-testing found: a CI checkout that never fetched back
+// to the approved link set's commit makes git log -L and the
+// whole-file fallback both fail with a raw, hard-to-interpret error.
+// Blame must recognize this specific case and return the sentinel
+// instead.
+func TestBlameReturnsErrCommitUnreachableOnShallowCheckout(t *testing.T) {
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("f.go", "package x\n\nfunc F() {}\n")
+	base := r.Commit("first")
+	r.Write("f.go", "package x\n\nfunc F() {}\n// a later commit\n")
+	r.Commit("second")
+
+	shallow := t.TempDir()
+	// file:// forces git's network-style shallow-clone path even for a
+	// local source -- a plain local path can let git shortcut via
+	// hardlinks and ignore --depth, defeating the whole point of this
+	// test.
+	cmd := exec.Command("git", "clone", "-q", "--depth", "1", "file://"+r.Dir, shallow)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git clone --depth 1: %v: %s", err, out)
+	}
+
+	if _, err := Blame(shallow, base, "f.go", 1, 1); !errors.Is(err, ErrCommitUnreachable) {
+		t.Fatalf("got %v, want ErrCommitUnreachable", err)
 	}
 }
 
