@@ -1013,6 +1013,15 @@ func cmdLink(args []string, out, errOut io.Writer) error {
 	}
 	who := displayName(cfg.Agent.Name)
 	fmt.Fprintf(errOut, "Asking %s to map %s to code. This usually takes under a minute.\n", who, slug)
+	// Only printed when there's more than one batch (a repository
+	// large enough to need M7's batching): the single-batch case,
+	// every repo this project tested before gin, keeps today's exact
+	// stderr output with no added noise.
+	opts.Progress = func(i, n int, ids []string) {
+		if n > 1 {
+			fmt.Fprintf(errOut, "  Batch %d of %d: %s\n", i, n, strings.Join(ids, ", "))
+		}
+	}
 	res, err = link.Link(st, slug, func(prompt string) (string, error) {
 		return agent.Run(context.Background(), cfg.Agent.Command, prompt, *timeout)
 	}, cfg.Agent.Name, commit, opts, now())
@@ -1045,6 +1054,10 @@ func reportLink(out io.Writer, slug, who string, res *link.Result, err error) er
 		counts[store.Implemented], counts[store.Partial], counts[store.NotImplemented], counts[store.NotApplicable])
 	for _, n := range res.Notes {
 		fmt.Fprintln(out, "  Note:", n)
+	}
+	if len(res.FailedReqs) > 0 {
+		fmt.Fprintf(out, "\n%d requirement(s) could not be linked this run: %s\n", len(res.FailedReqs), strings.Join(res.FailedReqs, ", "))
+		fmt.Fprintf(out, "Retry with `specpin link %s --only %s`.\n", slug, strings.Join(res.FailedReqs, ","))
 	}
 	fmt.Fprintf(out, "\nCheck them with `specpin links %s`, then run `specpin approve %s --links`.\n", slug, slug)
 	return nil
