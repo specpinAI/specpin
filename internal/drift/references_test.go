@@ -40,6 +40,42 @@ func TestCheckSymbolFlagsChangedReference(t *testing.T) {
 	}
 }
 
+var methodRefReqs = []store.Requirement{
+	{ID: "O-1", Kind: "outcome", Text: "A login checks the code is valid.", Quote: "A login checks the code is valid."},
+}
+
+const methodRefReply = `{"items":[{"req":"O-1","status":"implemented","how":"Logs in by checking the code.","symbols":[{"id":"x.Login","role":"implements"}]}]}`
+
+const methodRefSrc = "package x\n\n" +
+	"type Validator struct{}\n" +
+	"func (v Validator) Check(n int) bool { return n > 100 }\n\n" +
+	"func Login(v Validator, n int) bool {\n\treturn v.Check(n)\n}\n"
+
+// TestCheckSymbolFlagsChangedMethodReference is 0003 Round 7's own
+// finding, end to end: Login's own text never changes, only the
+// method it calls does -- before the method-call extension to
+// ReferencedSymbols, this was invisible to drift entirely.
+func TestCheckSymbolFlagsChangedMethodReference(t *testing.T) {
+	st, r, _ := setup(t, methodRefSrc, methodRefReqs, methodRefReply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Validator struct{}\n"+
+		"func (v Validator) Check(n int) bool { return n > 200 }\n\n"+
+		"func Login(v Validator, n int) bool {\n\treturn v.Check(n)\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqChanged {
+		t.Fatalf("got %v, want changed", req.State)
+	}
+	if got := req.Symbols[0].ChangedRefs; len(got) != 1 || got[0] != "x.Validator.Check" {
+		t.Fatalf("got ChangedRefs %+v, want [x.Validator.Check]", got)
+	}
+}
+
 // TestCheckSymbolIgnoresUnchangedReferences is the control: with
 // nothing edited at all, a function that reads a package-level const
 // must stay ok, not perpetually flagged just for having a reference on

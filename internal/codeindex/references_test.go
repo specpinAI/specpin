@@ -32,18 +32,19 @@ func TestReferencedSymbolsFindsPackageLevelConstVarFunc(t *testing.T) {
 	}
 }
 
-// TestReferencedSymbolsIgnoresOtherPackagesAndMethodCalls checks that
-// a selector into another package, and a method call on a value (no
-// receiver-type resolution attempted), report nothing -- only a bare
-// identifier matching this package's own top-level symbols counts.
-func TestReferencedSymbolsIgnoresOtherPackagesAndMethodCalls(t *testing.T) {
+// TestReferencedSymbolsIgnoresOtherPackages checks that a selector
+// into an imported package reports nothing, regardless of whether
+// this package's own type happens to have a same-named method --
+// found necessary specifically because this project resolves a
+// selector's method name without any receiver-type information: if
+// strings.ToUpper were treated as a same-package method candidate
+// purely because the selector shape looks the same, an import would
+// collide with completely unrelated local code.
+func TestReferencedSymbolsIgnoresOtherPackages(t *testing.T) {
 	src := "package x\n\n" +
 		"import \"strings\"\n\n" +
-		"type T struct{}\n\n" +
-		"func (t T) Method() int { return 1 }\n\n" +
-		"func F(t T) int {\n" +
-		"\tstrings.ToUpper(\"hi\")\n" +
-		"\treturn t.Method()\n" +
+		"func F() string {\n" +
+		"\treturn strings.ToUpper(\"hi\")\n" +
 		"}\n"
 	ix, _ := buildOne(t, src, "x.F")
 	refs, err := ix.ReferencedSymbols("x.F")
@@ -52,6 +53,119 @@ func TestReferencedSymbolsIgnoresOtherPackagesAndMethodCalls(t *testing.T) {
 	}
 	if len(refs) != 0 {
 		t.Fatalf("want no references, got %+v", refs)
+	}
+}
+
+// TestReferencedSymbolsFindsMethodCall is 0003 Round 7's own finding:
+// a method call (`t.Method()`) was invisible to ReferencedSymbols
+// before this, missing real cases (gin's ClientIP, a two-level
+// validate call) -- now resolved by matching the selector's own name
+// against this package's methods, with no receiver-type resolution.
+func TestReferencedSymbolsFindsMethodCall(t *testing.T) {
+	src := "package x\n\n" +
+		"type T struct{}\n\n" +
+		"func (t T) Method() int { return 1 }\n\n" +
+		"func F(t T) int {\n" +
+		"\treturn t.Method()\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.F")
+	refs, err := ix.ReferencedSymbols("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].ID != "x.T.Method" {
+		t.Fatalf("want exactly [x.T.Method], got %+v", refs)
+	}
+}
+
+// TestReferencedSymbolsFindsMethodValue checks that a method used as
+// a value (never called), the other real case 0003 Round 7 named
+// ("a function passed as a value"), resolves the same way a call
+// does -- both are the identical AST shape (a SelectorExpr), called
+// or not.
+func TestReferencedSymbolsFindsMethodValue(t *testing.T) {
+	src := "package x\n\n" +
+		"type T struct{}\n\n" +
+		"func (t T) Method() int { return 1 }\n\n" +
+		"func F(t T) func() int {\n" +
+		"\treturn t.Method\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.F")
+	refs, err := ix.ReferencedSymbols("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].ID != "x.T.Method" {
+		t.Fatalf("want exactly [x.T.Method], got %+v", refs)
+	}
+}
+
+// TestReferencedSymbolsFindsTwoLevelMethodCall checks the "a two-
+// level validate call" case named in 0003 Round 7: the selector's own
+// base need not be a bare identifier at all (a.b.Method(), not just
+// a.Method()) for the method name itself to still resolve.
+func TestReferencedSymbolsFindsTwoLevelMethodCall(t *testing.T) {
+	src := "package x\n\n" +
+		"type Inner struct{}\n" +
+		"func (i Inner) Validate() bool { return true }\n\n" +
+		"type Outer struct{ Inner Inner }\n\n" +
+		"func F(o Outer) bool {\n" +
+		"\treturn o.Inner.Validate()\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.F")
+	refs, err := ix.ReferencedSymbols("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].ID != "x.Inner.Validate" {
+		t.Fatalf("want exactly [x.Inner.Validate], got %+v", refs)
+	}
+}
+
+// TestReferencedSymbolsReportsAllAmbiguousMethodMatches: two
+// different types in the same package both having a same-named
+// method is a real, accepted ambiguity (no receiver-type resolution)
+// -- resolved by reporting every match, never guessing, the same
+// false-positive-over-false-negative tradeoff this package already
+// makes elsewhere.
+func TestReferencedSymbolsReportsAllAmbiguousMethodMatches(t *testing.T) {
+	src := "package x\n\n" +
+		"type A struct{}\n" +
+		"func (a A) Close() {}\n\n" +
+		"type B struct{}\n" +
+		"func (b B) Close() {}\n\n" +
+		"func F(a A) {\n" +
+		"\ta.Close()\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.F")
+	refs, err := ix.ReferencedSymbols("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 2 || refs[0].ID != "x.A.Close" || refs[1].ID != "x.B.Close" {
+		t.Fatalf("want both x.A.Close and x.B.Close, got %+v", refs)
+	}
+}
+
+// TestReferencedSymbolsMethodCallExcludesSelf: a method that calls
+// itself recursively, or calls a same-named method on a different
+// receiver, must not report its own ID back as a reference to itself.
+func TestReferencedSymbolsMethodCallExcludesSelf(t *testing.T) {
+	src := "package x\n\n" +
+		"type T struct{}\n\n" +
+		"func (t T) Recurse(n int) int {\n" +
+		"\tif n <= 0 {\n" +
+		"\t\treturn 0\n" +
+		"\t}\n" +
+		"\treturn t.Recurse(n - 1)\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.T.Recurse")
+	refs, err := ix.ReferencedSymbols("x.T.Recurse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("want no self-reference, got %+v", refs)
 	}
 }
 

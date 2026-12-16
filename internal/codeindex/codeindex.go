@@ -95,6 +95,15 @@ type Index struct {
 	// genuine match. Computed once per Build, in finalize, the same
 	// place Symbol.tokens is.
 	idf map[string]int
+	// methodsByName maps "package#methodName" to every method in that
+	// package sharing that bare name (the text after a method ID's own
+	// last dot) -- precomputed once in finalize, the same O(1)-lookup
+	// pattern as byID/byFP, so ReferencedSymbols resolving a
+	// `recv.Method()` call stays O(selectors in one body), never
+	// O(repository size): a real Kubernetes-scale field test already
+	// found exactly this shape of scan (K10/K11) dominating a run's
+	// cost when it wasn't precomputed.
+	methodsByName map[string][]*Symbol
 }
 
 // Lookup returns the symbol with this exact ID.
@@ -127,7 +136,7 @@ func (ix *Index) Source(id string) (string, error) {
 }
 
 func newIndex() *Index {
-	return &Index{byID: map[string]*Symbol{}, byFP: map[string][]*Symbol{}, src: map[string]string{}}
+	return &Index{byID: map[string]*Symbol{}, byFP: map[string][]*Symbol{}, src: map[string]string{}, methodsByName: map[string][]*Symbol{}}
 }
 
 func (ix *Index) finalize(symbols []Symbol, errs []string, src map[string]string) {
@@ -140,6 +149,9 @@ func (ix *Index) finalize(symbols []Symbol, errs []string, src map[string]string
 		s.tokens = symbolTokens(*s)
 		ix.byID[s.ID] = s
 		ix.byFP[s.Fingerprint] = append(ix.byFP[s.Fingerprint], s)
+		if s.Kind == KindMethod {
+			ix.methodsByName[s.Package+"#"+symbolName(s.ID)] = append(ix.methodsByName[s.Package+"#"+symbolName(s.ID)], s)
+		}
 
 		counted := map[string]bool{}
 		for _, w := range s.tokens {

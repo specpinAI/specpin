@@ -31,7 +31,7 @@ func (ix *Index) selectField(symbolID, field string) (*token.FileSet, *ast.KeyVa
 	if field == "" {
 		return nil, nil, fmt.Errorf("%s: empty field name", symbolID)
 	}
-	fset, fd, err := ix.parseSymbolFuncDecl(symbolID)
+	fset, _, fd, err := ix.parseSymbolFuncDecl(symbolID)
 	if err != nil {
 		return nil, nil, err
 	}

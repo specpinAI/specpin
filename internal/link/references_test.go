@@ -76,6 +76,51 @@ func TestFillSkipsRefFingerprintsWhenNothingToReference(t *testing.T) {
 	}
 }
 
+// TestFillPopulatesRefFingerprintsForMethodCall is 0003 Round 7's
+// own finding, verified at the layer that actually stores it: a
+// method call (no receiver-type resolution, matched by name) is
+// tracked the same way a bare package-level reference already was.
+func TestFillPopulatesRefFingerprintsForMethodCall(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"type Validator struct{}\n" +
+			"func (v Validator) Check(n int) bool { return n > 0 }\n\n" +
+			"func Login(v Validator, n int) bool {\n\treturn v.Check(n)\n}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, ok := ix.Lookup("x.Validator.Check")
+	if !ok {
+		t.Fatal("x.Validator.Check should be indexed")
+	}
+	items := []store.LinkItem{
+		{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.Login", Role: store.Implements},
+		}},
+	}
+	filled, notes := Fill(items, ix)
+	if len(notes) != 0 {
+		t.Fatalf("want no notes, got %v", notes)
+	}
+	got := filled[0].Symbols[0]
+	if len(got.RefFingerprints) != 1 || got.RefFingerprints["x.Validator.Check"] != check.Fingerprint {
+		t.Fatalf("got RefFingerprints %+v, want {x.Validator.Check: %q}", got.RefFingerprints, check.Fingerprint)
+	}
+}
+
 // TestFillPopulatesRefFingerprintsForSubRangedSymbol checks that
 // RefFingerprints is computed from the whole symbol's body even when
 // the link itself is narrowed with sub_stmts -- a reference elsewhere

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/gitx"
@@ -159,9 +161,31 @@ type DocReport struct {
 	// and fingerprint are still fully correct; only history-dependent
 	// commits and relink hints are unavailable.
 	BlameUnavailable string `json:"blame_unavailable,omitempty"`
+	// Omitted lists exported symbols that are new since this doc's own
+	// approved link set commit and that no approved link set, in any
+	// doc, covers at all -- a different kind of finding than
+	// Requirements: not a requirement drifting from what it once
+	// linked, but code that showed up with nothing in the whole spec
+	// acknowledging it (0003's Round 7: a new rate limiter that
+	// violated a stated non-goal got no flag at all, because nothing
+	// looked for exported code added since baseline that nothing links
+	// to). nil when this doc has no approved link set, or one with no
+	// commit to diff against, or when the commit is not reachable in
+	// this repository's history (the same condition BlameUnavailable
+	// reports).
+	Omitted []OmittedSymbol `json:"omitted,omitempty"`
 }
 
-// Summary totals every requirement's state across every doc.
+// OmittedSymbol is one exported symbol DocReport.Omitted names.
+type OmittedSymbol struct {
+	ID    string         `json:"id"`
+	Kind  codeindex.Kind `json:"kind"`
+	File  string         `json:"file"`
+	Lines [2]int         `json:"lines"`
+}
+
+// Summary totals every requirement's state across every doc, plus
+// Omitted, a doc-level (not per-requirement) count.
 type Summary struct {
 	OK             int `json:"ok"`
 	Partial        int `json:"partial"`
@@ -172,20 +196,22 @@ type Summary struct {
 	Stale          int `json:"stale"`
 	Unlinked       int `json:"unlinked"`
 	NotApplicable  int `json:"not_applicable"`
+	Omitted        int `json:"omitted"`
 }
 
 // NeedsAttention reports whether anything in s is worth a non-zero
-// exit code: a changed, moved, missing or stale requirement, or a
+// exit code: a changed, moved, missing or stale requirement, a
 // partial or not_implemented one -- both of those are a linking
 // agent's own on-record admission that a requirement is not fully
 // carried, which is exactly the kind of thing a non-zero exit (and a
 // blocking pre-push hook) exists to surface, not something a clean
-// `specpin verify` should silently let through. Unlinked and
-// not_applicable requirements do not count -- an unlinked requirement
-// is the normal state of something not yet linked, not a sign that
-// something agreed-upon broke.
+// `specpin verify` should silently let through -- or an omitted
+// symbol (new code nothing in the whole spec acknowledges). Unlinked
+// and not_applicable requirements do not count -- an unlinked
+// requirement is the normal state of something not yet linked, not a
+// sign that something agreed-upon broke.
 func (s Summary) NeedsAttention() bool {
-	return s.Changed+s.Moved+s.Missing+s.Stale+s.Partial+s.NotImplemented > 0
+	return s.Changed+s.Moved+s.Missing+s.Stale+s.Partial+s.NotImplemented+s.Omitted > 0
 }
 
 // Report is the result of Check or Verify. GeneratedAt, Commit and
@@ -320,13 +346,17 @@ func Check(st *store.Store, ix *codeindex.Index) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	covered, err := allCoveredSymbols(st, docs)
+	if err != nil {
+		return nil, err
+	}
 	report := &Report{Format: Format}
 	for _, d := range docs {
 		baseline := d.Baseline()
 		if baseline == nil {
 			continue
 		}
-		dr, err := checkDoc(st, d, baseline, ix)
+		dr, err := checkDoc(st, d, baseline, ix, covered)
 		if err != nil {
 			return nil, err
 		}
@@ -404,7 +434,82 @@ func Fix(st *store.Store, slug, reqID, note string, now time.Time) error {
 	return st.AppendDecision(store.Decision{At: now.UTC(), By: gitx.User(st.Root), Kind: "fix_requested", Doc: slug, Req: reqID, Note: note})
 }
 
-func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codeindex.Index) (DocReport, error) {
+// allCoveredSymbols returns the ID of every symbol any doc's approved
+// link set names, across every doc -- "covered by the spec," not just
+// by one doc, since the question findOmissions asks ("does anything
+// in the whole spec acknowledge this code") is not scoped to a single
+// doc.
+func allCoveredSymbols(st *store.Store, docs []*store.Doc) (map[string]bool, error) {
+	covered := map[string]bool{}
+	for _, d := range docs {
+		ls := d.ApprovedLinkSet()
+		if ls == nil {
+			continue
+		}
+		items, err := st.LinkItems(d.Slug, ls.K)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			for _, s := range item.Symbols {
+				covered[s.ID] = true
+			}
+		}
+	}
+	return covered, nil
+}
+
+// findOmissions returns, sorted by ID, every exported symbol in ix
+// that did not exist among oldSymbols (by ID, and not merely moved or
+// renamed -- a fingerprint match means it is the same code under a
+// different name, not new) and that covered does not name. Test
+// symbols are excluded: a test added since baseline is not the kind
+// of "new behavior nothing describes" this check looks for.
+//
+// oldSymbols comes from codeindex.SymbolsAt, not BuildAt: this check
+// never needs any symbol's own source text, only its identity, and
+// BuildAt's unconditional one-git-show-per-file cost (real, found
+// directly against a 5,000-file benchmark repository) would otherwise
+// make every `specpin verify` run pay for fetching content this check
+// never looks at.
+func findOmissions(ix *codeindex.Index, oldSymbols []codeindex.Symbol, covered map[string]bool) []OmittedSymbol {
+	oldByID := map[string]bool{}
+	oldFingerprints := map[string]bool{}
+	for _, s := range oldSymbols {
+		oldByID[s.ID] = true
+		oldFingerprints[s.Fingerprint] = true
+	}
+
+	var out []OmittedSymbol
+	for _, s := range ix.Symbols {
+		if s.IsTest || !isExportedID(s.ID) || covered[s.ID] {
+			continue
+		}
+		if oldByID[s.ID] {
+			continue
+		}
+		if oldFingerprints[s.Fingerprint] {
+			continue // moved or renamed, not genuinely new
+		}
+		out = append(out, OmittedSymbol{ID: s.ID, Kind: s.Kind, File: s.File, Lines: [2]int{s.StartLine, s.EndLine}})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// isExportedID reports whether id's own declared name (the text after
+// its last dot) starts with an uppercase letter, the ordinary Go
+// convention for "exported."
+func isExportedID(id string) bool {
+	name := id
+	if i := strings.LastIndexByte(id, '.'); i >= 0 {
+		name = id[i+1:]
+	}
+	r, _ := utf8.DecodeRuneInString(name)
+	return unicode.IsUpper(r)
+}
+
+func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codeindex.Index, covered map[string]bool) (DocReport, error) {
 	curReqs, err := st.Requirements(d.Slug, baseline.N)
 	if err != nil {
 		return DocReport{}, err
@@ -444,6 +549,14 @@ func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codein
 		dr.Requirements = append(dr.Requirements, checkRequirement(req, items, staleIDs, ix))
 	}
 	sort.Slice(dr.Requirements, func(i, j int) bool { return dr.Requirements[i].ID < dr.Requirements[j].ID })
+
+	if approvedLS != nil && approvedLS.Commit != "" && gitx.CommitReachable(st.Root, approvedLS.Commit) {
+		oldSymbols, err := codeindex.SymbolsAt(st.Root, approvedLS.Commit)
+		if err != nil {
+			return DocReport{}, err
+		}
+		dr.Omitted = findOmissions(ix, oldSymbols, covered)
+	}
 	return dr, nil
 }
 
@@ -651,6 +764,7 @@ func Summarize(docs []DocReport) Summary {
 				s.NotApplicable++
 			}
 		}
+		s.Omitted += len(d.Omitted)
 	}
 	return s
 }

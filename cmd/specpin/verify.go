@@ -229,6 +229,16 @@ func printVerifyHuman(out io.Writer, rep *drift.Report) {
 				worst = rank
 			}
 		}
+		if len(d.Omitted) > 0 {
+			// Omitted findings aren't a requirement state at all (new
+			// code nothing describes, not a requirement drifting from
+			// what it once linked), so there's no drift.ReqRank entry
+			// for them -- ranked alongside ReqChanged, a real,
+			// actionable signal, not a cosmetic one.
+			if rank := drift.ReqRank[drift.ReqChanged]; rank > worst {
+				worst = rank
+			}
+		}
 		if worst >= 0 {
 			entries = append(entries, docEntry{doc: d, worst: worst})
 		}
@@ -246,9 +256,28 @@ func printVerifyHuman(out io.Writer, rep *drift.Report) {
 			fmt.Fprintf(out, "  %s\n", e.doc.BlameUnavailable)
 		}
 		printDocRequirements(out, e.doc)
+		printOmitted(out, e.doc.Omitted)
 		fmt.Fprintln(out)
 	}
 	fmt.Fprintln(out, summaryLine(rep.Summary))
+}
+
+// printOmitted lists new exported code that nothing in the whole
+// spec acknowledges -- a different kind of finding than a
+// requirement drifting, so printed as its own block, not mixed into
+// printDocRequirements' per-requirement lines.
+func printOmitted(out io.Writer, omitted []drift.OmittedSymbol) {
+	if len(omitted) == 0 {
+		return
+	}
+	noun := "symbol is"
+	if len(omitted) > 1 {
+		noun = "symbols are"
+	}
+	fmt.Fprintf(out, "  %d %s new since this doc's baseline and not covered by any approved link:\n", len(omitted), noun)
+	for _, o := range omitted {
+		fmt.Fprintf(out, "      %s:%d-%d %s\n", o.File, o.Lines[0], o.Lines[1], o.ID)
+	}
 }
 
 func printDocRequirements(out io.Writer, d drift.DocReport) {
@@ -449,6 +478,7 @@ func summaryLine(s drift.Summary) string {
 		{s.Missing, "missing"},
 		{s.Stale, "stale"},
 		{s.Unlinked, "not linked"},
+		{s.Omitted, "omitted"},
 	}
 	var pieces []string
 	for _, p := range parts {

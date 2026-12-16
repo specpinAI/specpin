@@ -796,3 +796,133 @@ recalibrating.
 **Consequences.** Two open findings remain from Round 7: drift of
 omission, and method-call reference resolution. Neither is attempted
 here.
+
+## Round 10: drift of omission and method-call references (G16, G17)
+
+The last two of Round 7's four findings, picked up together at the
+user's own direction, closing out every item that round found. Both
+discussed before writing code: each is a genuinely new mechanism, the
+same bar every other round in this document holds new mechanisms to.
+
+### G16: drift of omission
+
+The real case: a new rate limiter added after a doc's baseline,
+violating a stated non-goal, got no flag at all -- nothing looked for
+exported code added since baseline that no approved link, in any doc,
+covers at all. A different kind of check than everything else drift
+already does (all of which compare *linked* code against what it once
+was); this diffs the symbol list itself against the baseline.
+
+**Scope, discussed before coding**: whole-repository, every new
+exported symbol -- not narrowed to non-goals, or to packages a doc
+already touches, both considered and set aside. The user's own call,
+made explicitly aware of the noise risk on a large repository (this
+session's own K10/K11 work was about exactly that risk, for a
+different mechanism): surface everything new, let a person triage,
+rather than a scope that might hide the next real case because it
+guessed wrong about where new code would land.
+
+**Work.**
+- `DocReport` gains `Omitted []OmittedSymbol`: every exported,
+  non-test symbol new since this doc's own approved link set commit,
+  that no doc's approved link set covers (coverage is spec-wide, via a
+  new `allCoveredSymbols`, not scoped to one doc -- "does anything in
+  the whole spec acknowledge this" is not a per-doc question). A
+  symbol whose fingerprint matches one that already existed at
+  baseline is a move or rename, not new behavior, and is excluded
+  (`findOmissions`).
+- **A real performance regression caught before it ever shipped**: the
+  first version diffed against `codeindex.BuildAt`, which fetches
+  every file's content with `git show` unconditionally, even on a
+  cache hit (never built to avoid it -- K9's own decision doc names
+  this exact gap as a deliberate, deferred follow-up). Against this
+  project's own 5,000-file/200-requirement benchmark (D10's existing
+  budget: `specpin verify` under 5 seconds), that alone added over 20
+  seconds -- one git subprocess per file, dwarfing everything else
+  verify does. Fixed with a new `codeindex.SymbolsAt`, used only by
+  this check: it needs each symbol's bare identity (ID, Kind,
+  Fingerprint, location), never its source text, so it gets every
+  file's blob hash straight from `git ls-tree`
+  (`gitx.ListFilesAtWithBlobHashes`, already built for K9) and checks
+  the parse cache *before* ever fetching content, not after --
+  `BuildAt` itself was deliberately left untouched, so its existing
+  callers (code comparison, explain, acking), which do need full
+  source text, keep their current contract and behavior exactly.
+  Re-measured after the fix: 219ms, comfortably inside budget.
+- `Summary` gains `Omitted int`; `NeedsAttention` now counts it --
+  an omission is a real, actionable signal, the same class of thing a
+  changed or missing requirement already is, not a cosmetic note.
+  `specpin verify`'s human output lists omitted symbols per doc and
+  the summary line names the count.
+
+**Tests.** `codeindex`: `TestSymbolsAtMatchesBuildSymbols`,
+`TestSymbolsAtUsesCacheWithoutFetchingContent` (K9's own poisoning
+technique, proving the cache-before-fetch order actually holds),
+`TestSymbolsAtHandlesExternalTestPackage`,
+`TestSymbolsAtReflectsLaterContentChange`. `drift`:
+`TestOmissionFlagsNewUncoveredExportedSymbol`,
+`TestOmissionIgnoresCoveredSymbol`, `TestOmissionCoveredByADifferentDoc`
+(coverage is spec-wide), `TestOmissionIgnoresMovedSymbol`,
+`TestOmissionIgnoresUnexportedSymbol`, `TestOmissionIgnoresTestSymbol`.
+`cmd/specpin`: `TestVerifyFlagsOmittedCode`,
+`TestVerifyDoesNotFlagCoveredCode`, both against the real CLI, the
+second exercising a full import-tag-approve-link-approve cycle to
+prove linking the new symbol genuinely clears the finding, not just
+that the finding can be constructed.
+
+### G17: method-call and function-value references
+
+`ReferencedSymbols` only ever matched a bare identifier; `recv.
+Method()` and a function passed as a value were both invisible to it
+-- real cases (`ClientIP`, a bind helper, a two-level validate call)
+drift could not notice changing. The user's own proposed fix, recorded
+in Round 7: match `recv.Method()` against methods of the same
+package's types by name, no receiver-type resolution -- stays within
+this project's no-`go/types` constraint throughout.
+
+**Work.**
+- `Index` gains `methodsByName`, a `"package#methodName" -> []*Symbol`
+  map precomputed once in `finalize` (the same O(1)-lookup pattern as
+  `byID`/`byFP`), so resolving a selector stays O(selectors in one
+  body), never O(repository size) -- this session's own K10/K11 work
+  found exactly that shape of unprecomputed scan dominating a run's
+  cost for a different mechanism, and there was no reason to repeat it
+  here.
+- `ReferencedSymbols`'s AST walk now also collects every
+  `*ast.SelectorExpr`'s own `Sel.Name` as a method-name candidate,
+  *unless* its base is a bare identifier matching a name the file's
+  own imports bring into scope (a new `importedPackageNames`, reading
+  `f.Imports`) -- without this guard, a common method name
+  (`String`, `Close`, `Error`, the exact kind of name Go's own stdlib
+  interfaces encourage) would collide with an unrelated import, the
+  same shape of false match `log.New` produced for the bare-identifier
+  case (Round 1, G11) before that was excluded.
+- Ambiguous matches (two different types in the same package both
+  having a same-named method) report every one of them -- the same
+  false-positive-over-false-negative tradeoff this mechanism already
+  makes for a shadowed local variable, applied consistently.
+- A method call or value *inside a deeper selector* (`o.Inner.
+  Validate()`, not just `a.Method()`) still resolves: matching is by
+  the right-most name only, never by how deep the receiver expression
+  is.
+
+**Tests.** `TestReferencedSymbolsIgnoresOtherPackages` (recalibrated
+from a now-outdated test that bundled this case with the method-call
+one, which has the opposite expectation now),
+`TestReferencedSymbolsFindsMethodCall`,
+`TestReferencedSymbolsFindsMethodValue`,
+`TestReferencedSymbolsFindsTwoLevelMethodCall`,
+`TestReferencedSymbolsReportsAllAmbiguousMethodMatches`,
+`TestReferencedSymbolsMethodCallExcludesSelf`.
+`TestFillPopulatesRefFingerprintsForMethodCall` (`link`),
+`TestCheckSymbolFlagsChangedMethodReference` (`drift`, end to end: a
+linked function's own text never changes, only a method it calls
+does -- exactly the shape of gap this round closes).
+
+Every test in both G16 and G17 passed on first run except the one
+recalibrated test named above, which was expected to need updating
+and was identified, not discovered by surprise. Full suite, including
+`-race` and the D10 performance budget, green throughout.
+
+**Consequences.** All four of Round 7's findings are now closed.
+0003's own open-items list, carried since Round 7, is empty.

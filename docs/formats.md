@@ -194,18 +194,23 @@ one fingerprint changes, not when anything else in the function does.
 `ref_fingerprints` is a map from a referenced symbol's own ID to its
 fingerprint, present whenever a linked `func` or `method` symbol's
 body directly names a package-level `const`, `var` or `func` of its
-own package (`codeindex.Index.ReferencedSymbols`, one level deep: it
-never looks at what those symbols themselves reference, and never
-resolves a method call, since both need `go/types`, deliberately
-avoided). Computed whenever the ref is filled or acked, same as
+own package, or calls (or passes around as a value) a method of one
+of its own package's types (`codeindex.Index.ReferencedSymbols`, one
+level deep: it never looks at what those symbols themselves
+reference). A method is matched by name only, never by resolving the
+receiver's actual type (both need `go/types`, deliberately avoided);
+when two different types in the same package both have a same-named
+method, every one of them is recorded, never a guess at which was
+meant. Computed whenever the ref is filled or acked, same as
 `sub_fingerprint`. Lets drift notice a change to a value a linked
 function reads, not just to the function's own text (a real gap found
 against a real repo at scale: a requirement linked to a function did
-not notice a change to a package-level constant it read). There is no
-scope or shadowing tracking -- a local variable or parameter that
-happens to share a package-level name is still recorded as a
-reference, an occasional false positive, never a false negative, the
-same tradeoff `sub_stmts` makes for an agent's own range choice. nil
+not notice a change to a package-level constant it read, or to a
+method it called). There is no scope or shadowing tracking -- a local
+variable or parameter that happens to share a package-level name is
+still recorded as a reference, an occasional false positive, never a
+false negative, the same tradeoff `sub_stmts` makes for an agent's own
+range choice. nil
 for a `const`/`var`/`type` ref, or a `func`/`method` that happens to
 reference nothing. A selected member's name (the right-hand side of
 `x.Name`) and a struct literal's field key are never treated as a

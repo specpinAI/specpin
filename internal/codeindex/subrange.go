@@ -10,36 +10,37 @@ import (
 
 // parseSymbolFuncDecl re-parses symbolID's own file (fresh, with
 // comments and without the legacy object-resolution pass that can
-// introduce AST cycles) and returns its *ast.FuncDecl -- shared by
-// selectStmts and selectField, the two ways a ref can narrow below
-// "the whole symbol." Only funcs and methods have anything to narrow
-// into (a const/var/type declaration is already small). Errors (never
-// a guess): symbolID is not a func/method, its file's source is not
-// held, it fails to parse, or its body cannot be re-located.
-func (ix *Index) parseSymbolFuncDecl(symbolID string) (*token.FileSet, *ast.FuncDecl, error) {
+// introduce AST cycles) and returns the whole file along with its
+// *ast.FuncDecl -- shared by selectStmts, selectField and
+// ReferencedSymbols. Only funcs and methods have anything to narrow
+// into or reference from (a const/var/type declaration is already
+// small). Errors (never a guess): symbolID is not a func/method, its
+// file's source is not held, it fails to parse, or its body cannot be
+// re-located.
+func (ix *Index) parseSymbolFuncDecl(symbolID string) (*token.FileSet, *ast.File, *ast.FuncDecl, error) {
 	sym, ok := ix.byID[symbolID]
 	if !ok {
-		return nil, nil, fmt.Errorf("no such symbol: %q", symbolID)
+		return nil, nil, nil, fmt.Errorf("no such symbol: %q", symbolID)
 	}
 	if sym.Kind != KindFunc && sym.Kind != KindMethod {
-		return nil, nil, fmt.Errorf("%s is a %s, not a func or method; only a func or method can have a sub-range", symbolID, sym.Kind)
+		return nil, nil, nil, fmt.Errorf("%s is a %s, not a func or method; only a func or method can have a sub-range", symbolID, sym.Kind)
 	}
 
 	data, ok := ix.files[sym.File]
 	if !ok {
-		return nil, nil, fmt.Errorf("%s: no source held for %s", symbolID, sym.File)
+		return nil, nil, nil, fmt.Errorf("%s: no source held for %s", symbolID, sym.File)
 	}
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, sym.File, data, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", symbolID, err)
+		return nil, nil, nil, fmt.Errorf("%s: %w", symbolID, err)
 	}
 
 	fd := findFuncDecl(f, sym.Package, symbolID)
 	if fd == nil || fd.Body == nil {
-		return nil, nil, fmt.Errorf("%s: could not re-locate this symbol's body", symbolID)
+		return nil, nil, nil, fmt.Errorf("%s: could not re-locate this symbol's body", symbolID)
 	}
-	return fset, fd, nil
+	return fset, f, fd, nil
 }
 
 // selectStmts re-parses symbolID's own file and returns the fset it was
@@ -60,7 +61,7 @@ func (ix *Index) selectStmts(symbolID string, stmtStart, stmtEnd int) (*token.Fi
 	if stmtStart < 1 || stmtEnd < stmtStart {
 		return nil, nil, fmt.Errorf("%s: invalid statement range %d-%d (1-indexed, start <= end)", symbolID, stmtStart, stmtEnd)
 	}
-	fset, fd, err := ix.parseSymbolFuncDecl(symbolID)
+	fset, _, fd, err := ix.parseSymbolFuncDecl(symbolID)
 	if err != nil {
 		return nil, nil, err
 	}
