@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"specpin.dev/specpin/internal/codeindex"
+	"specpin.dev/specpin/internal/gitx"
 	"specpin.dev/specpin/internal/store"
 )
 
@@ -50,8 +51,18 @@ func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, a
 			return err
 		}
 		var oldIx *codeindex.Index
+		var oldCodeUnavailable string
 		if ls != nil && ls.Commit != "" {
-			if oldIx, err = codeindex.BuildAt(root, ls.Commit); err != nil {
+			if !gitx.CommitReachable(root, ls.Commit) {
+				// A shallow checkout (or a rewritten baseline) that
+				// never fetched back this far -- BuildAt would
+				// otherwise surface git's own raw error ("not a tree
+				// object"), the exact kind of internal message this
+				// project never shows a person. oldIx stays nil, same
+				// degrade path as "no commit recorded at all" below,
+				// just with a more specific reason.
+				oldCodeUnavailable = "the approved commit is not in this repository's history (a shallow checkout?); fetch more history to see an explanation"
+			} else if oldIx, err = codeindex.BuildAt(root, ls.Commit); err != nil {
 				return err
 			}
 		}
@@ -79,7 +90,11 @@ func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, a
 					progress(dr.Doc, req.ID)
 				}
 				if oldIx == nil {
-					req.Explanation = &Explanation{Verdict: Unsure, Why: "There is no commit to compare the old code against.", By: agentName}
+					why := "There is no commit to compare the old code against."
+					if oldCodeUnavailable != "" {
+						why = oldCodeUnavailable
+					}
+					req.Explanation = &Explanation{Verdict: Unsure, Why: why, By: agentName}
 					return
 				}
 				in, oldFP, newFP := buildExplainInput(*req, items[req.ID], oldIx, ix)

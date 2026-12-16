@@ -1008,3 +1008,108 @@ caught by any test written for G15-G17 themselves, both fixtures
 happening not to exercise the exact combination (a referenced symbol
 *outside* the narrowed scope, and two symbols sharing a blamed
 commit) that exposed them.
+
+## Round 12: a fourth "harder scenarios" round -- one more raw-error crash, one more silent gap
+
+An 18-case "harder scenarios" round (every case a real edit that
+builds, not a synthetic string change) against gin, run with G18/G19
+already in place, confirmed the overall direction again (8 of 11
+planted drifts caught; `sub_field` anchors roughly halved false
+alarms in the two cases that exercise them) and reported a long list
+of findings. Most turned out, on inspection, to be either already
+fixed by this session's own earlier work, a known and already-
+documented limit, or a genuinely harder design question needing its
+own round -- see the consequences below for the full triage. Two were
+real, confirmed, narrowly-scoped bugs, fixed here.
+
+**One reported finding turned out to be a test artifact, not a
+product bug**, worth recording because it was nearly acted on
+wrongly: "an untracked new exported file isn't listed as omitted
+until committed." Reproduced directly against a real scratch repo --
+and `codeindex.Build` (a plain filesystem walk, no git-tracking
+awareness at all) picked the untracked file's symbol up immediately,
+with no commit needed. The actual cause, found by printing every
+symbol's own fingerprint: the reproduction's planted function and an
+existing one both had the trivial body `return true`, so
+`fingerprintFunc` (which blanks a function's own name, by design, so
+a pure rename still fingerprints identically) gave them the
+*identical* fingerprint, and `findOmissions`' "moved or renamed, not
+new" check matched on fingerprint alone, with no ambiguity handling --
+unlike `checkSymbol`'s own established convention of treating more
+than one fingerprint match as ambiguous rather than guessing. With a
+non-colliding body, omission detection worked correctly with no
+commit at all. This residual risk (two unrelated, sufficiently
+trivial bodies colliding) is the same accepted class of limit
+content-based fingerprinting already carries everywhere else in this
+project -- not solved here, not newly introduced either.
+
+### G20: `--explain` crashed with a raw git error on an unreachable commit
+
+The same shape of bug `fillBlame` was already fixed for (a shallow
+checkout, or a rewritten baseline, that never fetched back to the
+approved commit): `ExplainReport` called `codeindex.BuildAt`
+unconditionally, with no `gitx.CommitReachable` guard at all, letting
+git's own raw stderr ("not a tree object") reach the person running
+`specpin verify --explain` directly -- a direct violation of this
+project's own "no internal names, no stack traces" rule, unrelated to
+drift detection itself (which never needs history and stayed correct
+throughout).
+
+**Work.** The existing "no commit recorded at all" degrade path
+(`oldIx` stays `nil`, the requirement's `Explanation` becomes
+`{Verdict: Unsure, Why: "..."}`) is reused: when the commit exists but
+isn't reachable, `oldIx` simply stays `nil` too, with a more specific
+reason, instead of ever calling `BuildAt`.
+
+**Tests.** `TestExplainDegradesOnUnreachableCommitInsteadOfRawGitError`.
+
+### G21: `BlameUnavailable`'s message didn't mention the omission check was also off
+
+`checkDoc`'s own omission check (G16) gates on the identical
+commit-reachability condition `fillBlame` does, for the identical
+reason -- but `fillBlame`'s resulting message only ever named blame
+and the relink hint. A person seeing an empty omitted-symbols list had
+no way to tell "nothing new showed up" from "this check could not run
+at all," the same silent-gap shape as G20 for a different consumer.
+
+**Work.** The message now names all three unavailable things.
+
+**Tests.** `TestOmissionCheckSkippedOnUnreachableCommitWithoutCrashing`
+-- and, in building it, a new `storeAtShallow` test helper: proving
+this specific behavior needed a `*store.Store` genuinely rooted at the
+shallow clone, not just a different `root` string handed to one call
+(the pattern `TestFillBlameSkipsBlameOnUnreachableCommitWithoutCrashing`
+already used) -- `checkDoc`'s omission check, unlike `fillBlame`/
+`ExplainReport`, has no explicit `root` parameter of its own; it
+always uses `st.Root`, the same as `st.Requirements`/`st.LinkItems`
+do, which is always the real repository root in every actual caller.
+
+Both fixes verified against the full suite, `-race` included, zero
+regressions.
+
+**Consequences, the full triage of this round's remaining findings:**
+- *Already fixed by this session's own earlier work*: "commits since
+  it was linked repeats the subject" (G19; this round's own repro
+  commit predates it).
+- *Known, already-documented limit*: the NG-1 relink hint firing on
+  almost any commit (0003 Round 7's own "smaller, related
+  observation," still open, held at the user's own direction).
+- *Genuinely harder, needing its own design round, not attempted
+  here*: overrides outside the anchored code (X1's `init()` rewriting
+  a linked var from a different file; X2's second assignment to a
+  field after the struct literal; X4's interface value swapped for a
+  different implementation, which needs `go/types` to even state
+  precisely) -- a fundamentally different question from everything
+  `sub_stmts`/`sub_field` address (which govern exactly where drift is
+  compared, not what else in the package might also write to the same
+  location); `--explain`'s prompt not showing a *newly* referenced
+  symbol's own code (X14's renamed callee, X17's newly-added const) --
+  detection already follows these one level deep (G9/G17), but
+  `buildExplainInput` only ever shows a referenced symbol's code when
+  it was already tracked in `RefFingerprints` at link/ack time, never
+  one picked up fresh since; and a requirement already marked
+  `partial` at link time reading as "drifted" on any later edit to its
+  linked symbol, whether or not the edit touches the actual gap.
+- *UX suggestion, not a correctness issue*: group many omitted symbols
+  from one file instead of listing 40 generated functions one line
+  each (X12).

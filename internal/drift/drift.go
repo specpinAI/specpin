@@ -266,11 +266,16 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 	if !gitx.CommitReachable(root, ls.Commit) {
 		// Checked once per doc, before any of the git calls below that
 		// would otherwise all fail identically -- a shallow checkout
-		// that never fetched back to this commit. Every symbol's state
-		// and fingerprint above are already correct (codeindex never
-		// needed history); only blame and the relink hint, both
-		// history-dependent, are unavailable.
-		dr.BlameUnavailable = "the approved commit is not in this repository's history (a shallow checkout?); fetch more history to see blame and relink hints"
+		// (or a rewritten baseline) that never fetched back to this
+		// commit. Every symbol's state and fingerprint above are
+		// already correct (codeindex never needed history); only
+		// blame, the relink hint, and the omission check (checkDoc's
+		// own use of this exact same commit, gated the same way, just
+		// earlier) are unavailable -- all three, not just the first
+		// two, a real field-testing find: a person seeing no omitted
+		// symbols here had no way to tell "nothing new" from "the
+		// check silently could not run."
+		dr.BlameUnavailable = "the approved commit is not in this repository's history (a shallow checkout?); fetch more history to see blame, the relink hint and the new-code check"
 		return nil
 	}
 	linkedFiles := map[string]bool{}
