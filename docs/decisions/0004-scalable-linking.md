@@ -281,3 +281,81 @@ both genuinely new mechanisms, each needing its own design round before
 any code, the same way this whole document was separated from G12.
 Concurrent (`--parallel`) batches and Jaccard-similarity clustering
 remain deferred from Round 1, for the same reasons given there.
+
+## Round 3: a real Kubernetes-scale field test finds where the word-overlap scorer actually breaks
+
+Before picking up either of Round 2's deferred mechanisms, the user
+asked to measure first: gin (99 files) is nowhere near the scale that
+motivated this whole document. A real test needed a real large repo,
+not a bigger synthetic fixture.
+
+**Setup.** A fresh, real clone of `kubernetes/kubernetes` (depth 1):
+5,890 non-vendor `.go` files, 2.18M lines, building to 107,082 symbols
+across 2,838 distinct packages -- about 29x gin's symbol count and
+134x its file count. Twenty real, hand-written behavioral claims about
+Kubernetes (scheduler plugin ordering, kubelet eviction, admission
+webhooks, RBAC, kube-proxy, the deployment/garbage-collector/node-
+lifecycle/HPA/cronjob/statefulset/endpoint/quota/taint controllers,
+informers, `kubectl drain`, etcd3 storage, preemption, service-account
+tokens, CSI staging), spanning twenty genuinely different areas of the
+codebase, became `specpin import` + `specpin tag --from <a hand-
+written reply>` + `specpin approve` -- a real store, a real baseline,
+real `store.Requirement`s, with no agent call anywhere in the setup
+(`tag --from` takes a reply file instead of running one), so the
+numbers below are purely about this project's own deterministic
+machinery, not agent latency or quality.
+
+**What held.** `codeindex.Build` itself is fast and scales fine: 3.6-
+5.8s cold over 5,890 files, and the K9 cache does its job (parsing is
+not the bottleneck it was assumed to be when K9 was designed).
+
+**What broke.** `specpin link k8s-core --stats` took 43-46 seconds --
+cold *and* warm, almost no difference, because the dominant cost isn't
+parsing at all:
+
+| Stage | Time |
+|---|---|
+| `codeindex.Build` | 3.6s |
+| `batchRequirements` (20 `RelevantPackages` calls, bucketing) | 5.9s |
+| 19 `codeindex.Outline` calls (one per batch) | 32.4s |
+
+`Outline`'s own per-batch symbol ranking is three quarters of the
+total time, and the reason is the layer above it: `RelevantPackages`'
+word-overlap cutoff, sharp enough on gin's 23 hand-built packages
+(Round 1/K6), is nearly meaningless on Kubernetes' real package
+structure. A single twenty-word requirement sentence scored as
+"relevant" to between 297 and 2,098 of the repository's 2,838
+packages -- as much as 74% of the entire codebase for one sentence.
+The cause is structural, not a tuning knob: Kubernetes has hundreds of
+near-identical versioned API packages (`k8s.io/api/admission/v1`,
+`v1beta1`; `.../admissionregistration/v1`, `v1alpha1`, `v1beta1`; and
+so on for apps, authentication, autoscaling, batch, certificates...),
+each full of boilerplate doc comments sharing the same generic
+Kubernetes vocabulary ("object", "resource", "spec", "status"). Word
+overlap cannot tell "relevant" from "every versioned copy of the same
+boilerplate," no matter how many stopwords get excluded. With the
+package filter barely narrowing anything, `Outline` ends up re-ranking
+most of the repository's symbols per batch -- and does so with zero
+caching of each symbol's own tokenized text, so the identical
+`tokenize(name + signature + doc)` work repeats from scratch on every
+one of the ~39 scoring calls (20 bucketing + 19 outlining) in this one
+run. Despite the enormous package scope, final prompt size stayed
+bounded (12,000-20,000 characters per batch, thanks to K8's budget
+scaling and `Outline`'s own truncation) -- the *content* limit holds,
+but the *work* needed to reach it does not, and a real `specpin link`
+run here would also mean 19 separate real agent calls, each built from
+a prompt whose "relevant" scope was mostly noise.
+
+**Consequences.** This sharpens, rather than replaces, Round 2's
+deferred "symbol-level candidate ranking": the problem is not only
+relevance quality (wrong packages included) but a now-measured latency
+wall, and the two have different fixes. A quick, low-risk piece is
+available before any larger redesign: memoizing each `Symbol`'s
+tokenized words once (computed at most once per `Build`, not once per
+scoring call) would cut the repeated `tokenize` work across all ~39
+calls in this run without changing any result. The harder piece --
+replacing or sharpening word overlap itself, so "relevant" stops
+meaning "any of 2,000 packages that share generic vocabulary" -- still
+needs its own design round, now with a concrete, reproducible failure
+case to design against instead of a hypothetical one. Struct-literal
+field anchors remain untouched by this round; it is unrelated to scale.
