@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,5 +137,58 @@ func TestLinkOnlyAcceptsCommaSeparatedRequirementIDs(t *testing.T) {
 	}
 	if !strings.Contains(out, "O-2") {
 		t.Fatalf("want O-2's updated link reported, got:\n%s", out)
+	}
+}
+
+func TestLinkStatsReportsPerBatchCharacterCounts(t *testing.T) {
+	setupMultiBatchDoc(t)
+	out := mustRun(t, "link", "doc", "--stats")
+	if !strings.Contains(out, "1/2") || !strings.Contains(out, "2/2") {
+		t.Fatalf("want both batches reported, got:\n%s", out)
+	}
+	if !strings.Contains(out, "batch(es)") {
+		t.Fatalf("want a total line, got:\n%s", out)
+	}
+}
+
+// TestLinkStatsReportsOmittedPackagesAndLines uses a single package
+// too big to fit Outline's summary cap whole, so --stats has a real,
+// nonzero omission count to report, not just zeros.
+func TestLinkStatsReportsOmittedPackagesAndLines(t *testing.T) {
+	repo := testrepo.New(t)
+	repo.SetConfig("user.name", "Aashish")
+	repo.Write("go.mod", "module x\n\ngo 1.22\n")
+	var big strings.Builder
+	big.WriteString("package big\n\n")
+	for i := 0; i < 400; i++ {
+		fmt.Fprintf(&big, "// Helper%d does an unrelated bit of wiring.\nfunc Helper%d(x int) int { return x + %d }\n\n", i, i, i)
+	}
+	repo.Write("big/big.go", big.String())
+	repo.Commit("first")
+	repo.Chdir(t)
+	now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }
+	if err := run([]string{"init"}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	setAgentReply(t, repo, `{"requirements":[{"id":"O-1","kind":"outcome","text":"Something is checked.","quote":"Something is checked."}]}`)
+	doc := filepath.Join(t.TempDir(), "doc.md")
+	if err := os.WriteFile(doc, []byte("# Doc\n\n- Something is checked.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, "import", doc)
+	mustRun(t, "tag", "doc")
+	mustRun(t, "approve", "doc")
+
+	out := mustRun(t, "link", "doc", "--stats")
+	if strings.Contains(out, " 0 pkg, 0 lines, 0 bodies") {
+		t.Fatalf("want real, nonzero omissions for a package this big, got:\n%s", out)
+	}
+}
+
+func TestLinkStatsSilentWithoutTheFlag(t *testing.T) {
+	setupMultiBatchDoc(t)
+	out := mustRun(t, "link", "doc", "--print-prompt")
+	if strings.Contains(out, "batch(es)") {
+		t.Fatalf("--print-prompt should never print --stats' own summary line, got:\n%s", out)
 	}
 }

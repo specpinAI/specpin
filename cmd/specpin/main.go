@@ -940,6 +940,7 @@ func cmdLink(args []string, out, errOut io.Writer) error {
 	var paths repeatedFlag
 	fs.Var(&paths, "path", "limit the outline and index to this directory (repeatable)")
 	printPrompt := fs.Bool("print-prompt", false, "print the prompt instead of running the agent")
+	stats := fs.Bool("stats", false, "print each batch's requirement count, character count and omissions, instead of running the agent")
 	from := fs.String("from", "", "read the agent's reply from this file (- for stdin)")
 	timeout := fs.Duration("timeout", 5*time.Minute, "how long to wait for the agent")
 	only := fs.String("only", "", `relink only what changed since the approved link set (pass "changed"), or these specific requirement IDs, comma-separated (e.g. "O-1,O-2") -- the exact form a failed batch's retry command (M7) uses`)
@@ -963,6 +964,10 @@ func cmdLink(args []string, out, errOut io.Writer) error {
 		return err
 	}
 	opts := link.Options{Paths: []string(paths), OnlyChanged: *only == "changed", OnlyReqs: onlyReqs}
+
+	if *stats {
+		return printLinkStats(out, st, slug, opts)
+	}
 
 	// Code from the repo goes into this prompt, so it is scanned for
 	// likely secrets before it is ever sent or printed -- but not for
@@ -1061,6 +1066,36 @@ func reportLink(out io.Writer, slug, who string, res *link.Result, err error) er
 		fmt.Fprintf(out, "Retry with `specpin link %s --only %s`.\n", slug, strings.Join(res.FailedReqs, ","))
 	}
 	fmt.Fprintf(out, "\nCheck them with `specpin links %s`, then run `specpin approve %s --links`.\n", slug, slug)
+	return nil
+}
+
+// printLinkStats prints one line per batch `specpin link` would ask
+// about, with no agent call -- the same batches --print-prompt would
+// show. Exists so a later fix (M7's own scale work) has a real number
+// to check itself against instead of re-deriving one by hand.
+func printLinkStats(out io.Writer, st *store.Store, slug string, opts link.Options) error {
+	stats, err := link.Stats(st, slug, opts)
+	if err != nil {
+		return err
+	}
+	if len(stats) == 0 {
+		fmt.Fprintln(out, "Nothing to link -- every requirement is carried over unchanged.")
+		return nil
+	}
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintf(w, "Batch\tRequirements\tPackages\tChars\tOmitted\n")
+	totalChars := 0
+	for i, s := range stats {
+		pkgs := "unscoped"
+		if len(s.Packages) > 0 {
+			pkgs = strings.Join(s.Packages, ", ")
+		}
+		omitted := fmt.Sprintf("%d pkg, %d lines, %d bodies", s.OmittedPkgs, s.OmittedLines, s.OmittedBodies)
+		fmt.Fprintf(w, "%d/%d\t%s\t%s\t%d\t%s\n", i+1, len(stats), strings.Join(s.ReqIDs, ","), pkgs, s.PromptChars, omitted)
+		totalChars += s.PromptChars
+	}
+	w.Flush()
+	fmt.Fprintf(out, "\n%d batch(es), %d characters total.\n", len(stats), totalChars)
 	return nil
 }
 
