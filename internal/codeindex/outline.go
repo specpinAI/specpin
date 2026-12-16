@@ -323,12 +323,24 @@ func wantWords(requirements []string) map[string]bool {
 	return want
 }
 
+// symbolTokens computes s's own tokenized name, signature and doc
+// words -- called exactly once per symbol, in Index.finalize, and
+// cached on Symbol.tokens; scoreSymbol is called many times per
+// symbol (once per requirement during batching, again per batch
+// during outlining, again per comparison inside writeSummary's own
+// sort), so retokenizing the same static text on every call does not
+// scale: a real 107,000-symbol repository (Kubernetes) spent the
+// large majority of a 43-46 second `specpin link --stats` run here.
+func symbolTokens(s Symbol) []string {
+	return tokenize(symbolName(s.ID) + " " + s.Signature + " " + s.Doc)
+}
+
 // scoreSymbol counts how many of s's own tokenized name, signature
-// and doc words appear in want.
+// and doc words (s.tokens, precomputed once by symbolTokens) appear
+// in want.
 func scoreSymbol(s Symbol, want map[string]bool) int {
-	text := symbolName(s.ID) + " " + s.Signature + " " + s.Doc
 	score := 0
-	for _, w := range tokenize(text) {
+	for _, w := range s.tokens {
 		if want[w] {
 			score++
 		}

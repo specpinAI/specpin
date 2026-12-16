@@ -46,6 +46,16 @@ type Symbol struct {
 	Signature   string `json:"signature"`
 	Doc         string `json:"doc,omitempty"`
 	Fingerprint string `json:"fingerprint"`
+
+	// tokens is scoreSymbol's own tokenized words (ID's own name,
+	// Signature and Doc), computed once in finalize rather than on
+	// every scoring call. Unexported, so it never appears in JSON --
+	// a pure in-memory speedup, found necessary by a real field test
+	// against a 107,000-symbol repository (Kubernetes) where the same
+	// per-symbol text was being re-tokenized from scratch on roughly
+	// 39 separate scoring passes in a single `specpin link --stats`
+	// run, accounting for the bulk of a 43-46 second total.
+	tokens []string
 }
 
 // Options controls what Build indexes.
@@ -112,6 +122,7 @@ func (ix *Index) finalize(symbols []Symbol, errs []string, src map[string]string
 	ix.Symbols, ix.Errors, ix.src = symbols, errs, src
 	for i := range ix.Symbols {
 		s := &ix.Symbols[i]
+		s.tokens = symbolTokens(*s)
 		ix.byID[s.ID] = s
 		ix.byFP[s.Fingerprint] = append(ix.byFP[s.Fingerprint], s)
 	}

@@ -349,13 +349,53 @@ a prompt whose "relevant" scope was mostly noise.
 **Consequences.** This sharpens, rather than replaces, Round 2's
 deferred "symbol-level candidate ranking": the problem is not only
 relevance quality (wrong packages included) but a now-measured latency
-wall, and the two have different fixes. A quick, low-risk piece is
-available before any larger redesign: memoizing each `Symbol`'s
-tokenized words once (computed at most once per `Build`, not once per
-scoring call) would cut the repeated `tokenize` work across all ~39
-calls in this run without changing any result. The harder piece --
-replacing or sharpening word overlap itself, so "relevant" stops
-meaning "any of 2,000 packages that share generic vocabulary" -- still
-needs its own design round, now with a concrete, reproducible failure
-case to design against instead of a hypothetical one. Struct-literal
-field anchors remain untouched by this round; it is unrelated to scale.
+wall, and the two have different fixes. Struct-literal field anchors
+remain untouched by this round; it is unrelated to scale.
+
+The quick, low-risk piece -- memoizing each `Symbol`'s tokenized words
+once instead of on every scoring call -- was picked up immediately
+(K10, below). The harder piece -- replacing or sharpening word overlap
+itself, so "relevant" stops meaning "any of 2,000 packages that share
+generic vocabulary" -- still needs its own design round, now with a
+concrete, reproducible failure case to design against instead of a
+hypothetical one.
+
+## K10: memoize each symbol's tokenized words (the quick piece of Round 3)
+
+`scoreSymbol` retokenized the same static text (a symbol's own name,
+signature and doc) from scratch on every call -- and at Kubernetes
+scale, that text gets scored roughly 39 times per `specpin link
+--stats` run across this one doc (once per requirement during
+`batchRequirements`' bucketing, then again per batch during
+`codeindex.Outline`'s own ranking, including inside a sort comparator
+in `writeSummary`). None of that text ever changes within a single
+`Build`, so recomputing it repeatedly was pure waste, independent of
+whether word overlap itself is the right scorer (that question is
+still open, see above).
+
+**Work.** `Symbol` gained an unexported `tokens []string` field,
+populated exactly once per symbol in `Index.finalize` (right where
+`byID`/`byFP` already get built the same way) instead of inline inside
+`scoreSymbol` on every call. Unexported, so it is never written to
+disk by the K9 cache or to any JSON output -- a pure in-memory
+speedup, with `scoreSymbol`'s actual scoring logic (and so every
+result it feeds: package relevance, symbol ranking, budget
+truncation) completely unchanged. Verified unchanged by the existing
+suite (`go test -race ./...`, including `TestIndexFromCacheIdentical-
+ToFreshBuild`'s byte-for-byte comparison) passing without a single
+golden file or assertion needing to move.
+
+Re-measured against the same real Kubernetes clone from Round 3,
+same 20 requirements, same baseline:
+
+| Stage | Before (Round 3) | After (K10) |
+|---|---|---|
+| `batchRequirements` (20 calls) | 5.9s | 0.7s |
+| 19 `codeindex.Outline` calls | 32.4s | 5.7s |
+| `Stats()` end to end | 43-46s | 9.7s |
+
+About 4.5x faster end to end, with zero change to which packages or
+symbols any requirement scores as relevant -- this fixes the measured
+latency wall, not the relevance-quality problem Round 3 also found
+(up to 74% of the repository's packages still score as "relevant" to
+one sentence; that redesign remains open).
