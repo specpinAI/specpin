@@ -567,7 +567,7 @@ var oversizedPkgReqWords = map[string]bool{"code": true, "expire": true}
 // own symbol lines as do, rather than nothing at all.
 func TestWriteSummaryFallsBackToPartialLinesForOversizedPackage(t *testing.T) {
 	ix := bigPkgFixture(t)
-	out, omittedPkgs, omittedLines := writeSummary(ix.Symbols, []string{"x/big"}, oversizedPkgReqWords, 120)
+	out, omittedPkgs, omittedLines := writeSummary(ix.Symbols, []string{"x/big"}, oversizedPkgReqWords, ix.idf, 120)
 	if omittedPkgs != 0 {
 		t.Fatalf("the package itself should not be omitted (it's partially shown), got omittedPkgs=%d:\n%q", omittedPkgs, out)
 	}
@@ -585,7 +585,7 @@ func TestWriteSummaryFallsBackToPartialLinesForOversizedPackage(t *testing.T) {
 // first naturally.
 func TestWriteSummaryPartialLinesRankedByRelevance(t *testing.T) {
 	ix := bigPkgFixture(t)
-	out, _, _ := writeSummary(ix.Symbols, []string{"x/big"}, oversizedPkgReqWords, 120)
+	out, _, _ := writeSummary(ix.Symbols, []string{"x/big"}, oversizedPkgReqWords, ix.idf, 120)
 	if !strings.Contains(out, "x/big.ZRelevant") {
 		t.Fatalf("the relevant symbol (sorts last alphabetically) should be the one kept, got %q", out)
 	}
@@ -596,7 +596,7 @@ func TestWriteSummaryPartialLinesRankedByRelevance(t *testing.T) {
 
 func TestWriteSummaryOmitsPackageWhenHeaderAloneDoesNotFit(t *testing.T) {
 	ix := bigPkgFixture(t)
-	out, omittedPkgs, omittedLines := writeSummary(ix.Symbols, []string{"x/big"}, oversizedPkgReqWords, 18)
+	out, omittedPkgs, omittedLines := writeSummary(ix.Symbols, []string{"x/big"}, oversizedPkgReqWords, ix.idf, 18)
 	if out != "" || omittedPkgs != 1 || omittedLines != 0 {
 		t.Fatalf("want nothing shown and the whole package counted as omitted, got out=%q omittedPkgs=%d omittedLines=%d", out, omittedPkgs, omittedLines)
 	}
@@ -607,7 +607,7 @@ func TestWriteSummaryOmitsPackageWhenNoLinesFitAfterHeader(t *testing.T) {
 	// The header alone fits in 50 runes, but not even the shortest
 	// symbol line does -- an empty-looking header helps no one, so
 	// the whole package is omitted instead of showing just a header.
-	out, omittedPkgs, omittedLines := writeSummary(ix.Symbols, []string{"x/big"}, oversizedPkgReqWords, 50)
+	out, omittedPkgs, omittedLines := writeSummary(ix.Symbols, []string{"x/big"}, oversizedPkgReqWords, ix.idf, 50)
 	if out != "" || omittedPkgs != 1 || omittedLines != 0 {
 		t.Fatalf("want nothing shown and the whole package counted as omitted, got out=%q omittedPkgs=%d omittedLines=%d", out, omittedPkgs, omittedLines)
 	}
@@ -713,6 +713,70 @@ func TestRelevantPackagesIgnoresContractionArtifacts(t *testing.T) {
 	got := RelevantPackages(ix, "a user's credentials are validated at login")
 	if len(got) != 0 {
 		t.Fatalf("want no overlap (the only shared token was the bare 's' from each side's own possessive), got %v", got)
+	}
+}
+
+// TestRelevantPackagesWeighsRareWordsOverCommonOnes is the real fix
+// behind K11: plain word-overlap counting gives a match on "resource"
+// (shared by four packages' doc comments) the same score as a match
+// on "zephyr" (found in only one), so a requirement using both words
+// used to rank them as ties. idf weighting (K11) scores the rare word
+// far higher, so the specific match wins -- exactly the failure a
+// real Kubernetes-scale field test found, where hundreds of
+// near-identical versioned API packages shared enough generic
+// vocabulary to swamp any genuine match.
+func TestRelevantPackagesWeighsRareWordsOverCommonOnes(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"common1/a.go": "package common1\n\n" +
+			"// Uses a shared resource.\nfunc A() {}\n",
+		"common2/a.go": "package common2\n\n" +
+			"// Uses a shared resource.\nfunc A() {}\n",
+		"common3/a.go": "package common3\n\n" +
+			"// Uses a shared resource.\nfunc A() {}\n",
+		"common4/a.go": "package common4\n\n" +
+			"// Uses a shared resource.\nfunc A() {}\n",
+		"rare/a.go": "package rare\n\n" +
+			"// Handles the zephyr protocol.\nfunc A() {}\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := RelevantPackages(ix, "a shared resource and the zephyr protocol")
+	if len(got) == 0 || got[0] != "x/rare" {
+		t.Fatalf("want x/rare (the rare-word match) ranked first, got %v", got)
+	}
+}
+
+// TestRelevantPackagesCapsAtMaxRelevantPackages is the real fix for
+// the other half of K11: without a cap, every package sharing even
+// one generic word scored as "relevant" -- up to 74% of a real
+// Kubernetes repository's packages for a single requirement. Here, 40
+// packages all share the same single word, so without a cap all 40
+// would come back; the cap keeps the result at a bounded, meaningful
+// size instead.
+func TestRelevantPackagesCapsAtMaxRelevantPackages(t *testing.T) {
+	files := map[string]string{"go.mod": "module x\n\ngo 1.22\n"}
+	for i := 0; i < 40; i++ {
+		name := fmt.Sprintf("pkg%02d", i)
+		files[name+"/a.go"] = fmt.Sprintf("package %s\n\n// Uses a shared resource.\nfunc A() {}\n", name)
+	}
+	root := writeModule(t, files)
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := RelevantPackages(ix, "a shared resource")
+	if len(got) != maxRelevantPackages {
+		t.Fatalf("want exactly %d packages (capped), got %d: %v", maxRelevantPackages, len(got), got)
+	}
+	// Every package ties on score (the same single shared word), so
+	// the cap must keep the first maxRelevantPackages in the existing
+	// tie-break order (ascending package path), not an arbitrary
+	// subset.
+	if got[0] != "x/pkg00" || got[len(got)-1] != fmt.Sprintf("x/pkg%02d", maxRelevantPackages-1) {
+		t.Fatalf("want the first %d packages by path, got %v", maxRelevantPackages, got)
 	}
 }
 

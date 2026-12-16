@@ -399,3 +399,91 @@ symbols any requirement scores as relevant -- this fixes the measured
 latency wall, not the relevance-quality problem Round 3 also found
 (up to 74% of the repository's packages still score as "relevant" to
 one sentence; that redesign remains open).
+
+## K11: idf-weighted scoring and a cap on RelevantPackages (the harder piece of Round 3)
+
+Plain word-overlap counting has no way to tell a specific match from a
+generic one: a requirement matching "resource" (shared by hundreds of
+Kubernetes' near-identical versioned API packages' doc comments)
+scored exactly the same as matching "NodeStageVolume" (found in two).
+Discussed and agreed before writing any code, since this changes
+scoring behavior (not just performance, unlike K10) and needed its own
+design round, per Round 3's own conclusion.
+
+Two distinct problems turned out to need two distinct fixes, not one:
+
+1. **Ranking quality.** Within any already-chosen set of symbols,
+   which ones actually deserve to be shown first. A single +1 per
+   matching word can't distinguish a rare, specific match from a
+   generic one.
+2. **Inclusion cutoff.** `RelevantPackages`' `score > 0` test lets any
+   package sharing even one word onto the list, with no limit -- a
+   magnitude problem a smarter *ranking* alone cannot fix, since even
+   a correctly-deprioritized weak match still scores above zero and
+   still gets included.
+
+**Work.**
+- `Index` gained an unexported `idf map[string]int`, computed once in
+  `finalize` (the same pass that builds `tokens`, K10): for every word
+  seen anywhere in the index, how many distinct symbols contain it
+  (`df`), then `idf[w] = bits.Len(uint(total/max(1, df[w])))` --
+  `bits.Len`, not a straight ratio, because a word in exactly one
+  symbol out of 107,000 would otherwise score tens of thousands of
+  points higher than one in a handful of symbols, letting one
+  coincidental rare-word match swamp every other signal. The log2-ish
+  scale stays monotonic (rarer still scores higher) without that
+  blowup, stays integer (no float-determinism question to answer),
+  and degrades to the old scorer's plain +1-per-match exactly when
+  every matching word happens to be maximally common.
+- `scoreSymbol` sums `idf[w]` per matching word instead of counting 1.
+  Threaded through every caller that already took a `want` map
+  (`bestPackageScores`, `rankPackagesForBudget`, `rankForBudget`,
+  `writeSummary`'s own sort comparator) as an added `idf` parameter,
+  sourced from `ix.idf` wherever an `*Index` is already in hand
+  (`Outline`, `RelevantPackages`) -- mechanical threading, not a new
+  mechanism.
+- A new constant, `maxRelevantPackages = 30`: `RelevantPackages`
+  returns only the top N by idf-weighted score (after excluding
+  genuine zero-score packages -- "no signal" stays "no signal"), not
+  everything that scores above zero. The cap is only meaningful
+  *because* of the idf weighting above it -- without it, the top 30
+  among 2,000 near-tied matches would be an arbitrary alphabetical
+  slice, not the 30 most specific ones.
+- The stopword list stays as-is: cheap insurance for small corpora,
+  and does not conflict with idf (a true English function word still
+  gets idf's floor weight of ~1 even without the list, since it
+  appears in nearly every symbol, but the explicit list is a cheaper,
+  more certain way to zero it out entirely and was proven necessary
+  already, Round 1/K6).
+- One-hop reference following and identifier-vs-doc-comment position
+  weighting (both part of duet's original "symbol-level candidate
+  ranking" sketch) are still not attempted -- only worth it if
+  re-measuring after this shows a real remaining problem.
+
+**Tests.** `TestRelevantPackagesWeighsRareWordsOverCommonOnes` (a
+requirement matching both a word four packages share and a word only
+one package has ranks the rare-word package first); `TestRelevant-
+PackagesCapsAtMaxRelevantPackages` (40 packages tied on one shared
+word; exactly `maxRelevantPackages` come back, the first by path,
+matching the existing tie-break rule). No existing test needed
+recalibrating -- the full suite passed unchanged on the first run,
+including every `Outline`/`rankForBudget` test whose fixtures turned
+out not to cross any tie the new weighting would flip.
+
+Re-measured against the same Kubernetes clone, same 20 requirements:
+
+| Metric | Before (K10) | After (K11) |
+|---|---|---|
+| Packages per batch | 297-2,098 (up to 74% of the repo) | 30-54 |
+| `Stats()` end to end | 9.7s | 6.3s |
+
+And a direct quality check, not just a count: `RelevantPackages` for
+"The scheduler's default profile runs the NodeResourcesFit plugin
+before NodeAffinity when scoring a node" now ranks `pkg/scheduler/
+apis/config`, `pkg/scheduler`, `pkg/scheduler/framework`, and `pkg/
+scheduler/framework/plugins/nodeaffinity` at or near the top -- all
+genuinely scheduler-related -- rather than an unordered slice of
+whatever shared "resource" or "node". Some noise remains among the
+30 (a few packages only loosely related), which is exactly the kind
+of residual the deferred one-hop/identifier-position ideas would
+target if it ever turns out to matter in practice.

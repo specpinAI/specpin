@@ -69,7 +69,7 @@ func Outline(ix *Index, opts OutlineOptions) string {
 		symbols = filtered
 	}
 
-	summary, omittedPkgs, omittedLines := writeSummary(symbols, rankPackagesForBudget(symbols, want), want, budget/2)
+	summary, omittedPkgs, omittedLines := writeSummary(symbols, rankPackagesForBudget(symbols, want, ix.idf), want, ix.idf, budget/2)
 	if omittedPkgs > 0 {
 		summary += fmt.Sprintf("\n(%d package(s) omitted from the summary above -- the repository is too large for this budget)\n", omittedPkgs)
 	}
@@ -80,7 +80,7 @@ func Outline(ix *Index, opts OutlineOptions) string {
 	var body strings.Builder
 	omittedSymbols := 0
 	if remaining := budget - runeLen(summary); remaining > 0 {
-		for _, s := range rankForBudget(symbols, want) {
+		for _, s := range rankForBudget(symbols, want, ix.idf) {
 			src, err := ix.Source(s.ID)
 			if err != nil || src == "" {
 				continue
@@ -144,7 +144,7 @@ func truncateAtLine(s string, budget int) string {
 // many individual symbol lines were omitted from a package that was
 // otherwise at least partially shown -- two different situations
 // worth naming separately to a person or agent reading the result.
-func writeSummary(symbols []Symbol, pkgOrder []string, want map[string]bool, limit int) (string, int, int) {
+func writeSummary(symbols []Symbol, pkgOrder []string, want map[string]bool, idf map[string]int, limit int) (string, int, int) {
 	byPkg := map[string][]Symbol{}
 	for _, s := range symbols {
 		byPkg[s.Package] = append(byPkg[s.Package], s)
@@ -155,7 +155,7 @@ func writeSummary(symbols []Symbol, pkgOrder []string, want map[string]bool, lim
 	omittedPkgs, omittedLines := 0, 0
 	for _, pkg := range pkgOrder {
 		lines := append([]Symbol{}, byPkg[pkg]...)
-		sort.SliceStable(lines, func(i, j int) bool { return scoreSymbol(lines[i], want) > scoreSymbol(lines[j], want) })
+		sort.SliceStable(lines, func(i, j int) bool { return scoreSymbol(lines[i], want, idf) > scoreSymbol(lines[j], want, idf) })
 
 		sep := ""
 		if wrote {
@@ -219,7 +219,7 @@ func writeSummary(symbols []Symbol, pkgOrder []string, want map[string]bool, lim
 // stable base for a caller to sort its own way) -- shared by
 // rankPackagesForBudget (every package, scored or not) and
 // RelevantPackages (only the ones that scored at all).
-func bestPackageScores(symbols []Symbol, want map[string]bool) (map[string]int, []string) {
+func bestPackageScores(symbols []Symbol, want map[string]bool, idf map[string]int) (map[string]int, []string) {
 	best := map[string]int{}
 	seen := map[string]bool{}
 	var order []string
@@ -234,7 +234,7 @@ func bestPackageScores(symbols []Symbol, want map[string]bool) (map[string]int, 
 		// package whose first symbol scores exactly 0 would otherwise
 		// never actually create a key in best, and so would look
 		// "not yet in order" again on its second symbol too.
-		if sc := scoreSymbol(s, want); sc > best[s.Package] {
+		if sc := scoreSymbol(s, want, idf); sc > best[s.Package] {
 			best[s.Package] = sc
 		}
 	}
@@ -245,8 +245,8 @@ func bestPackageScores(symbols []Symbol, want map[string]bool) (map[string]int, 
 // (highest-scoring) symbol's relevance to want, descending, ties
 // broken by package path -- so writeSummary cuts the least relevant
 // packages first, not whichever happens to sort first alphabetically.
-func rankPackagesForBudget(symbols []Symbol, want map[string]bool) []string {
-	best, order := bestPackageScores(symbols, want)
+func rankPackagesForBudget(symbols []Symbol, want map[string]bool, idf map[string]int) []string {
+	best, order := bestPackageScores(symbols, want, idf)
 	sort.Slice(order, func(i, j int) bool {
 		if best[order[i]] != best[order[j]] {
 			return best[order[i]] > best[order[j]]
@@ -256,17 +256,29 @@ func rankPackagesForBudget(symbols []Symbol, want map[string]bool) []string {
 	return order
 }
 
-// RelevantPackages returns every package in ix with any word-overlap
-// score against reqText's own tokenized words (the same scorer
-// rankForBudget/rankPackagesForBudget already use), ordered by that
-// score descending, ties broken by package path. Empty means no
-// package shares any word with reqText at all -- a caller (link's
-// batching, M7) treats that as "no real signal," never as "the first
-// package alphabetically," since every zero-scoring package would
-// otherwise tie for first place.
+// maxRelevantPackages caps RelevantPackages' result -- found necessary
+// by a real Kubernetes-scale field test: with no cap, a single
+// requirement scored as "relevant" to up to 2,098 of 2,838 packages
+// (up to 74% of the whole repository), because word overlap alone,
+// even idf-weighted, still gives every package that shares even one
+// generic word a positive score and so a place on the list. The cap
+// keeps only the packages whose match is genuinely the most specific
+// (idf-weighted score, so the top entries are the rare-word matches,
+// not an arbitrary slice of a long, mostly-noisy tail).
+const maxRelevantPackages = 30
+
+// RelevantPackages returns the packages in ix most relevant to
+// reqText's own tokenized words, scored by idf-weighted word overlap
+// (scoreSymbol; rare, specific words count for much more than generic
+// ones nearly every package's doc comments share), ordered by that
+// score descending, ties broken by package path, capped at
+// maxRelevantPackages. Empty means no package shares any word with
+// reqText at all -- a caller (link's batching, M7) treats that as "no
+// real signal," never as "the first package alphabetically," since
+// every zero-scoring package would otherwise tie for first place.
 func RelevantPackages(ix *Index, reqText string) []string {
 	want := wantWords([]string{reqText})
-	best, order := bestPackageScores(ix.Symbols, want)
+	best, order := bestPackageScores(ix.Symbols, want, ix.idf)
 	var relevant []string
 	for _, p := range order {
 		if best[p] > 0 {
@@ -279,20 +291,24 @@ func RelevantPackages(ix *Index, reqText string) []string {
 		}
 		return relevant[i] < relevant[j]
 	})
+	if len(relevant) > maxRelevantPackages {
+		relevant = relevant[:maxRelevantPackages]
+	}
 	return relevant
 }
 
-// rankForBudget sorts a copy of symbols by relevance to want (word
-// overlap, descending), then non-test before test, then by ID -- so
-// the result is fully deterministic even when every score ties.
-func rankForBudget(symbols []Symbol, want map[string]bool) []Symbol {
+// rankForBudget sorts a copy of symbols by relevance to want (idf-
+// weighted word overlap, descending), then non-test before test, then
+// by ID -- so the result is fully deterministic even when every score
+// ties.
+func rankForBudget(symbols []Symbol, want map[string]bool, idf map[string]int) []Symbol {
 	type scored struct {
 		sym   Symbol
 		score int
 	}
 	list := make([]scored, len(symbols))
 	for i, s := range symbols {
-		list[i] = scored{sym: s, score: scoreSymbol(s, want)}
+		list[i] = scored{sym: s, score: scoreSymbol(s, want, idf)}
 	}
 	sort.SliceStable(list, func(i, j int) bool {
 		a, b := list[i], list[j]
@@ -335,14 +351,20 @@ func symbolTokens(s Symbol) []string {
 	return tokenize(symbolName(s.ID) + " " + s.Signature + " " + s.Doc)
 }
 
-// scoreSymbol counts how many of s's own tokenized name, signature
-// and doc words (s.tokens, precomputed once by symbolTokens) appear
-// in want.
-func scoreSymbol(s Symbol, want map[string]bool) int {
+// scoreSymbol sums idf[w] for every one of s's own tokenized name,
+// signature and doc words (s.tokens, precomputed once by
+// symbolTokens) that appears in want -- a word nearly every symbol in
+// the repository shares (idf near its floor of 1) barely counts; a
+// word that appears in only a handful of symbols counts for much
+// more. idf is always ix.idf, computed once in finalize for every
+// Index this package produces (Build and BuildAt both go through it);
+// a nil map (none in practice) would just read as weight 0 for every
+// word, never panic.
+func scoreSymbol(s Symbol, want map[string]bool, idf map[string]int) int {
 	score := 0
 	for _, w := range s.tokens {
 		if want[w] {
-			score++
+			score += idf[w]
 		}
 	}
 	return score

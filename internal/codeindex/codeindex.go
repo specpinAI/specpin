@@ -12,6 +12,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"math/bits"
 	"os"
 	"path"
 	"path/filepath"
@@ -81,6 +82,19 @@ type Index struct {
 	// file on demand without touching disk or git again, and so it
 	// sees exactly what this Index was actually built from either way.
 	files map[string][]byte
+	// idf weights each word seen anywhere in this Index by how rare it
+	// is across the whole repository: idf[w] is low for a word nearly
+	// every symbol's doc comment shares, high for one that appears in
+	// only a handful of symbols. scoreSymbol sums idf[w] per matching
+	// word instead of counting 1 -- found necessary by a real
+	// Kubernetes-scale field test, where a single requirement scored
+	// "relevant" to up to 74% of the repository's packages, because
+	// Kubernetes' hundreds of near-identical versioned API packages
+	// share enough generic vocabulary ("resource", "object", "spec")
+	// that plain word-overlap counting cannot tell them apart from a
+	// genuine match. Computed once per Build, in finalize, the same
+	// place Symbol.tokens is.
+	idf map[string]int
 }
 
 // Lookup returns the symbol with this exact ID.
@@ -120,11 +134,35 @@ func (ix *Index) finalize(symbols []Symbol, errs []string, src map[string]string
 	sort.Slice(symbols, func(i, j int) bool { return symbols[i].ID < symbols[j].ID })
 	sort.Strings(errs)
 	ix.Symbols, ix.Errors, ix.src = symbols, errs, src
+	df := map[string]int{}
 	for i := range ix.Symbols {
 		s := &ix.Symbols[i]
 		s.tokens = symbolTokens(*s)
 		ix.byID[s.ID] = s
 		ix.byFP[s.Fingerprint] = append(ix.byFP[s.Fingerprint], s)
+
+		counted := map[string]bool{}
+		for _, w := range s.tokens {
+			if !counted[w] {
+				counted[w] = true
+				df[w]++
+			}
+		}
+	}
+	ix.idf = make(map[string]int, len(df))
+	total := len(ix.Symbols)
+	for w, d := range df {
+		// bits.Len, not a straight ratio: a word in exactly one symbol
+		// out of a hundred thousand would otherwise score tens of
+		// thousands of points higher than one in a handful of symbols,
+		// letting one coincidental rare-word match swamp every other
+		// signal. The log2-ish scale keeps rarer words weighted higher
+		// (monotonic in total/d) without that blowup, stays integer
+		// (no float-determinism question), and degrades to the old
+		// scoreSymbol's plain +1-per-match when every matching word
+		// happens to be maximally common (d == total, so total/d == 1,
+		// bits.Len(1) == 1).
+		ix.idf[w] = bits.Len(uint(total / max(1, d)))
 	}
 }
 
