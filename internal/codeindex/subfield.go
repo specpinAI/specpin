@@ -27,13 +27,13 @@ import (
 // empty; no struct-literal field anywhere in the body has this key;
 // more than one does (ambiguous -- which one was meant is not
 // guessed).
-func (ix *Index) selectField(symbolID, field string) (*token.FileSet, *ast.KeyValueExpr, error) {
+func (ix *Index) selectField(symbolID, field string) (*token.FileSet, *ast.File, *ast.KeyValueExpr, error) {
 	if field == "" {
-		return nil, nil, fmt.Errorf("%s: empty field name", symbolID)
+		return nil, nil, nil, fmt.Errorf("%s: empty field name", symbolID)
 	}
-	fset, _, fd, err := ix.parseSymbolFuncDecl(symbolID)
+	fset, f, fd, err := ix.parseSymbolFuncDecl(symbolID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	var matches []*ast.KeyValueExpr
@@ -58,11 +58,11 @@ func (ix *Index) selectField(symbolID, field string) (*token.FileSet, *ast.KeyVa
 
 	switch len(matches) {
 	case 0:
-		return nil, nil, fmt.Errorf("%s: no struct-literal field named %q", symbolID, field)
+		return nil, nil, nil, fmt.Errorf("%s: no struct-literal field named %q", symbolID, field)
 	case 1:
-		return fset, matches[0], nil
+		return fset, f, matches[0], nil
 	default:
-		return nil, nil, fmt.Errorf("%s: %d fields named %q (ambiguous)", symbolID, len(matches), field)
+		return nil, nil, nil, fmt.Errorf("%s: %d fields named %q (ambiguous)", symbolID, len(matches), field)
 	}
 }
 
@@ -89,7 +89,7 @@ func isStructLitType(t ast.Expr) bool {
 // a different field entirely, which selectField simply fails to find
 // again (reported as changed by the caller, not guessed at here).
 func (ix *Index) FingerprintField(symbolID, field string) (string, error) {
-	_, kv, err := ix.selectField(symbolID, field)
+	_, _, kv, err := ix.selectField(symbolID, field)
 	if err != nil {
 		return "", err
 	}
@@ -100,7 +100,7 @@ func (ix *Index) FingerprintField(symbolID, field string) (string, error) {
 // field's key and value together within symbolID -- for a
 // presentation layer to show a person real file:line.
 func (ix *Index) FieldLines(symbolID, field string) ([2]int, error) {
-	fset, kv, err := ix.selectField(symbolID, field)
+	fset, _, kv, err := ix.selectField(symbolID, field)
 	if err != nil {
 		return [2]int{}, err
 	}

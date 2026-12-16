@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/store"
 )
 
@@ -359,5 +360,54 @@ func TestExplainDoesNotClearState(t *testing.T) {
 	}
 	if after.Explanation == nil || after.Explanation.Verdict != StillMatches {
 		t.Fatalf("got %+v", after.Explanation)
+	}
+}
+
+// TestBuildExplainInputDedupesCommitSubjects is a real field-testing
+// find: a requirement linked to two symbols (here, a func and the
+// helper it calls) that both change in the very same commit blamed
+// that one commit's subject once per symbol -- shown to the agent
+// twice in --explain's own prompt.
+func TestBuildExplainInputDedupesCommitSubjects(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "Login succeeds for a valid user.", Quote: "Login succeeds for a valid user."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.Login","role":"implements"},{"id":"x.Helper","role":"implements"}]}]}`
+	src := "package x\n\nfunc Helper() int {\n\treturn 1\n}\n\nfunc Login() bool {\n\treturn Helper() > 0\n}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\nfunc Helper() int {\n\treturn 2\n}\n\nfunc Login() bool {\n\treturn Helper() > 0\n}\n")
+	r.Commit("bump Helper")
+
+	ix := buildIndex(t, r.Dir)
+	rep, err := Check(st, ix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fillBlame(st, r.Dir, &rep.Docs[0], ix); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rr := reqByID(t, rep, "O-1")
+	if len(rr.Symbols) != 2 {
+		t.Fatalf("want both Login and Helper in O-1's symbols, got %+v", rr.Symbols)
+	}
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	if len(in.CommitSubjects) != 1 || in.CommitSubjects[0] != "bump Helper" {
+		t.Fatalf("want the commit's subject exactly once, got %v", in.CommitSubjects)
 	}
 }

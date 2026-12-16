@@ -30,6 +30,21 @@ var ErrAckMissing = errors.New("has a missing symbol; run `specpin relink` inste
 // symbols still matches what is on record; there is nothing to ack.
 var ErrAckNothingChanged = errors.New("has not changed; there is nothing to ack")
 
+// referencedSymbolsFor returns codeindex.Index.ReferencedSymbols
+// scoped to whichever of subField or subStmts governs (the same
+// priority Fill's own version of this uses), or the whole symbol
+// when neither is set.
+func referencedSymbolsFor(ix *codeindex.Index, curID, subField string, subStmts *[2]int) ([]codeindex.Symbol, error) {
+	switch {
+	case subField != "":
+		return ix.ReferencedSymbolsInField(curID, subField)
+	case subStmts != nil:
+		return ix.ReferencedSymbolsInRange(curID, subStmts[0], subStmts[1])
+	default:
+		return ix.ReferencedSymbols(curID)
+	}
+}
+
 // Ack records that a changed or moved requirement's drift is fine as
 // it is. For each of its symbols currently changed or moved, the
 // stored fingerprint, file, and lines (and ID, for a move) are updated
@@ -138,13 +153,16 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 					}
 				}
 			}
-			if refs, err := ix.ReferencedSymbols(sr.ID); err == nil && len(refs) > 0 {
+			if refs, err := referencedSymbolsFor(ix, sr.ID, newRef.SubField, newRef.SubStmts); err == nil && len(refs) > 0 {
 				// Carry RefFingerprints forward too, recomputed against
 				// wherever the symbol is now -- the same reasoning as
 				// SubStmts just above: acking means "this is fine now",
 				// so the new baseline must reflect what the referenced
 				// symbols currently look like, not silently drop back to
-				// never tracking them again.
+				// never tracking them again. Scoped to newRef's own
+				// governing anchor (just carried forward above), not
+				// always the whole symbol -- the same real field-testing
+				// bug Fill's own version of this fixes.
 				m := make(map[string]string, len(refs))
 				for _, r := range refs {
 					m[r.ID] = r.Fingerprint

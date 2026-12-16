@@ -192,12 +192,18 @@ hash). Drift only flags a sub-ranged or sub-fielded symbol when this
 one fingerprint changes, not when anything else in the function does.
 
 `ref_fingerprints` is a map from a referenced symbol's own ID to its
-fingerprint, present whenever a linked `func` or `method` symbol's
-body directly names a package-level `const`, `var` or `func` of its
-own package, or calls (or passes around as a value) a method of one
-of its own package's types (`codeindex.Index.ReferencedSymbols`, one
-level deep: it never looks at what those symbols themselves
-reference). A method is matched by name only, never by resolving the
+fingerprint, present whenever a linked `func` or `method` symbol --
+or, when `sub_stmts` or `sub_field` narrows the link, just that
+narrowed statement range or field's own value, never the rest of the
+symbol's body (a real gap found by a third field-testing round: an
+unrelated field's own reference used to get attached to every field
+of the same symbol regardless of which one actually named it) --
+directly names a package-level `const`, `var` or `func` of its own
+package, or calls (or passes around as a value) a method of one of
+its own package's types (`codeindex.Index.ReferencedSymbols`/
+`ReferencedSymbolsInRange`/`ReferencedSymbolsInField`, one level deep:
+it never looks at what those symbols themselves reference). A method
+is matched by name only, never by resolving the
 receiver's actual type (both need `go/types`, deliberately avoided);
 when two different types in the same package both have a same-named
 method, every one of them is recorded, never a guess at which was

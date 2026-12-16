@@ -57,19 +57,19 @@ func (ix *Index) parseSymbolFuncDecl(symbolID string) (*token.FileSet, *ast.File
 // Errors (never a guess): symbolID is not a func/method; the range is
 // invalid (start < 1, or end < start); the range is beyond the body's
 // own statement count.
-func (ix *Index) selectStmts(symbolID string, stmtStart, stmtEnd int) (*token.FileSet, []ast.Stmt, error) {
+func (ix *Index) selectStmts(symbolID string, stmtStart, stmtEnd int) (*token.FileSet, *ast.File, []ast.Stmt, error) {
 	if stmtStart < 1 || stmtEnd < stmtStart {
-		return nil, nil, fmt.Errorf("%s: invalid statement range %d-%d (1-indexed, start <= end)", symbolID, stmtStart, stmtEnd)
+		return nil, nil, nil, fmt.Errorf("%s: invalid statement range %d-%d (1-indexed, start <= end)", symbolID, stmtStart, stmtEnd)
 	}
-	fset, _, fd, err := ix.parseSymbolFuncDecl(symbolID)
+	fset, f, fd, err := ix.parseSymbolFuncDecl(symbolID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	n := len(fd.Body.List)
 	if stmtEnd > n {
-		return nil, nil, fmt.Errorf("%s: statement range %d-%d is beyond this symbol's own %d statements", symbolID, stmtStart, stmtEnd, n)
+		return nil, nil, nil, fmt.Errorf("%s: statement range %d-%d is beyond this symbol's own %d statements", symbolID, stmtStart, stmtEnd, n)
 	}
-	return fset, fd.Body.List[stmtStart-1 : stmtEnd], nil
+	return fset, f, fd.Body.List[stmtStart-1 : stmtEnd], nil
 }
 
 // FingerprintRange returns a fingerprint for symbolID's stmtStart..
@@ -77,7 +77,7 @@ func (ix *Index) selectStmts(symbolID string, stmtStart, stmtEnd int) (*token.Fi
 // stripped hashing as a whole symbol's fingerprint, so a reformat or a
 // comment edit anywhere in the function does not change the result.
 func (ix *Index) FingerprintRange(symbolID string, stmtStart, stmtEnd int) (string, error) {
-	_, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
+	_, _, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
 	if err != nil {
 		return "", err
 	}
@@ -88,7 +88,7 @@ func (ix *Index) FingerprintRange(symbolID string, stmtStart, stmtEnd int) (stri
 // symbolID's stmtStart..stmtEnd'th statements -- for a presentation
 // layer to show a person real file:line, not a statement index.
 func (ix *Index) SubRangeLines(symbolID string, stmtStart, stmtEnd int) ([2]int, error) {
-	fset, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
+	fset, _, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
 	if err != nil {
 		return [2]int{}, err
 	}

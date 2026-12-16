@@ -926,3 +926,85 @@ and was identified, not discovered by surprise. Full suite, including
 
 **Consequences.** All four of Round 7's findings are now closed.
 0003's own open-items list, carried since Round 7, is empty.
+
+## Round 11: a third gin round finds a real sub_field/sub_stmts gap and a cosmetic explain bug (G18, G19)
+
+A third independent field-testing round against gin, this time with
+G13-G17 already in place, confirmed the overall direction (8 of 9
+planted drifts caught, two for the first time: a trusted-proxy change
+via G17's method-call matching, and a one-call-away binding change)
+and, true to form, found two more real, reproducible issues.
+
+### G18: RefFingerprints ignored sub_field/sub_stmts entirely
+
+The report: changing gin's multipart-upload constant still flagged
+every requirement linked to `New`'s various fields via `sub_field`,
+even ones narrowed to a field that never touched it -- exactly the
+problem `sub_field` (G15) exists to solve, undone by a different
+mechanism.
+
+**Root cause, confirmed in code before writing anything**: `link.Fill`
+and `drift.Ack` both called `codeindex.Index.ReferencedSymbols(s.ID)`
+unconditionally -- the *whole* symbol's body, with no awareness of
+`SubField`/`SubStmts` at all. G15 narrowed the fingerprint comparison
+to one field; it never touched the reference comparison, which kept
+scanning everything regardless.
+
+**Work.**
+- `ReferencedSymbols`'s own matching logic is extracted into a private
+  `referencedSymbolsIn(sym, symbolID, scanRoot ast.Node, pkgNames)`,
+  parameterized by which AST node to scan instead of always `fd.Body`.
+- Two new public methods reuse it: `ReferencedSymbolsInRange`
+  (`selectStmts`' own statement slice, wrapped in an `*ast.BlockStmt`)
+  and `ReferencedSymbolsInField` (`selectField`'s own
+  `*ast.KeyValueExpr.Value`) -- the same scopes `FingerprintRange`/
+  `FingerprintField` already use for the fingerprint itself.
+- `selectStmts` and `selectField` both now also return the parsed
+  `*ast.File` (needed for `importedPackageNames`), a small, mechanical
+  signature change to their four existing callers.
+- `link.Fill` and `drift.Ack` each gained a small `referencedSymbolsFor`
+  helper choosing the right variant by the same SubField > SubStmts >
+  whole-symbol priority the fingerprint comparison already uses.
+
+**Tests.** `codeindex`: `TestReferencedSymbolsInFieldOnlyLooksAtThatField`,
+`TestReferencedSymbolsInRangeOnlyLooksAtThoseStatements`. `link`:
+`TestFillScopesRefFingerprintsToSubField` (and a corrected, no-longer-
+misleading comment on the existing `TestFillPopulatesRefFingerprintsForSubRangedSymbol`,
+whose single-statement fixture happened to make "scoped" and "whole
+body" identical, hiding exactly this bug). `drift`:
+`TestCheckSymbolScopesChangedReferenceToItsOwnSubField` (the exact
+reported scenario, end to end: two requirements, two fields of the
+same `New`, only one field's value reads the changed const -- only
+that one requirement flags) and `TestAckPreservesSubFieldReferenceScope`
+(acking must not lose the scope on carry-forward, the same oversight
+`TestAckPreservesSubField`, G15, already guards for the fingerprint
+itself).
+
+### G19: explain's prompt showed one commit's message twice
+
+The report: when two symbols linked to the same requirement both
+change in one commit, `--explain`'s own prompt names that commit's
+subject line twice. Root cause: `buildExplainInput` collected a
+subject from every linked symbol's own blamed commits independently,
+with no dedup -- two symbols blamed to the identical commit (a real,
+unremarkable case: a function and a helper it calls, both edited in
+one commit, `ChangedRefs`-blame pointing both at the same lines)
+contributed the same subject twice.
+
+**Work.** `seenCommits`, keyed by SHA (not subject text, so two
+genuinely different commits sharing a message are never wrongly
+merged), skips a commit whose subject was already collected from an
+earlier symbol in the same requirement.
+
+**Tests.** `TestBuildExplainInputDedupesCommitSubjects`: a requirement
+linked to a func and the helper it calls, both touched by one commit
+-- confirmed to fail with the exact duplicated output the report
+described before the fix (`["bump Helper" "bump Helper"]`), and pass
+after it.
+
+Both fixes verified against the full existing suite, `-race` included,
+with zero regressions and zero recalibrated tests -- neither bug was
+caught by any test written for G15-G17 themselves, both fixtures
+happening not to exercise the exact combination (a referenced symbol
+*outside* the narrowed scope, and two symbols sharing a blamed
+commit) that exposed them.

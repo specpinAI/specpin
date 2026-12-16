@@ -138,6 +138,14 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 	for _, ref := range item.Symbols {
 		refsByID[ref.ID] = ref
 	}
+	// seenCommits dedupes subjects by SHA, not by text: two linked
+	// symbols changed in the very same commit otherwise contributed
+	// the identical subject line twice (a real field-testing find --
+	// one commit touching two linked functions showed its own message
+	// to the agent twice). Keyed by SHA, not subject text, so two
+	// genuinely different commits that happen to share a message are
+	// never wrongly merged into one.
+	seenCommits := map[string]bool{}
 	for _, ref := range item.Symbols {
 		if ref.SubLines != nil {
 			// Only the linked lines, not the whole symbol -- less
@@ -156,7 +164,8 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 	for _, sr := range req.Symbols {
 		idents = append(idents, symbolBareName(sr.ID))
 		for _, c := range sr.Commits {
-			if c.Subject != "" {
+			if c.Subject != "" && !seenCommits[c.SHA] {
+				seenCommits[c.SHA] = true
 				subjects = append(subjects, c.Subject)
 			}
 		}

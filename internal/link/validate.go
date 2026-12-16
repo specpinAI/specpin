@@ -148,6 +148,27 @@ func Validate(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.In
 	return ps
 }
 
+// referencedSymbolsFor returns ReferencedSymbols scoped to whichever
+// of ref.SubField or ref.SubStmts governs (the same priority
+// FingerprintField/FingerprintRange use for the fingerprint itself),
+// or the whole symbol when ref names neither -- so two requirements
+// linked to different parts of the same symbol never share a
+// reference that neither one's own narrowed range actually names.
+// Found necessary by a real field-testing round: a package-level
+// constant referenced anywhere in New's body was flagging every
+// requirement linked to any field of New, including ones narrowed to
+// a field that never touched it.
+func referencedSymbolsFor(ix *codeindex.Index, ref store.SymbolRef) ([]codeindex.Symbol, error) {
+	switch {
+	case ref.SubField != "":
+		return ix.ReferencedSymbolsInField(ref.ID, ref.SubField)
+	case ref.SubStmts != nil:
+		return ix.ReferencedSymbolsInRange(ref.ID, ref.SubStmts[0], ref.SubStmts[1])
+	default:
+		return ix.ReferencedSymbols(ref.ID)
+	}
+}
+
 // Fill overwrites every symbol's file, lines and fingerprint with the
 // code index's own values, discarding whatever an agent supplied for
 // them -- those fields never come from a reply. Call it only after
@@ -205,7 +226,7 @@ func Fill(items []store.LinkItem, ix *codeindex.Index) ([]store.LinkItem, []stri
 					}
 				}
 			}
-			if refs, err := ix.ReferencedSymbols(s.ID); err == nil && len(refs) > 0 {
+			if refs, err := referencedSymbolsFor(ix, ref); err == nil && len(refs) > 0 {
 				// A const/var/type ref, or a func/method that references
 				// nothing, errors or returns none here -- both are the
 				// ordinary case, not a degraded one, so unlike a bad

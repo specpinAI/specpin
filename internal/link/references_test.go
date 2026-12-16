@@ -121,10 +121,13 @@ func TestFillPopulatesRefFingerprintsForMethodCall(t *testing.T) {
 	}
 }
 
-// TestFillPopulatesRefFingerprintsForSubRangedSymbol checks that
-// RefFingerprints is computed from the whole symbol's body even when
-// the link itself is narrowed with sub_stmts -- a reference elsewhere
-// in the function should still be tracked.
+// TestFillPopulatesRefFingerprintsForSubRangedSymbol checks the
+// ordinary case: a sub-ranged symbol whose one (and only) statement
+// is the sub-range itself still gets its real reference tracked --
+// see TestFillScopesRefFingerprintsToSubField/ToSubStmts below for
+// the case that actually distinguishes "scoped to the sub-range" from
+// "the whole body," which this fixture's single-statement function
+// cannot.
 func TestFillPopulatesRefFingerprintsForSubRangedSymbol(t *testing.T) {
 	ix := refIndex(t)
 	items := []store.LinkItem{
@@ -139,5 +142,62 @@ func TestFillPopulatesRefFingerprintsForSubRangedSymbol(t *testing.T) {
 	got := filled[0].Symbols[0]
 	if len(got.RefFingerprints) != 1 {
 		t.Fatalf("want RefFingerprints populated for a sub-ranged symbol too, got %+v", got.RefFingerprints)
+	}
+}
+
+// engineWithTwoFieldsFixture builds an index for the real bug a
+// third gin field-test round found: New sets two fields in one
+// composite literal, only one of which reads a package-level const
+// -- RefFingerprints computed from New's *whole* body (unscoped)
+// attached that const to both fields' own refs regardless of which
+// field actually touched it, so changing it flagged every requirement
+// linked to any field of New, defeating sub_field's whole point.
+func engineWithTwoFieldsFixture(t *testing.T) *codeindex.Index {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"const MaxUpload = 32 << 20\n\n" +
+			"type Engine struct {\n\tRedirectTrailingSlash bool\n\tMaxMultipartMemory int64\n}\n\n" +
+			"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tMaxMultipartMemory: MaxUpload,\n\t}\n}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ix
+}
+
+func TestFillScopesRefFingerprintsToSubField(t *testing.T) {
+	ix := engineWithTwoFieldsFixture(t)
+	items := []store.LinkItem{
+		{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.New", Role: store.Implements, SubField: "RedirectTrailingSlash"},
+		}},
+		{Req: "O-2", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.New", Role: store.Implements, SubField: "MaxMultipartMemory"},
+		}},
+	}
+	filled, notes := Fill(items, ix)
+	if len(notes) != 0 {
+		t.Fatalf("want no notes, got %v", notes)
+	}
+	redirect := filled[0].Symbols[0]
+	if len(redirect.RefFingerprints) != 0 {
+		t.Fatalf("RedirectTrailingSlash does not itself reference MaxUpload, want no RefFingerprints, got %+v", redirect.RefFingerprints)
+	}
+	memory := filled[1].Symbols[0]
+	if _, ok := memory.RefFingerprints["x.MaxUpload"]; !ok || len(memory.RefFingerprints) != 1 {
+		t.Fatalf("MaxMultipartMemory's own value is MaxUpload, want RefFingerprints == {x.MaxUpload: ...}, got %+v", memory.RefFingerprints)
 	}
 }

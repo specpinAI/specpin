@@ -292,3 +292,61 @@ func TestReferencedSymbolsStillFindsGenuineSamePackageReference(t *testing.T) {
 		t.Fatalf("want exactly the genuine reference to x.Limit, got %+v", refs)
 	}
 }
+
+// engineWithTwoFieldsSrc is the real bug a third gin field-test round
+// found: New sets two fields in one composite literal, only one of
+// which actually reads a package-level const -- the whole-body
+// ReferencedSymbols (used unscoped by both Fill and Ack before this)
+// attached that const to *either* field's own ref, regardless of
+// which field actually touched it.
+const engineWithTwoFieldsSrc = "package x\n\n" +
+	"const MaxUpload = 32 << 20\n\n" +
+	"type Engine struct {\n\tRedirectTrailingSlash bool\n\tMaxMultipartMemory int64\n}\n\n" +
+	"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tMaxMultipartMemory: MaxUpload,\n\t}\n}\n"
+
+func TestReferencedSymbolsInFieldOnlyLooksAtThatField(t *testing.T) {
+	ix, _ := buildOne(t, engineWithTwoFieldsSrc, "x.New")
+
+	refs, err := ix.ReferencedSymbolsInField("x.New", "RedirectTrailingSlash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("RedirectTrailingSlash does not itself reference MaxUpload, want no refs, got %+v", refs)
+	}
+
+	refs2, err := ix.ReferencedSymbolsInField("x.New", "MaxMultipartMemory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs2) != 1 || refs2[0].ID != "x.MaxUpload" {
+		t.Fatalf("MaxMultipartMemory's own value is MaxUpload, want exactly [x.MaxUpload], got %+v", refs2)
+	}
+}
+
+// engineWithTwoStmtsSrc is the same bug, for sub_stmts instead of
+// sub_field: two statements in one function, only one references a
+// package-level const.
+const engineWithTwoStmtsSrc = "package x\n\n" +
+	"const MaxUpload = 32 << 20\n\n" +
+	"func Configure() (bool, int64) {\n\tredirect := true\n\tmaxMem := MaxUpload\n\treturn redirect, maxMem\n}\n"
+
+func TestReferencedSymbolsInRangeOnlyLooksAtThoseStatements(t *testing.T) {
+	ix, _ := buildOne(t, engineWithTwoStmtsSrc, "x.Configure")
+
+	refs, err := ix.ReferencedSymbolsInRange("x.Configure", 1, 1) // "redirect := true"
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("statement 1 does not reference MaxUpload, want no refs, got %+v", refs)
+	}
+
+	refs2, err := ix.ReferencedSymbolsInRange("x.Configure", 2, 2) // "maxMem := MaxUpload"
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs2) != 1 || refs2[0].ID != "x.MaxUpload" {
+		t.Fatalf("statement 2 references MaxUpload, want exactly [x.MaxUpload], got %+v", refs2)
+	}
+}

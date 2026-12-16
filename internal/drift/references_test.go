@@ -165,3 +165,88 @@ func TestCodeComparisonShowsChangedReferenceDiff(t *testing.T) {
 		t.Fatalf("new code should include abortIndex's new value, got %q", cmp.NewCode)
 	}
 }
+
+var engineRefReqs = []store.Requirement{
+	{ID: "O-1", Kind: "outcome", Text: "Trailing-slash redirect defaults on.", Quote: "Trailing-slash redirect defaults on."},
+	{ID: "O-2", Kind: "outcome", Text: "The multipart upload limit defaults to MaxUpload.", Quote: "The multipart upload limit defaults to MaxUpload."},
+}
+
+const engineRefReply = `{"items":[
+	{"req":"O-1","status":"implemented","how":"Defaults the redirect on.","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]},
+	{"req":"O-2","status":"implemented","how":"Defaults the upload limit.","symbols":[{"id":"x.New","role":"implements","sub_field":"MaxMultipartMemory"}]}
+]}`
+
+const engineRefSrc = "package x\n\n" +
+	"const MaxUpload = 32 << 20\n\n" +
+	"type Engine struct {\n\tRedirectTrailingSlash bool\n\tMaxMultipartMemory int64\n}\n\n" +
+	"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tMaxMultipartMemory: MaxUpload,\n\t}\n}\n"
+
+// TestCheckSymbolScopesChangedReferenceToItsOwnSubField is the exact
+// bug a third gin field-test round found: New sets two fields in one
+// statement, each linked to its own requirement via sub_field; only
+// one field's own value (MaxMultipartMemory) actually reads MaxUpload.
+// Changing MaxUpload must flag only O-2, not O-1 too -- before this,
+// RefFingerprints was computed from New's whole body regardless of
+// which field a ref was narrowed to, so both flagged, defeating
+// sub_field's entire purpose for a symbol that also references
+// something external to the linked field.
+func TestCheckSymbolScopesChangedReferenceToItsOwnSubField(t *testing.T) {
+	st, r, _ := setup(t, engineRefSrc, engineRefReqs, engineRefReply)
+
+	r.Write("f.go", "package x\n\n"+
+		"const MaxUpload = 64 << 20\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tMaxMultipartMemory int64\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tMaxMultipartMemory: MaxUpload,\n\t}\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqOK {
+		t.Fatalf("O-1's own field (RedirectTrailingSlash) never reads MaxUpload: got %v, want ok", got)
+	}
+	if got := reqByID(t, rep, "O-2").State; got != ReqChanged {
+		t.Fatalf("O-2's own field (MaxMultipartMemory) reads MaxUpload directly: got %v, want changed", got)
+	}
+}
+
+// TestAckPreservesSubFieldReferenceScope is the same real bug,
+// checked after an ack: acking O-2 (whose field, unlike O-1's, reads
+// MaxUpload) must still scope its carried-forward RefFingerprints to
+// that one field, not back to the whole symbol.
+func TestAckPreservesSubFieldReferenceScope(t *testing.T) {
+	st, r, _ := setup(t, engineRefSrc, engineRefReqs, engineRefReply)
+
+	r.Write("f.go", "package x\n\n"+
+		"const MaxUpload = 64 << 20\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tMaxMultipartMemory int64\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tMaxMultipartMemory: MaxUpload,\n\t}\n}\n")
+	r.Commit("widen MaxUpload")
+
+	if _, err := Ack(st, "doc", "O-2", "intentional", false, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Change MaxUpload again -- O-2 should flag (it still reads
+	// MaxUpload); O-1 should stay ok, which it only will if acking
+	// did not drop O-2's carried-forward reference back to covering
+	// the whole symbol (it would otherwise still correctly flag O-2,
+	// but the real risk this test guards is RefFingerprints silently
+	// losing its scope on carry-forward).
+	r.Write("f.go", "package x\n\n"+
+		"const MaxUpload = 96 << 20\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tMaxMultipartMemory int64\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tMaxMultipartMemory: MaxUpload,\n\t}\n}\n")
+	r.Commit("widen MaxUpload again")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqOK {
+		t.Fatalf("O-1 never read MaxUpload: got %v, want ok", got)
+	}
+	if got := reqByID(t, rep, "O-2").State; got != ReqChanged {
+		t.Fatalf("O-2 still reads MaxUpload: got %v, want changed", got)
+	}
+}

@@ -39,18 +39,52 @@ func (ix *Index) ReferencedSymbols(symbolID string) ([]Symbol, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ix.referencedSymbolsIn(sym, symbolID, fd.Body, importedPackageNames(f)), nil
+}
 
-	// pkgNames collects every package name this file's own imports
-	// bring into scope -- a selector's base matching one of these
-	// (http.Error, log.New) is a call into that external package, not
-	// a local receiver, and must never be treated as a same-package
-	// method reference. Without this, a common method name (String,
-	// Close, Error -- the exact kind of name Go's own stdlib
-	// interfaces encourage) would collide with an unrelated import,
-	// the same shape of false match `log.New` produced for the
-	// bare-identifier case below before that was excluded (G11).
-	pkgNames := importedPackageNames(f)
+// ReferencedSymbolsInRange is ReferencedSymbols scoped to just
+// symbolID's stmtStart..stmtEnd'th statements (the same range
+// sub_stmts addresses) instead of the whole function body -- so two
+// requirements linked to different statements of the same function
+// never share a reference that neither one's own statements actually
+// name. Found necessary by a real field-testing round: a package-
+// level constant referenced anywhere in a function's body was being
+// attached to every requirement linked to any part of that function,
+// including ones narrowed to a statement or field that never touched
+// it, defeating the whole point of narrowing in the first place.
+func (ix *Index) ReferencedSymbolsInRange(symbolID string, stmtStart, stmtEnd int) ([]Symbol, error) {
+	sym, ok := ix.byID[symbolID]
+	if !ok {
+		return nil, fmt.Errorf("no such symbol: %q", symbolID)
+	}
+	_, f, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
+	if err != nil {
+		return nil, err
+	}
+	return ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: stmts}, importedPackageNames(f)), nil
+}
 
+// ReferencedSymbolsInField is ReferencedSymbols scoped to just
+// field's own value expression within symbolID (the same scope
+// sub_field addresses) instead of the whole function body -- the
+// same reasoning as ReferencedSymbolsInRange, for the narrower field
+// anchor.
+func (ix *Index) ReferencedSymbolsInField(symbolID, field string) ([]Symbol, error) {
+	sym, ok := ix.byID[symbolID]
+	if !ok {
+		return nil, fmt.Errorf("no such symbol: %q", symbolID)
+	}
+	_, f, kv, err := ix.selectField(symbolID, field)
+	if err != nil {
+		return nil, err
+	}
+	return ix.referencedSymbolsIn(sym, symbolID, kv.Value, importedPackageNames(f)), nil
+}
+
+// referencedSymbolsIn is ReferencedSymbols' own matching logic,
+// scoped to scanRoot rather than always the whole symbol's body --
+// shared by ReferencedSymbols and its two narrower variants above.
+func (ix *Index) referencedSymbolsIn(sym *Symbol, symbolID string, scanRoot ast.Node, pkgNames map[string]bool) []Symbol {
 	// skip marks every *ast.Ident that is a selected member's name
 	// (the Sel in x.Name) or a struct literal's field key (the Key in
 	// a KeyValueExpr) -- neither is EVER a bare-identifier reference
@@ -62,7 +96,7 @@ func (ix *Index) ReferencedSymbols(symbolID string) ([]Symbol, error) {
 	// unrelated New in the symbol's own package purely by name.
 	skip := map[*ast.Ident]bool{}
 	var selectorNames []string
-	ast.Inspect(fd.Body, func(n ast.Node) bool {
+	ast.Inspect(scanRoot, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.SelectorExpr:
 			skip[node.Sel] = true
@@ -80,7 +114,7 @@ func (ix *Index) ReferencedSymbols(symbolID string) ([]Symbol, error) {
 
 	seen := map[string]bool{}
 	var refs []Symbol
-	ast.Inspect(fd.Body, func(n ast.Node) bool {
+	ast.Inspect(scanRoot, func(n ast.Node) bool {
 		id, ok := n.(*ast.Ident)
 		if !ok || skip[id] {
 			return true
@@ -112,7 +146,7 @@ func (ix *Index) ReferencedSymbols(symbolID string) ([]Symbol, error) {
 	}
 
 	sort.Slice(refs, func(i, j int) bool { return refs[i].ID < refs[j].ID })
-	return refs, nil
+	return refs
 }
 
 // importedPackageNames returns every name f brings into scope through
