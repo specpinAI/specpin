@@ -80,6 +80,59 @@ func TestExplainAgreedHasNoIdentifiers(t *testing.T) {
 	}
 }
 
+// TestValidateExplainAllowsOrdinaryWordMatchingABareIdentifier is the
+// real false positive a second gin field-test round found: gin's own
+// function New made the ordinary English sentence "a new engine"
+// fail the identifier-leak check, purely because "New" lowercases to
+// a word that also happens to be a legitimate part of plain English.
+func TestValidateExplainAllowsOrdinaryWordMatchingABareIdentifier(t *testing.T) {
+	in := testExplainInput()
+	in.Identifiers = []string{"New"}
+	reply := `{"verdict":"drifted","agreed":"A new engine is created with different defaults.","built":"The new engine now has a higher limit.","why":"A default value changed."}`
+	calls := 0
+	exp, err := Explain(in, func(string) (string, error) {
+		calls++
+		return reply, nil
+	}, "fake", explainNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("the ordinary word \"new\" should not trigger a retry, got %d calls", calls)
+	}
+	if exp.Verdict != Drifted {
+		t.Fatalf("got %+v", exp)
+	}
+}
+
+// TestValidateExplainStillRejectsCompoundIdentifierLeak checks the
+// other half: a compound, camelCase identifier (an internal capital)
+// is specific enough that it is still caught, unlike a single plain
+// word.
+func TestValidateExplainStillRejectsCompoundIdentifierLeak(t *testing.T) {
+	in := testExplainInput()
+	in.Identifiers = []string{"ShouldBindJSON"}
+	leaky := `{"verdict":"drifted","agreed":"ShouldBindJSON now rejects empty bodies.","built":"It used to accept them.","why":"The check was tightened."}`
+	calls := 0
+	respond := func(string) (string, error) {
+		calls++
+		if calls == 1 {
+			return leaky, nil
+		}
+		return goodExplainReply, nil
+	}
+	exp, err := Explain(in, respond, "fake", explainNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("a compound identifier leaked into \"agreed\" should still be rejected and retried, got %d calls", calls)
+	}
+	if exp.Verdict != Drifted {
+		t.Fatalf("got %+v", exp)
+	}
+}
+
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
 	st, _, err := store.Init(t.TempDir(), store.AgentConfig{Name: "fake"})

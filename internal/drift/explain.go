@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"specpin.dev/specpin/internal/store"
 )
@@ -133,12 +134,39 @@ func validateExplain(r *explainReply, identifiers []string) error {
 	}
 	lower := strings.ToLower(r.Agreed)
 	for _, id := range identifiers {
-		id = strings.ToLower(strings.TrimSpace(id))
-		if id != "" && strings.Contains(lower, id) {
+		id = strings.TrimSpace(id)
+		if id == "" || !isLeakableIdentifier(id) {
+			continue
+		}
+		if low := strings.ToLower(id); strings.Contains(lower, low) {
 			return fmt.Errorf("agreed must read like the document, not mention %q", id)
 		}
 	}
 	return nil
+}
+
+// isLeakableIdentifier reports whether id is specific enough that it
+// is unlikely to appear in ordinary English prose by coincidence: an
+// internal capital letter (a camelCase/PascalCase boundary, as in
+// "ShouldBindJSON" or "ClientIP") or a digit. A single, short,
+// one-capital word like "New" or "Get" is excluded even though it is
+// technically an identifier too -- it is also a common English word,
+// and flagging it produced a real false positive (gin's own New
+// function rejected the ordinary sentence "a new engine", costing a
+// wasted retry for a correct answer). The same false-positive-over-
+// false-negative tradeoff this project already makes for sub_stmts
+// and ReferencedSymbols: an actual leak of a single-word identifier
+// is now missed, never a correct answer wrongly rejected.
+func isLeakableIdentifier(id string) bool {
+	for i, r := range id {
+		if unicode.IsDigit(r) {
+			return true
+		}
+		if i > 0 && unicode.IsUpper(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // Explain asks the agent whether in's change still satisfies the
