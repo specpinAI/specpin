@@ -95,7 +95,7 @@
               : ""))
       : "no linked symbol";
     if (req.relink_hint) {
-      meta += ' &mdash; code near this changed since it was linked; run <code>specpin link ' + esc(doc.doc) + ' --only changed</code> to check if it’s done now';
+      meta += ' &mdash; code near this changed since it was linked; run <code>specpin relink ' + esc(doc.doc) + ' ' + esc(req.id) + '</code> to check if it’s done now';
     }
 
     return (
@@ -807,7 +807,7 @@
       '<div class="crumbs"><a href="#docs/' + esc(slug) + '">' + esc(docRep.title) + "</a> / " + esc(req.id) + "</div>" +
       "<h1>" + esc(req.id) + " &middot; " + esc(req.state) + "</h1>" +
       (req.relink_hint
-        ? '<p class="subtitle">Code near this changed since it was linked; run <code>specpin link ' + esc(slug) + ' --only changed</code> to check if it’s done now.</p>'
+        ? '<p class="subtitle">Code near this changed since it was linked; run <code>specpin relink ' + esc(slug) + ' ' + esc(req.id) + '</code> to check if it’s done now.</p>'
         : "") +
       '<div class="card">' + decideHTML + "</div>" +
       "<h2>Commits</h2><ul class=\"commit-list\">" + (commitItems.join("") || "<li>No commits recorded.</li>") + "</ul>" +

@@ -284,8 +284,11 @@ requirement has no symbols of its own to notice drift with (that is
 the whole reason it needs a human to relink it in the first place), so
 nothing flags it on its own the moment the gap actually gets closed;
 this is the closest available signal that nearby code moved on and a
-relink (`specpin link <doc> --only changed`) might turn up something
-new. It is not a guarantee the gap is closed, only a hint worth
+relink (`specpin relink <doc> <ID>`) might turn up something new --
+not `specpin link <doc> --only changed`, which relinks only
+requirements whose own *text* changed; a not_implemented requirement's
+text is unchanged by definition, so that command would link nothing
+for it. It is not a guarantee the gap is closed, only a hint worth
 checking.
 
 A doc's `blame_unavailable`, when present, means its approved link

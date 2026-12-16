@@ -285,7 +285,13 @@ func printDocRequirements(out io.Writer, d drift.DocReport) {
 			fmt.Fprintf(out, "      %s\n", r.How)
 		}
 		if r.RelinkHint {
-			fmt.Fprintf(out, "      code near this changed since it was linked; run `specpin link %s --only changed` to check if it's done now\n", d.Doc)
+			// Not `--only changed`: a not_implemented requirement's own
+			// text never changed (that's why it needs this hint in the
+			// first place), so --only changed would filter it out and
+			// link nothing -- found by actually running the suggested
+			// command against a real failed case, not by reading the
+			// code (a second gin field-test round).
+			fmt.Fprintf(out, "      code near this changed since it was linked; run `specpin relink %s %s` to check if it's done now\n", d.Doc, r.ID)
 		}
 		if e := r.Explanation; e != nil {
 			cached := ""
