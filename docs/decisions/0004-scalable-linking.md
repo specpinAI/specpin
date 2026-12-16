@@ -188,3 +188,96 @@ combined `--from` reply linking all three at once produced the same
 result an automated multi-call run would; a deliberately incomplete
 `--only O-1,O-2` reply correctly failed only O-1, naming the exact
 retry command, which was then run for real and completed the link set.
+
+## Round 2: a second gin run finds four more small issues, plus the real scale ceiling (K7-K9)
+
+A second, independent round against gin (another Claude instance, "duet",
+acting as the agent) confirmed M7's scaffolding works at a bigger scale --
+can't-tell gaps fell from 11 to 3 of 22, drifts caught with the agent's
+own links rose from 2 to 5 of 9 -- and, with hard numbers attached, found
+exactly where it still doesn't: a 64,352-character batch for 2
+requirements it scoped to the wrong package; a ~67,000-character
+single-requirement relink; the index rebuilt from scratch, with one `git
+show` per file, on every run. The resulting fix plan proposed six pieces;
+this round picks up the smallest, lowest-risk four, each independent of
+the others and of the two still-deferred bigger mechanisms (symbol-level
+candidate ranking, struct-literal field anchors).
+
+1. **`specpin link --stats`** (`internal/link/stats.go`): per-batch
+   requirement IDs, scoped packages, prompt character count, and
+   `codeindex.Outline`'s own omission counts, parsed from its existing
+   plain-English notes rather than a new structured return -- so every
+   fix in this round, and any later one, has a real number to check
+   itself against instead of re-deriving one by hand.
+2. **Two small bugs, found directly in the code before touching
+   anything**, the same discipline as G11: the not-implemented relink
+   hint suggested `specpin link <doc> --only changed`, which relinks
+   requirements whose *text* changed and so links nothing for a
+   not-implemented requirement (whose text is unchanged by definition);
+   fixed to suggest `specpin relink <doc> <ID>` instead, in the CLI, the
+   UI (both spots), and `docs/formats.md`. And `validateExplain`'s
+   identifier-leak check was a bare case-insensitive substring match,
+   so gin's own single-word function `New` rejected the ordinary
+   sentence "a new engine"; fixed to only flag compound identifiers (an
+   internal capital or a digit), the same false-positive-over-false-
+   negative tradeoff already made for `sub_stmts` and
+   `ReferencedSymbols`.
+3. **Per-batch budget scaling** (`link.batchBudget`): a batch's own
+   `codeindex.Outline` budget is now `min(DefaultBudget,
+   perReqBudget*len(batch.reqs))` instead of always the full 60,000 --
+   the real fix for a one-requirement relink (falling into
+   `batchRequirements`' unscoped bucket, with nothing to narrow its
+   scope) costing tens of thousands of characters it never needed.
+   Verified against a real scratch repo with a genuinely large amount
+   of unrelated code: a single-requirement relink dropped from what
+   would have been the full default to roughly 12,000 characters.
+4. **A git-blob-keyed index cache** (`internal/codeindex/cache.go`,
+   `docs/formats.md`'s "Index cache" section): a per-file cache, keyed
+   by the hash git itself would assign that file's content as a blob
+   object (computed locally for a live working-tree file; read directly
+   from `git ls-tree` for a historical commit, so `BuildAt` never has to
+   run `git show` on a file whose content is already known) plus its
+   import path. An unchanged file is never re-parsed, on this run or
+   any later one -- and `Build` and `BuildAt` share cache entries for
+   byte-identical content, so a file unchanged across many commits is
+   parsed once, ever, regardless of which one asks first.
+
+   A real bug surfaced while building this, caught by an existing test
+   (`TestMoveToOtherFileIsOK`) before it ever reached a real repo: the
+   first version cached a `Symbol`'s `File` and `IsTest` fields
+   verbatim, but both are derived from the file's *path*, not its
+   content -- a file moved to a new path with byte-identical content
+   (exactly what that test exercises) shared a cache entry with its old
+   location and leaked the stale path back out. Fixed by always
+   overwriting those two fields with the current file's own path and
+   suffix on every cache hit, never trusting the cached value for
+   either; every other field (`Kind`, `Signature`, `Doc`, `Fingerprint`,
+   line numbers) is purely content-derived and safe to reuse as cached.
+   Caught specifically *because* this project writes tests for the
+   exact scenarios field-testing has found before -- a direct payoff of
+   that discipline, not a new one invented for this fix.
+
+   Scoped deliberately narrower than the full proposal: this caches the
+   *parse* step (confirmed the dominant, measured cost: `codeindex`'s
+   own job), not every byte-read optimization duet's plan described
+   (an `ls-files -s`-based skip for the live working tree, a
+   `cat-file --batch` long-running process for many-file historical
+   fetches). Those remain real, available follow-ups if real usage on a
+   much larger repository shows the remaining git-subprocess cost still
+   matters once parsing itself is no longer the bottleneck.
+
+Verified end to end with the rebuilt binary against a real scratch
+repo: a real cache file was written under `.specpin/cache/index/` after
+a real `specpin link` run; poisoning that file with a recognizable fake
+value and running `specpin relink <doc> <ID> --print-prompt` again
+surfaced the fake value directly in the printed prompt -- direct proof
+the cache is actually read, not merely written.
+
+**Consequences.** Deliberately not attempted in this round: symbol-level
+candidate ranking (replacing word-overlap with identifier/literal
+matching and one-hop reference following) and struct-literal field
+anchors (a `sub_fields` addressing unit smaller than `sub_stmts`) --
+both genuinely new mechanisms, each needing its own design round before
+any code, the same way this whole document was separated from G12.
+Concurrent (`--parallel`) batches and Jaccard-similarity clustering
+remain deferred from Round 1, for the same reasons given there.

@@ -47,6 +47,46 @@ its own (the common `iota` continuation-line pattern) borrows the most
 recent explicit type from earlier in the same group, so the fingerprint
 reflects the effective type even when it isn't written out.
 
+## Index cache
+
+`.specpin/cache/index/<key>.json`, one file per indexed Go file's
+parsed result (`codeindex.Index.Symbols`/`Source` for just that file),
+so an unchanged file is never re-parsed on a later run --
+`codeindex.Build` (the live working tree) and `codeindex.BuildAt` (a
+historical commit) share these entries for byte-identical content,
+regardless of which one produced them first.
+
+`key` is `sha256(blobHash + "\x00" + importPath + "\x00" +
+indexCacheVersion)`. `blobHash` is the hash git itself would assign
+the file's content as a blob object (`sha1("blob " + len + "\x00" +
+content)`, git's own stable object format) -- computed locally for a
+live working-tree file, and read directly from `git ls-tree` for a
+historical commit, so neither path needs the other to confirm a hit.
+`importPath` is part of the key because the same bytes under a
+different import path need different symbol IDs. `indexCacheVersion`
+is bumped whenever `Symbol`'s shape or the parser's own logic changes
+meaningfully, so an entry from an older version of this tool is never
+reused.
+
+```json
+{
+  "symbols": [
+    {"id": "example.com/app/otp.Verify", "kind": "func", "package": "example.com/app/otp", "file": "otp/verify.go", "start_line": 5, "end_line": 7, "is_test": false, "signature": "func Verify(code string) bool", "fingerprint": "9c1e…"}
+  ],
+  "src": {"example.com/app/otp.Verify": "func Verify(code string) bool {\n\treturn len(code) == 6\n}"}
+}
+```
+
+A cached entry's `file` and `is_test` are always overwritten with the
+*current* file's own path and `_test.go` suffix before use, never
+trusted as cached -- both are path-derived, not content-derived, so a
+file moved or renamed to an identical-content file elsewhere (the
+same blob hash, a different path) must never leak the old path. Every
+other field is purely a function of the file's content, safe to reuse
+exactly as cached. A missing, unreadable or corrupted entry is never
+an error: losing this cache costs time, never correctness, the same
+rule every other cache in this tool already follows.
+
 ## Link set file
 
 `.specpin/docs/<doc>/links/l<K>.json`:

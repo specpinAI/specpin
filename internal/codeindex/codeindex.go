@@ -123,7 +123,7 @@ func Build(root string, opts Options) (*Index, error) {
 	if err != nil {
 		return nil, err
 	}
-	return buildFromFiles(files, opts)
+	return buildFromFiles(root, files, opts)
 }
 
 // BuildAt indexes the repository as it was at commit, using git show
@@ -145,7 +145,7 @@ func BuildAt(root, commit string) (*Index, error) {
 		}
 		files[p] = data
 	}
-	return buildFromFiles(files, Options{})
+	return buildFromFiles(root, files, Options{})
 }
 
 // wantFile reports whether p (a repo-relative path with forward slashes)
@@ -252,7 +252,7 @@ type fileResult struct {
 	err     string
 }
 
-func buildFromFiles(files map[string][]byte, opts Options) (*Index, error) {
+func buildFromFiles(root string, files map[string][]byte, opts Options) (*Index, error) {
 	roots := resolveModules(files)
 
 	var goFiles []string
@@ -272,7 +272,7 @@ func buildFromFiles(files map[string][]byte, opts Options) (*Index, error) {
 		go func(i int, p string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i] = parseFile(p, files[p], roots)
+			results[i] = parseFileCached(root, p, files[p], roots)
 		}(i, p)
 	}
 	wg.Wait()
@@ -309,6 +309,77 @@ func pathAllowed(p string, paths []string) bool {
 		}
 	}
 	return false
+}
+
+// parseFileCached is parseFile with a cache in front of it, keyed by
+// the file's own content (gitBlobHash) and import path -- an
+// unchanged file is never re-parsed, on this run or any later one,
+// live working tree or a historical commit alike (both land on the
+// same cache entry for identical content). A cache miss, including
+// any read/write failure, always falls back to parseFile unchanged;
+// this is a performance cache, never a correctness dependency.
+//
+// The import path -- needed for the cache key itself -- cannot
+// always be known without parsing: an external test package
+// ("package foo_test") adds a "_test" suffix that only the parsed
+// package clause reveals. A full parse is too expensive to do just
+// to find that out, so a cheap, package-clause-only parse resolves
+// it first; only a _test.go file can possibly be an external test
+// package, so every other file skips that step entirely.
+func parseFileCached(root, p string, data []byte, roots []modRoot) fileResult {
+	if isGenerated(data) {
+		return fileResult{path: p}
+	}
+	dir := path.Dir(p)
+	if dir == "." {
+		dir = ""
+	}
+	mod, ok := importPathFor(dir, roots)
+	if !ok {
+		// Let parseFile produce the authoritative error -- never
+		// hand-roll a second error message for the same failure.
+		return parseFile(p, data, roots)
+	}
+	importPath := mod.path
+	if strings.HasSuffix(p, "_test.go") {
+		fset := token.NewFileSet()
+		clause, err := parser.ParseFile(fset, p, data, parser.PackageClauseOnly)
+		if err != nil {
+			return parseFile(p, data, roots)
+		}
+		if strings.HasSuffix(clause.Name.Name, "_test") {
+			importPath += "_test"
+		}
+	}
+
+	blobHash := gitBlobHash(data)
+	if cf, hit := readFileCache(root, blobHash, importPath); hit {
+		// File and IsTest are the two Symbol fields derived from the
+		// *path*, not the content -- a different path with byte-
+		// identical content (a move or rename, exactly what
+		// TestMoveToOtherFileIsOK exercises) must never leak the
+		// cached entry's original path. Every other field (Kind,
+		// Signature, Doc, Fingerprint, StartLine, EndLine) is purely
+		// content-derived and safe to reuse as cached.
+		isTest := strings.HasSuffix(p, "_test.go")
+		symbols := make([]Symbol, len(cf.Symbols))
+		for i, s := range cf.Symbols {
+			s.File = p
+			s.IsTest = isTest
+			symbols[i] = s
+		}
+		src := cf.Src
+		if src == nil {
+			src = map[string]string{}
+		}
+		return fileResult{path: p, symbols: symbols, src: src}
+	}
+
+	res := parseFile(p, data, roots)
+	if res.err == "" {
+		writeFileCache(root, blobHash, importPath, cachedFile{Symbols: res.symbols, Src: res.src})
+	}
+	return res
 }
 
 func parseFile(p string, data []byte, roots []modRoot) fileResult {

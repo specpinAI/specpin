@@ -13,6 +13,38 @@ import (
 
 const fixtureMod1 = "testdata/mod1"
 
+// copyFixture copies a checked-in testdata directory into a fresh
+// t.TempDir() and returns its root. Build now writes a cache under
+// its root's .specpin/ dir, so any test that builds a committed
+// fixture directly (instead of a throwaway writeModule tree) must
+// build this copy instead -- never the tracked fixture itself.
+func copyFixture(t *testing.T, src string) string {
+	t.Helper()
+	dst := t.TempDir()
+	err := filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
 // writeModule creates a temporary Go module with files, keyed by
 // repo-relative path (forward slashes), and returns its root directory.
 func writeModule(t *testing.T, files map[string]string) string {
@@ -39,7 +71,7 @@ func symbolIDs(ix *Index) map[string]Symbol {
 }
 
 func TestSymbolIDs(t *testing.T) {
-	ix, err := Build(fixtureMod1, Options{})
+	ix, err := Build(copyFixture(t, fixtureMod1), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,11 +287,12 @@ func TestParseErrorsDoNotStopIndexing(t *testing.T) {
 }
 
 func TestDeterministicOrder(t *testing.T) {
-	ixA, err := Build(fixtureMod1, Options{})
+	root := copyFixture(t, fixtureMod1)
+	ixA, err := Build(root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ixB, err := Build(fixtureMod1, Options{})
+	ixB, err := Build(root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +310,7 @@ func TestDeterministicOrder(t *testing.T) {
 }
 
 func TestPackageField(t *testing.T) {
-	ix, err := Build(fixtureMod1, Options{})
+	ix, err := Build(copyFixture(t, fixtureMod1), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +409,7 @@ func TestOptionsPathsFiltersIndexing(t *testing.T) {
 }
 
 func TestOutlineRespectsBudget(t *testing.T) {
-	ix, err := Build(fixtureMod1, Options{})
+	ix, err := Build(copyFixture(t, fixtureMod1), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +455,7 @@ func TestOutlineRanksRelevantSymbolsFirst(t *testing.T) {
 }
 
 func TestOutlineDeterministic(t *testing.T) {
-	ix, err := Build(fixtureMod1, Options{})
+	ix, err := Build(copyFixture(t, fixtureMod1), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -320,6 +320,36 @@ func ListFilesAt(root, commit string) ([]string, error) {
 	return strings.Split(out, "\n"), nil
 }
 
+// ListFilesAtWithBlobHashes returns, for every file that existed at
+// commit, its repo-relative path mapped to its git blob hash -- one
+// call, so a cache lookup can check whether a file's content is
+// already known before ever fetching that content (`ShowFileAt`,
+// one subprocess per file, the real cost a cold BuildAt pays on a
+// large repo).
+func ListFilesAtWithBlobHashes(root, commit string) (map[string]string, error) {
+	out, err := run(root, "ls-tree", "-r", commit)
+	if err != nil {
+		return nil, err
+	}
+	hashes := map[string]string{}
+	if out == "" {
+		return hashes, nil
+	}
+	for _, line := range strings.Split(out, "\n") {
+		// "<mode> SP <type> SP <hash> TAB <path>"
+		tab := strings.IndexByte(line, '\t')
+		if tab < 0 {
+			continue
+		}
+		fields := strings.Fields(line[:tab])
+		if len(fields) != 3 {
+			continue
+		}
+		hashes[line[tab+1:]] = fields[2]
+	}
+	return hashes, nil
+}
+
 // ChangedFiles returns the repo-relative paths (forward slashes) that
 // differ between from and to -- either may be a commit or a ref like
 // "HEAD".
