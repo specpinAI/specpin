@@ -1,0 +1,230 @@
+package drift
+
+import (
+	"strings"
+	"testing"
+
+	"specpin.dev/specpin/internal/codeindex"
+	"specpin.dev/specpin/internal/store"
+)
+
+var subFieldReqs = []store.Requirement{
+	{ID: "O-1", Kind: "outcome", Text: "Trailing-slash redirect defaults on.", Quote: "Trailing-slash redirect defaults on."},
+	{ID: "O-2", Kind: "outcome", Text: "Forwarding by client IP defaults on.", Quote: "Forwarding by client IP defaults on."},
+}
+
+const subFieldReply = `{"items":[
+	{"req":"O-1","status":"implemented","how":"Defaults the redirect on.","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]},
+	{"req":"O-2","status":"implemented","how":"Defaults client-IP forwarding on.","symbols":[{"id":"x.New","role":"implements","sub_field":"ForwardedByClientIP"}]}
+]}`
+
+const subFieldSrc = "package x\n\n" +
+	"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n" +
+	"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  true,\n\t}\n}\n"
+
+// TestSubFieldOnlyFlagsItsOwnField is the real motivating case (0003
+// Round 9): two requirements each name one field set by the very same
+// statement -- sub_stmts cannot tell them apart, but sub_field can.
+// Editing one field's own value must flag only that requirement.
+func TestSubFieldOnlyFlagsItsOwnField(t *testing.T) {
+	st, r, _ := setup(t, subFieldSrc, subFieldReqs, subFieldReply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: false,\n\t\tForwardedByClientIP:  true,\n\t}\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqChanged {
+		t.Fatalf("O-1's own field changed: got %v, want changed", got)
+	}
+	if got := reqByID(t, rep, "O-2").State; got != ReqOK {
+		t.Fatalf("O-2's field is untouched: got %v, want ok", got)
+	}
+}
+
+// TestSubFieldStableWhenUnrelatedFieldChanges mirrors
+// TestSubRangeStableWhenUnrelatedLineChangesOutsideFunction, at field
+// granularity instead of statement granularity: both fields are set
+// by the same statement, so this also proves sub_field is narrower
+// than sub_stmts, not just narrower than the whole symbol.
+func TestSubFieldStableWhenUnrelatedFieldChanges(t *testing.T) {
+	reqs := []store.Requirement{subFieldReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`
+	st, r, _ := setup(t, subFieldSrc, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  false,\n\t}\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqOK {
+		t.Fatalf("a sibling field in the very same statement changed; O-1 names a different field, got %v, want ok", got)
+	}
+}
+
+// TestSubFieldFollowsSymbolMove mirrors TestSubRangeFollowsSymbolMove.
+func TestSubFieldFollowsSymbolMove(t *testing.T) {
+	reqs := []store.Requirement{subFieldReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`
+	st, r, _ := setup(t, subFieldSrc, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func Default() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  true,\n\t}\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqMoved {
+		t.Fatalf("got %v, want moved", req.State)
+	}
+	if len(req.Symbols) != 1 || req.Symbols[0].ID != "x.Default" {
+		t.Fatalf("got %+v", req.Symbols)
+	}
+}
+
+// TestSubFieldNotFoundCountsAsChanged mirrors
+// TestSubRangeMissingStatementCountsAsChanged: a renamed or removed
+// field (selectField can no longer find it) counts as changed, never
+// an error.
+func TestSubFieldNotFoundCountsAsChanged(t *testing.T) {
+	reqs := []store.Requirement{subFieldReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`
+	st, r, _ := setup(t, subFieldSrc, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tForwardedByClientIP bool\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tForwardedByClientIP: true,\n\t}\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqChanged {
+		t.Fatalf("got %v, want changed", got)
+	}
+}
+
+// TestBuildCodeComparisonUsesSubField mirrors TestBuildCodeComparisonUsesSubRange.
+func TestBuildCodeComparisonUsesSubField(t *testing.T) {
+	reqs := []store.Requirement{subFieldReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`
+	st, r, _ := setup(t, subFieldSrc, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: false,\n\t\tForwardedByClientIP:  true,\n\t}\n}\n")
+	r.Commit("flip RedirectTrailingSlash")
+
+	cmp, err := BuildCodeComparison(st, r.Dir, "doc", "O-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cmp.OldCode, "RedirectTrailingSlash: true") || strings.Contains(cmp.OldCode, "ForwardedByClientIP") || strings.Contains(cmp.OldCode, "func New") {
+		t.Fatalf("old code should be only O-1's own field, got %q", cmp.OldCode)
+	}
+	if !strings.Contains(cmp.NewCode, "RedirectTrailingSlash: false") || strings.Contains(cmp.NewCode, "ForwardedByClientIP") {
+		t.Fatalf("new code should be only O-1's own field, got %q", cmp.NewCode)
+	}
+}
+
+// TestAckPreservesSubField mirrors TestAckPreservesSubRange -- the
+// exact oversight the original sub_stmts comment warns was "caught
+// only by actually re-checking this path after shipping, not by any
+// test written then." Written up front here instead.
+func TestAckPreservesSubField(t *testing.T) {
+	reqs := []store.Requirement{subFieldReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`
+	st, r, _ := setup(t, subFieldSrc, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: false,\n\t\tForwardedByClientIP:  true,\n\t}\n}\n")
+	r.Commit("flip RedirectTrailingSlash")
+
+	before, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reqByID(t, before, "O-1").State != ReqChanged {
+		t.Fatal("setup should have produced a changed requirement")
+	}
+
+	if _, err := Ack(st, "doc", "O-1", "intentional", false, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	after, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, after, "O-1").State; got != ReqOK {
+		t.Fatalf("acking should go clean: got %v", got)
+	}
+
+	// An edit to the sibling field, after the ack, must not drift
+	// O-1 -- it would, if ack had dropped the field anchor back to
+	// whole-symbol tracking.
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: false,\n\t\tForwardedByClientIP:  false,\n\t}\n}\n")
+	r.Commit("flip ForwardedByClientIP too, unrelated to O-1")
+
+	final, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, final, "O-1").State; got != ReqOK {
+		t.Fatalf("an unrelated field changing after ack should not drift a field-anchored requirement: got %v", got)
+	}
+}
+
+// TestExplainInputNarrowsToSubField mirrors TestExplainInputNarrowsToSubRange.
+func TestExplainInputNarrowsToSubField(t *testing.T) {
+	reqs := []store.Requirement{subFieldReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`
+	st, r, _ := setup(t, subFieldSrc, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: false,\n\t\tForwardedByClientIP:  true,\n\t}\n}\n")
+	r.Commit("flip RedirectTrailingSlash")
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := d.Baseline()
+	curReqs, err := st.Requirements("doc", baseline.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ix := buildIndex(t, r.Dir)
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := checkRequirement(curReqs[0], items, nil, ix)
+
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	if !strings.Contains(in.OldCode, "RedirectTrailingSlash: true") || strings.Contains(in.OldCode, "ForwardedByClientIP") || strings.Contains(in.OldCode, "func New") {
+		t.Fatalf("old code should be only O-1's own field, got %q", in.OldCode)
+	}
+	if !strings.Contains(in.NewCode, "RedirectTrailingSlash: false") || strings.Contains(in.NewCode, "ForwardedByClientIP") {
+		t.Fatalf("new code should be only O-1's own field, got %q", in.NewCode)
+	}
+}

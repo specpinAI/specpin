@@ -1,0 +1,108 @@
+package codeindex
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+)
+
+// selectField re-parses symbolID's own file and returns the fset and
+// the exactly one *ast.KeyValueExpr anywhere in its body whose key is
+// field -- a struct-literal field anchor, naming a field by its key
+// rather than by position, the real gap statement-indexed sub_stmts
+// leaves: several fields set by one statement (gin's own New, a dozen
+// Engine fields in one composite literal) cannot be told apart by
+// statement index alone.
+//
+// Only composite literals with an explicit named or struct type count
+// (Engine{...}, render.Delims{...}, struct{...}{...}) -- a map, slice
+// or array literal never does, so a map entry keyed by a bare
+// identifier constant is never mistaken for a struct field sharing
+// that same name. A nested literal with an elided type
+// ([]Engine{{Foo: 1}}) is a known v1 limit, not solved here: which
+// kind of literal it is cannot be told without the enclosing
+// literal's own element type.
+//
+// Errors (never a guess): symbolID is not a func/method; field is
+// empty; no struct-literal field anywhere in the body has this key;
+// more than one does (ambiguous -- which one was meant is not
+// guessed).
+func (ix *Index) selectField(symbolID, field string) (*token.FileSet, *ast.KeyValueExpr, error) {
+	if field == "" {
+		return nil, nil, fmt.Errorf("%s: empty field name", symbolID)
+	}
+	fset, fd, err := ix.parseSymbolFuncDecl(symbolID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var matches []*ast.KeyValueExpr
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		cl, ok := n.(*ast.CompositeLit)
+		if !ok || !isStructLitType(cl.Type) {
+			return true
+		}
+		for _, elt := range cl.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			id, ok := kv.Key.(*ast.Ident)
+			if !ok || id.Name != field {
+				continue
+			}
+			matches = append(matches, kv)
+		}
+		return true
+	})
+
+	switch len(matches) {
+	case 0:
+		return nil, nil, fmt.Errorf("%s: no struct-literal field named %q", symbolID, field)
+	case 1:
+		return fset, matches[0], nil
+	default:
+		return nil, nil, fmt.Errorf("%s: %d fields named %q (ambiguous)", symbolID, len(matches), field)
+	}
+}
+
+// isStructLitType reports whether t, a composite literal's own Type
+// expression, is a struct's: a named type (a bare identifier, or a
+// package-qualified name) or an explicit struct type -- never a map,
+// slice or array, and never nil (an elided type on a nested literal;
+// see selectField's own doc comment).
+func isStructLitType(t ast.Expr) bool {
+	switch t.(type) {
+	case *ast.Ident, *ast.SelectorExpr, *ast.StructType:
+		return true
+	default:
+		return false
+	}
+}
+
+// FingerprintField returns a fingerprint for field's own current
+// value within symbolID, hashed the same comment/position-stripped
+// way a whole symbol's fingerprint is -- so a reformat or a comment
+// edit anywhere in the function does not change the result, and
+// neither does any other field in the same (or a different) literal
+// changing. Only the value is hashed, never the key: a renamed key is
+// a different field entirely, which selectField simply fails to find
+// again (reported as changed by the caller, not guessed at here).
+func (ix *Index) FingerprintField(symbolID, field string) (string, error) {
+	_, kv, err := ix.selectField(symbolID, field)
+	if err != nil {
+		return "", err
+	}
+	return fingerprint(kv.Value), nil
+}
+
+// FieldLines returns the current absolute file lines spanning
+// field's key and value together within symbolID -- for a
+// presentation layer to show a person real file:line.
+func (ix *Index) FieldLines(symbolID, field string) ([2]int, error) {
+	fset, kv, err := ix.selectField(symbolID, field)
+	if err != nil {
+		return [2]int{}, err
+	}
+	return [2]int{fset.Position(kv.Pos()).Line, fset.Position(kv.End()).Line}, nil
+}

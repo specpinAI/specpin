@@ -687,3 +687,112 @@ enough for a real legacy-scale repository, and that genuinely separate,
 bounded agent calls are necessary, not optional. That design is its own
 decision, not a further round of this one: see
 `docs/decisions/0004-scalable-linking.md`.
+
+## Round 9: struct-literal field anchors (G15, `sub_field`)
+
+The last of Round 7's three remaining findings, picked up after
+0004's scalable-linking work (K1-K11) landed, at the user's own
+direction. The real case: `gin.New` sets a dozen `Engine` fields in
+one composite literal, all in one statement -- `sub_stmts` (Round 1-2,
+statement-indexed) cannot separate them, since they are the same
+statement. A requirement caring about just one default (the trailing-
+slash redirect, say) has no way to narrow below "the whole statement,"
+even though that statement sets fields several *other* requirements
+might separately care about.
+
+**Design, discussed before writing code** (this is a genuinely new
+addressing mechanism, the same bar Round 1's own sub_stmts design and
+0004's K11 cleared first):
+
+- A new `sub_field` names a struct-literal field by its *key*, not by
+  position -- unlike `sub_stmts`, there is no stable index to count
+  into; a field is found by searching, the same way a symbol ID is
+  always looked up by name rather than by guessing its position.
+- Deliberately **not composed with `sub_stmts`** (no "search only
+  within this statement range" option): the realistic collision risk
+  (two different struct types in one short function both having a
+  field with the same name) is low, and the existing "ambiguous ->
+  degrade to a broader range, with a note" safety net already handles
+  it when it does happen -- adding a combined search scope for a rare
+  case was judged not worth the complexity, the same kind of call
+  Round 1 made keeping `sub_stmts` to top-level statements only.
+- `sub_field` searches the **whole function/method body**, not just
+  top-level statements -- depth-limiting buys nothing here, since
+  matching is by name, not by position, so a field set inside a
+  nested `if` is just as valid a target as one at the top level.
+- Only an explicit struct- or named-type composite literal counts
+  (`Engine{...}`, `render.Delims{...}`, `struct{...}{...}`) -- a map,
+  slice or array literal never does. Without this, a map entry keyed
+  by a bare identifier constant (`map[string]int{Foo: 1}`) would look,
+  syntactically, exactly like a struct field named `Foo`, and get
+  mistaken for one. A nested literal with an elided type
+  (`[]Engine{{Foo: 1}}`) is a known, named v1 limit, not solved here --
+  which kind of literal it is cannot be told without the enclosing
+  literal's own element type, and this project avoids `go/types`.
+- Only the field's **value** is fingerprinted, never its key: a
+  renamed key is a structurally different field, not a changed value,
+  and is caught anyway -- `sub_field` simply fails to find the old key
+  again, which the existing "doesn't resolve -> changed" rule already
+  treats as drift, without needing to hash the key at all.
+- **Reuses `sub_stmts`' own `sub_lines`/`sub_fingerprint` fields for
+  storage**, rather than adding parallel ones: both are just "whichever
+  anchor governs this ref's own comparison," and every presentation-
+  layer consumer (the Drift proof screen, `--explain`'s input builder,
+  the CLI's `links`/`verify` output, acking) already reads them
+  generically. This meant the entire display and comparison stack
+  needed zero changes -- only `codeindex` (the new resolver),
+  `link.Fill` (populates it), `drift.checkSymbol`/`currentSubLines`
+  (compare it, SubField checked first -- the narrower anchor), and
+  `drift.Ack` (carries it forward) needed to change at all. When an
+  agent gives both `sub_stmts` and `sub_field` on the same ref and both
+  resolve, `sub_field`'s own resolution overwrites the shared fields --
+  the narrower anchor wins; `sub_stmts` is still stored, just no longer
+  consulted.
+
+**Work.** `codeindex.selectField`/`FingerprintField`/`FieldLines`
+(`internal/codeindex/subfield.go`), sharing a new `parseSymbolFuncDecl`
+helper with `selectStmts` (the common "re-parse this symbol's file and
+re-locate its FuncDecl" step, previously duplicated). `store.SymbolRef`
+gains `SubField string`. `link.Fill` resolves it the same way it
+already resolves `SubStmts`, in its own block, after `SubStmts`'s own
+(so `SubField`'s success overwrites). `drift.checkSymbol` and
+`currentSubLines` gain a `SubField != ""` case, checked before
+`SubStmts != nil`. `drift.Ack` carries `SubField` forward on acking,
+re-resolved against wherever the symbol now is -- the exact thing the
+original `sub_stmts` comment warns was "caught only by actually
+re-checking this path after shipping, not by any test written then";
+written as a test up front here instead
+(`TestAckPreservesSubField`). `internal/link/prompt.md` gained a new
+point 9 describing `sub_field` to the agent, and a `sub_field` example
+in the reply-shape block.
+
+**Tests.** `codeindex`: `TestFingerprintFieldMatchesNamedField`,
+`TestFingerprintFieldIgnoresUnrelatedFieldChange`,
+`TestFingerprintFieldChangesWithValue`,
+`TestFingerprintFieldIgnoresCommentsAndFormatting`,
+`TestFingerprintFieldRejectsNonFunc`,
+`TestFingerprintFieldErrorsWhenFieldNotFound`,
+`TestFingerprintFieldErrorsWhenAmbiguous`,
+`TestFingerprintFieldIgnoresMapLiteralKeys`,
+`TestFingerprintFieldFindsLiteralAnywhereInBody`,
+`TestFieldLinesPointsAtTheKeyValueLine`. `link`:
+`TestValidateAcceptsSubField`, `TestValidateDoesNotCheckSubField`,
+`TestFillComputesSubFieldFingerprint`,
+`TestFillDegradesBadSubFieldWithoutLosingOtherSymbols`,
+`TestFillSubFieldOverwritesSubStmtsWhenBothGiven`. `drift`:
+`TestSubFieldOnlyFlagsItsOwnField`,
+`TestSubFieldStableWhenUnrelatedFieldChanges`,
+`TestSubFieldFollowsSymbolMove`, `TestSubFieldNotFoundCountsAsChanged`,
+`TestBuildCodeComparisonUsesSubField`, `TestAckPreservesSubField`,
+`TestExplainInputNarrowsToSubField`. `cmd/specpin`:
+`TestSymbolDetailShowsSubField`, `TestLinksShowsSubField` (a new golden
+file, `links_show_sub_field.txt`) -- both pass with zero changes to any
+`cmd/specpin` display code, confirming the "reuse `sub_lines`" design
+choice above actually holds end to end, not just in theory.
+
+Every test passed on the first run; no existing test needed
+recalibrating.
+
+**Consequences.** Two open findings remain from Round 7: drift of
+omission, and method-call reference resolution. Neither is attempted
+here.

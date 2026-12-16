@@ -1,0 +1,4 @@
+Doc, link set l1 (proposed, doc v1):
+
+  O-1  implemented  Defaults the redirect on.
+      gin/gin.go:10-10 gin.New (implements)

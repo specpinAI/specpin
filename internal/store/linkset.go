@@ -52,9 +52,9 @@ const (
 
 // SymbolRef is one code or test symbol linked to a requirement. File,
 // Lines, SubLines, Fingerprint and SubFingerprint always come from the
-// code index, never from an agent's reply (SubStmts is the one
-// exception: the agent chooses which statements, the index only
-// resolves what they currently mean).
+// code index, never from an agent's reply (SubStmts and SubField are
+// the two exceptions: the agent chooses which statements or which
+// field, the index only resolves what they currently mean).
 type SymbolRef struct {
 	ID          string     `json:"id"`
 	Role        SymbolRole `json:"role"`
@@ -74,13 +74,28 @@ type SymbolRef struct {
 	// method symbol. nil means "the whole symbol," the only behavior
 	// before this field existed.
 	SubStmts *[2]int `json:"sub_stmts,omitempty"`
-	// SubLines is SubStmts's own current absolute file lines, resolved
-	// once (same as Lines) whenever this ref is filled or acked --
-	// purely for a presentation layer to show a person real file:line
-	// without needing to rebuild a code index itself. A pointer: see
-	// SubStmts above for why omitempty needs one on a fixed-size array.
-	SubLines       *[2]int `json:"sub_lines,omitempty"`
-	SubFingerprint string  `json:"sub_fingerprint,omitempty"`
+	// SubField, when non-empty, narrows this ref to one named field of
+	// a struct literal anywhere in the symbol's own body, matched by
+	// its key rather than by position -- the real gap SubStmts leaves:
+	// several fields set by one statement (gin's own New, a dozen
+	// Engine fields in one composite literal) cannot be told apart by
+	// statement index alone. The agent's own choice, like SubStmts;
+	// only meaningful on a func or method. When both are set on the
+	// same ref, SubField's own resolution governs SubLines/
+	// SubFingerprint below -- the narrower anchor wins; SubStmts is
+	// still stored, just no longer consulted for comparison once
+	// SubField resolves (see drift's checkSymbol).
+	SubField string `json:"sub_field,omitempty"`
+	// SubLines is whichever of SubStmts or SubField actually governs
+	// this ref's own current absolute file lines, resolved once (same
+	// as Lines) whenever this ref is filled or acked -- purely for a
+	// presentation layer to show a person real file:line without
+	// needing to rebuild a code index itself. A pointer: see SubStmts
+	// above for why omitempty needs one on a fixed-size array.
+	SubLines *[2]int `json:"sub_lines,omitempty"`
+	// SubFingerprint is whichever of SubStmts or SubField actually
+	// governs this ref's own fingerprint -- see SubField above.
+	SubFingerprint string `json:"sub_fingerprint,omitempty"`
 	// RefFingerprints is the fingerprint of every package-level const,
 	// var or func this symbol's own body directly references, one
 	// level deep (codeindex.Index.ReferencedSymbols), keyed by that

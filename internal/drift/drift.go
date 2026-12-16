@@ -507,6 +507,20 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index) SymbolReport {
 	if sym, ok := ix.Lookup(ref.ID); ok {
 		state := SymOK
 		switch {
+		case ref.SubField != "":
+			// The narrowest anchor, checked first: compare only this
+			// one field's own value, not the whole symbol's or even
+			// its containing statement's -- a sibling field changing
+			// in the very same struct literal must not drift a
+			// requirement that only ever named this one field. A
+			// field that no longer resolves cleanly (renamed, or its
+			// literal removed) counts as changed, the same false-
+			// positive-over-false-negative rule SubStmts already
+			// follows below.
+			curFP, err := ix.FingerprintField(ref.ID, ref.SubField)
+			if err != nil || curFP != ref.SubFingerprint {
+				state = SymChanged
+			}
 		case ref.SubStmts != nil:
 			// Compare only the linked sub-range's own fingerprint, not
 			// the whole symbol's -- an edit elsewhere in the same
@@ -583,20 +597,30 @@ func changedReferences(ref store.SymbolRef, ix *codeindex.Index) []string {
 	return changed
 }
 
-// currentSubLines resolves ref.SubStmts against curID's current body
-// in ix (curID may differ from ref.ID after a move) into real file
-// lines, for a presentation layer -- nil if ref names no sub-range, or
-// if it no longer resolves cleanly (surfaced as SymChanged already;
-// there is nothing meaningful to show as its "lines" then).
+// currentSubLines resolves whichever of ref.SubField or ref.SubStmts
+// governs (SubField first, same priority checkSymbol uses) against
+// curID's current body in ix (curID may differ from ref.ID after a
+// move) into real file lines, for a presentation layer -- nil if ref
+// names neither, or if the one it names no longer resolves cleanly
+// (surfaced as SymChanged already; there is nothing meaningful to
+// show as its "lines" then).
 func currentSubLines(ref store.SymbolRef, curID string, ix *codeindex.Index) *[2]int {
-	if ref.SubStmts == nil {
+	switch {
+	case ref.SubField != "":
+		lines, err := ix.FieldLines(curID, ref.SubField)
+		if err != nil {
+			return nil
+		}
+		return &lines
+	case ref.SubStmts != nil:
+		lines, err := ix.SubRangeLines(curID, ref.SubStmts[0], ref.SubStmts[1])
+		if err != nil {
+			return nil
+		}
+		return &lines
+	default:
 		return nil
 	}
-	lines, err := ix.SubRangeLines(curID, ref.SubStmts[0], ref.SubStmts[1])
-	if err != nil {
-		return nil
-	}
-	return &lines
 }
 
 // Summarize totals every requirement's state across docs. Exported

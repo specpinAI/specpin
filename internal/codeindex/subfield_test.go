@@ -1,0 +1,155 @@
+package codeindex
+
+import "testing"
+
+// engineDefaultsFunc is the real motivating case (0003 Round 9): one
+// statement building one struct literal sets several fields at once,
+// something sub_stmts (statement-indexed) cannot separate.
+const engineDefaultsFunc = "package x\n\n" +
+	"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n" +
+	"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  true,\n\t}\n}\n"
+
+func TestFingerprintFieldMatchesNamedField(t *testing.T) {
+	ix, _ := buildOne(t, engineDefaultsFunc, "x.New")
+	if _, err := ix.FingerprintField("x.New", "RedirectTrailingSlash"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestFingerprintFieldIgnoresUnrelatedFieldChange is the whole point:
+// changing a sibling field in the very same struct literal must not
+// change this field's own fingerprint.
+func TestFingerprintFieldIgnoresUnrelatedFieldChange(t *testing.T) {
+	ix, _ := buildOne(t, engineDefaultsFunc, "x.New")
+	base, err := ix.FingerprintField("x.New", "RedirectTrailingSlash")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	siblingChanged := "package x\n\n" +
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n" +
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  false,\n\t}\n}\n"
+	ix2, _ := buildOne(t, siblingChanged, "x.New")
+	fp2, err := ix2.FingerprintField("x.New", "RedirectTrailingSlash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base != fp2 {
+		t.Fatalf("an unrelated sibling field changing should not change this field's fingerprint: %s vs %s", base, fp2)
+	}
+}
+
+func TestFingerprintFieldChangesWithValue(t *testing.T) {
+	ix, _ := buildOne(t, engineDefaultsFunc, "x.New")
+	base, err := ix.FingerprintField("x.New", "RedirectTrailingSlash")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changed := "package x\n\n" +
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n" +
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: false,\n\t\tForwardedByClientIP:  true,\n\t}\n}\n"
+	ix2, _ := buildOne(t, changed, "x.New")
+	fp2, err := ix2.FingerprintField("x.New", "RedirectTrailingSlash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base == fp2 {
+		t.Fatal("changing the field's own value should change its fingerprint")
+	}
+}
+
+// TestFingerprintFieldIgnoresCommentsAndFormatting mirrors the same
+// check sub_stmts already has.
+func TestFingerprintFieldIgnoresCommentsAndFormatting(t *testing.T) {
+	ix, _ := buildOne(t, engineDefaultsFunc, "x.New")
+	base, err := ix.FingerprintField("x.New", "RedirectTrailingSlash")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reformatted := "package x\n\n" +
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n" +
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash:  true, // default on\n\t\tForwardedByClientIP: true,\n\t}\n}\n"
+	ix2, _ := buildOne(t, reformatted, "x.New")
+	fp2, err := ix2.FingerprintField("x.New", "RedirectTrailingSlash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base != fp2 {
+		t.Fatalf("a comment or reformat should not change the fingerprint: %s vs %s", base, fp2)
+	}
+}
+
+func TestFingerprintFieldRejectsNonFunc(t *testing.T) {
+	ix, _ := buildOne(t, "package x\n\nconst N = 5\n", "x.N")
+	if _, err := ix.FingerprintField("x.N", "Foo"); err == nil {
+		t.Fatal("want an error for a non-func/method symbol")
+	}
+}
+
+func TestFingerprintFieldErrorsWhenFieldNotFound(t *testing.T) {
+	ix, _ := buildOne(t, engineDefaultsFunc, "x.New")
+	if _, err := ix.FingerprintField("x.New", "NoSuchField"); err == nil {
+		t.Fatal("want an error for a field that does not exist anywhere in the body")
+	}
+}
+
+// TestFingerprintFieldErrorsWhenAmbiguous: two different struct
+// literals in the same function sharing a field name is ambiguous --
+// which one was meant is not guessed.
+func TestFingerprintFieldErrorsWhenAmbiguous(t *testing.T) {
+	src := "package x\n\n" +
+		"type A struct{ Timeout int }\n" +
+		"type B struct{ Timeout int }\n\n" +
+		"func F() (*A, *B) {\n\treturn &A{Timeout: 1}, &B{Timeout: 2}\n}\n"
+	ix, _ := buildOne(t, src, "x.F")
+	if _, err := ix.FingerprintField("x.F", "Timeout"); err == nil {
+		t.Fatal("want an error when more than one field shares this key")
+	}
+}
+
+// TestFingerprintFieldIgnoresMapLiteralKeys is the real false-positive
+// risk a struct-only filter avoids: a map literal keyed by a bare
+// identifier constant looks, syntactically, just like a struct
+// literal's own "Key: Value" -- without the type-shape check, a map
+// entry keyed by "Foo" would be mistaken for a struct field named Foo.
+func TestFingerprintFieldIgnoresMapLiteralKeys(t *testing.T) {
+	src := "package x\n\n" +
+		"const Foo = \"foo\"\n\n" +
+		"func F() map[string]int {\n\treturn map[string]int{Foo: 1}\n}\n"
+	ix, _ := buildOne(t, src, "x.F")
+	if _, err := ix.FingerprintField("x.F", "Foo"); err == nil {
+		t.Fatal("want an error: a map literal's key is never a struct-literal field")
+	}
+}
+
+func TestFingerprintFieldFindsLiteralAnywhereInBody(t *testing.T) {
+	src := "package x\n\n" +
+		"type Config struct{ Timeout int }\n\n" +
+		"func F(ok bool) *Config {\n" +
+		"\tif ok {\n" +
+		"\t\treturn &Config{Timeout: 5}\n" +
+		"\t}\n" +
+		"\treturn &Config{Timeout: 10}\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.F")
+	// Both branches have a Timeout field, so this is ambiguous -- but
+	// the key point this test checks is that the nested one *inside*
+	// the if-block is found at all (sub_stmts, by contrast, only ever
+	// looks at top-level statements).
+	if _, err := ix.FingerprintField("x.F", "Timeout"); err == nil {
+		t.Fatal("want an error (ambiguous: both branches have a Timeout field)")
+	}
+}
+
+func TestFieldLinesPointsAtTheKeyValueLine(t *testing.T) {
+	ix, sym := buildOne(t, engineDefaultsFunc, "x.New")
+	lines, err := ix.FieldLines("x.New", "RedirectTrailingSlash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines[0] <= sym.StartLine || lines[0] >= sym.EndLine {
+		t.Fatalf("want the field's line strictly inside the symbol's own %d-%d, got %v", sym.StartLine, sym.EndLine, lines)
+	}
+}

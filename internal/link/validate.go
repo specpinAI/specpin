@@ -153,16 +153,20 @@ func Validate(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.In
 // them -- those fields never come from a reply. Call it only after
 // Validate reports no problems; it assumes every symbol ID exists.
 //
-// SubStmts is the one field taken from the agent as given, since the
-// choice of which statements is its own intent, not something the
-// index can supply -- but it is only kept if ix.FingerprintRange
-// actually resolves it: an agent's one bad range (out of bounds, or on
-// a non-func symbol) degrades that one symbol to whole-symbol tracking
-// rather than failing the entire reply the way an ordinary Problem
+// SubStmts and SubField are the two fields taken from the agent as
+// given, since the choice of which statements or which field is its
+// own intent, not something the index can supply -- but each is only
+// kept if the index actually resolves it: an agent's bad SubStmts
+// (out of bounds, or on a non-func symbol) or bad SubField (not
+// found, or ambiguous) degrades that one symbol to a broader range
+// instead of failing the entire reply the way an ordinary Problem
 // would, so a single mistake on one symbol in one requirement never
 // costs every other correct link in a large reply. Each degradation is
 // returned as a plain-English note for the caller to show, so it is
-// never a silent surprise either.
+// never a silent surprise either. When both are given and both
+// resolve, SubField's own resolution overwrites SubFingerprint/
+// SubLines (the narrower anchor wins; see store.SymbolRef's own doc
+// comment).
 func Fill(items []store.LinkItem, ix *codeindex.Index) ([]store.LinkItem, []string) {
 	out := make([]store.LinkItem, len(items))
 	var notes []string
@@ -182,6 +186,20 @@ func Fill(items []store.LinkItem, ix *codeindex.Index) ([]store.LinkItem, []stri
 						ref.SubStmts = s.SubStmts
 						ref.SubFingerprint = fp
 						if lines, err := ix.SubRangeLines(s.ID, s.SubStmts[0], s.SubStmts[1]); err == nil {
+							ref.SubLines = &lines
+						}
+					}
+				}
+				if s.SubField != "" {
+					if fp, err := ix.FingerprintField(s.ID, s.SubField); err != nil {
+						notes = append(notes, fmt.Sprintf("%s: %s's sub_field %q could not be used (%s); linking a broader range instead", item.Req, s.ID, s.SubField, err))
+					} else {
+						// Overwrites whatever SubStmts just above set,
+						// on purpose: SubField is the narrower anchor,
+						// and governs once it resolves.
+						ref.SubField = s.SubField
+						ref.SubFingerprint = fp
+						if lines, err := ix.FieldLines(s.ID, s.SubField); err == nil {
 							ref.SubLines = &lines
 						}
 					}

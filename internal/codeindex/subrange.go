@@ -8,31 +8,21 @@ import (
 	"strings"
 )
 
-// selectStmts re-parses symbolID's own file and returns the fset it was
-// parsed with and its stmtStart..stmtEnd'th top-level statements
-// (1-indexed, inclusive, counting only entries in the func/method
-// body's own statement list -- never a nested if/for/switch, a known
-// v1 limit, not solved here). Addressing by statement index rather
-// than by line number means a comment, blank line, or reformat
-// anywhere in the function never shifts which statements this names;
-// only inserting or removing a whole statement before this range does
-// -- a narrower, real limit, not eliminated here either, but a strictly
-// smaller blast radius than line-based addressing had.
-//
-// Only funcs and methods have sub-ranges worth naming (a const/var/type
-// declaration is already small). Errors (never a guess): symbolID is
-// not a func/method; the range is invalid (start < 1, or end < start);
-// the range is beyond the body's own statement count.
-func (ix *Index) selectStmts(symbolID string, stmtStart, stmtEnd int) (*token.FileSet, []ast.Stmt, error) {
+// parseSymbolFuncDecl re-parses symbolID's own file (fresh, with
+// comments and without the legacy object-resolution pass that can
+// introduce AST cycles) and returns its *ast.FuncDecl -- shared by
+// selectStmts and selectField, the two ways a ref can narrow below
+// "the whole symbol." Only funcs and methods have anything to narrow
+// into (a const/var/type declaration is already small). Errors (never
+// a guess): symbolID is not a func/method, its file's source is not
+// held, it fails to parse, or its body cannot be re-located.
+func (ix *Index) parseSymbolFuncDecl(symbolID string) (*token.FileSet, *ast.FuncDecl, error) {
 	sym, ok := ix.byID[symbolID]
 	if !ok {
 		return nil, nil, fmt.Errorf("no such symbol: %q", symbolID)
 	}
 	if sym.Kind != KindFunc && sym.Kind != KindMethod {
 		return nil, nil, fmt.Errorf("%s is a %s, not a func or method; only a func or method can have a sub-range", symbolID, sym.Kind)
-	}
-	if stmtStart < 1 || stmtEnd < stmtStart {
-		return nil, nil, fmt.Errorf("%s: invalid statement range %d-%d (1-indexed, start <= end)", symbolID, stmtStart, stmtEnd)
 	}
 
 	data, ok := ix.files[sym.File]
@@ -49,7 +39,31 @@ func (ix *Index) selectStmts(symbolID string, stmtStart, stmtEnd int) (*token.Fi
 	if fd == nil || fd.Body == nil {
 		return nil, nil, fmt.Errorf("%s: could not re-locate this symbol's body", symbolID)
 	}
+	return fset, fd, nil
+}
 
+// selectStmts re-parses symbolID's own file and returns the fset it was
+// parsed with and its stmtStart..stmtEnd'th top-level statements
+// (1-indexed, inclusive, counting only entries in the func/method
+// body's own statement list -- never a nested if/for/switch, a known
+// v1 limit, not solved here). Addressing by statement index rather
+// than by line number means a comment, blank line, or reformat
+// anywhere in the function never shifts which statements this names;
+// only inserting or removing a whole statement before this range does
+// -- a narrower, real limit, not eliminated here either, but a strictly
+// smaller blast radius than line-based addressing had.
+//
+// Errors (never a guess): symbolID is not a func/method; the range is
+// invalid (start < 1, or end < start); the range is beyond the body's
+// own statement count.
+func (ix *Index) selectStmts(symbolID string, stmtStart, stmtEnd int) (*token.FileSet, []ast.Stmt, error) {
+	if stmtStart < 1 || stmtEnd < stmtStart {
+		return nil, nil, fmt.Errorf("%s: invalid statement range %d-%d (1-indexed, start <= end)", symbolID, stmtStart, stmtEnd)
+	}
+	fset, fd, err := ix.parseSymbolFuncDecl(symbolID)
+	if err != nil {
+		return nil, nil, err
+	}
 	n := len(fd.Body.List)
 	if stmtEnd > n {
 		return nil, nil, fmt.Errorf("%s: statement range %d-%d is beyond this symbol's own %d statements", symbolID, stmtStart, stmtEnd, n)

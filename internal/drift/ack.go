@@ -124,6 +124,20 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 					}
 				}
 			}
+			if ref.SubField != "" {
+				// Same reasoning as SubStmts just above, for the
+				// narrower field anchor: carry it forward, re-resolved
+				// against wherever the symbol is now, overwriting
+				// whatever SubStmts just set (the narrower anchor
+				// wins, same priority Fill and checkSymbol use).
+				if fp, err := ix.FingerprintField(sr.ID, ref.SubField); err == nil {
+					newRef.SubField = ref.SubField
+					newRef.SubFingerprint = fp
+					if lines, err := ix.FieldLines(sr.ID, ref.SubField); err == nil {
+						newRef.SubLines = &lines
+					}
+				}
+			}
 			if refs, err := ix.ReferencedSymbols(sr.ID); err == nil && len(refs) > 0 {
 				// Carry RefFingerprints forward too, recomputed against
 				// wherever the symbol is now -- the same reasoning as

@@ -112,6 +112,14 @@ rule every other cache in this tool already follows.
         {"id": "example.com/app.main", "role": "implements", "file": "main.go", "lines": [40, 60], "fingerprint": "7bd2…", "sub_stmts": [3, 3], "sub_lines": [42, 42], "sub_fingerprint": "e014…"}
       ]
     },
+    {
+      "req": "O-4",
+      "status": "implemented",
+      "how": "Defaults the trailing-slash redirect on.",
+      "symbols": [
+        {"id": "example.com/app.New", "role": "implements", "file": "app.go", "lines": [10, 16], "fingerprint": "5f1a…", "sub_field": "RedirectTrailingSlash", "sub_lines": [12, 12], "sub_fingerprint": "ab30…"}
+      ]
+    },
     {"req": "NG-1", "status": "not_applicable", "how": "Out of scope for this release.", "symbols": []}
   ]
 }
@@ -152,14 +160,36 @@ method) is not rejected: it is simply dropped, falling back to linking
 the whole symbol, so one bad range on one symbol never costs the rest
 of a reply.
 
-`sub_lines` is `sub_stmts` resolved to real file lines (`[42, 42]`
-above) -- computed once, same as `lines` is, whenever the ref is filled
-or acked, purely so a person or a tool can show real file:line without
-rebuilding a code index itself. `sub_fingerprint` is `sub_stmts`'s own
-fingerprint, computed the same comment/formatting-tolerant way as
-`fingerprint`, over just the statements that range selects. Drift only
-flags a sub-ranged symbol when `sub_fingerprint` itself changes, not
-when anything else in the function does.
+`sub_field` is optional too, also only meaningful on a `func` or
+`method` symbol, and narrows the link to one named field of a struct
+literal anywhere in the symbol's own body -- matched by its exact key,
+not by position, so several fields set in the very same statement
+(the real gap `sub_stmts` leaves: one statement building one struct
+literal can set a dozen fields at once, each mattering to a different
+requirement) can still be told apart. Only an explicit struct- or
+named-type composite literal counts (`Engine{...}`, never a map,
+slice or array, and never a nested literal with its type elided --
+both known limits). An agent's `sub_field` that does not resolve (not
+found anywhere in the body, or found in more than one literal --
+ambiguous) is dropped the same way a bad `sub_stmts` is, falling back
+to whatever broader range still applies. When both `sub_stmts` and
+`sub_field` are given on the same ref and both resolve, `sub_field`'s
+own resolution governs `sub_lines`/`sub_fingerprint` below -- the
+narrower anchor wins; `sub_stmts` is still stored, just no longer
+consulted for comparison.
+
+`sub_lines` is whichever of `sub_stmts` or `sub_field` actually
+governs, resolved to real file lines (`[42, 42]` above) -- computed
+once, same as `lines` is, whenever the ref is filled or acked, purely
+so a person or a tool can show real file:line without rebuilding a
+code index itself. `sub_fingerprint` is that same governing anchor's
+own fingerprint, computed the same comment/formatting-tolerant way as
+`fingerprint` -- over just the statements `sub_stmts` selects, or just
+the one field's value `sub_field` selects, never the key, since a
+renamed key is simply a different field, not a changed value (reported
+as changed by `sub_field` failing to resolve again, not by comparing a
+hash). Drift only flags a sub-ranged or sub-fielded symbol when this
+one fingerprint changes, not when anything else in the function does.
 
 `ref_fingerprints` is a map from a referenced symbol's own ID to its
 fingerprint, present whenever a linked `func` or `method` symbol's
