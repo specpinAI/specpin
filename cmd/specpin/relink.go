@@ -21,6 +21,7 @@ import (
 func cmdRelink(args []string, out, errOut io.Writer) error {
 	fs := flag.NewFlagSet("relink", flag.ContinueOnError)
 	printPrompt := fs.Bool("print-prompt", false, "print the prompt instead of running the agent")
+	stats := fs.Bool("stats", false, "print the batch's requirement count, character count and omissions, instead of running the agent")
 	from := fs.String("from", "", "read the agent's reply from this file (- for stdin)")
 	timeout := fs.Duration("timeout", 5*time.Minute, "how long to wait for the agent")
 	allowSecrets := fs.Bool("allow-secrets", false, "send the prompt even if it looks like it contains a secret")
@@ -39,6 +40,10 @@ func cmdRelink(args []string, out, errOut io.Writer) error {
 		return err
 	}
 	opts := link.Options{OnlyReqs: []string{reqID}}
+
+	if *stats {
+		return printLinkStats(out, st, slug, opts)
+	}
 
 	// Code from the repo goes into this prompt, same as `link`, so it
 	// gets the same secret scan before it is ever sent or printed.

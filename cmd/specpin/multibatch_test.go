@@ -192,3 +192,56 @@ func TestLinkStatsSilentWithoutTheFlag(t *testing.T) {
 		t.Fatalf("--print-prompt should never print --stats' own summary line, got:\n%s", out)
 	}
 }
+
+// TestRelinkSingleRequirementUsesSmallBudget is the real gin finding:
+// a single requirement with no real lexical signal anywhere falls
+// into batchRequirements' unscoped bucket, which used to get
+// codeindex.Outline's full 60,000-character default regardless of
+// there being only one requirement to serve. Against a repository
+// with a genuinely large amount of code (so the old behavior would
+// have had plenty to fill that budget with), relinking just that one
+// requirement must now cost far less.
+func TestRelinkSingleRequirementUsesSmallBudget(t *testing.T) {
+	repo := testrepo.New(t)
+	repo.SetConfig("user.name", "Aashish")
+	repo.Write("go.mod", "module x\n\ngo 1.22\n")
+	var big strings.Builder
+	big.WriteString("package big\n\n")
+	for i := 0; i < 400; i++ {
+		fmt.Fprintf(&big, "// Helper%d does an unrelated bit of wiring.\nfunc Helper%d(x int) int { return x + %d }\n\n", i, i, i)
+	}
+	repo.Write("big/big.go", big.String())
+	repo.Commit("first")
+	repo.Chdir(t)
+	now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }
+	if err := run([]string{"init"}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	setAgentReply(t, repo, `{"requirements":[{"id":"O-1","kind":"outcome","text":"Something is checked.","quote":"Something is checked."}]}`)
+	doc := filepath.Join(t.TempDir(), "doc.md")
+	if err := os.WriteFile(doc, []byte("# Doc\n\n- Something is checked.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, "import", doc)
+	mustRun(t, "tag", "doc")
+	mustRun(t, "approve", "doc")
+	setAgentReply(t, repo, `{"items":[{"req":"O-1","status":"not_implemented","how":"Nothing checks this yet.","symbols":[]}]}`)
+	mustRun(t, "link", "doc")
+	mustRun(t, "approve", "doc", "--links")
+
+	out := mustRun(t, "relink", "doc", "O-1", "--stats")
+	var chars int
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "1/1") {
+			fields := strings.Fields(line)
+			// Batch  Requirements  Packages  Chars  Omitted...
+			fmt.Sscanf(fields[3], "%d", &chars)
+		}
+	}
+	if chars == 0 {
+		t.Fatalf("could not find the batch's character count in:\n%s", out)
+	}
+	if chars > 20000 {
+		t.Fatalf("a single-requirement relink should cost far less than the 60000 default, got %d characters", chars)
+	}
+}

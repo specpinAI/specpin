@@ -180,6 +180,24 @@ func sameBatches(a, b []batch) bool {
 	return true
 }
 
+func TestBatchBudgetScalesWithRequirementCount(t *testing.T) {
+	if got := batchBudget(1); got != perReqBudget {
+		t.Fatalf("got %d, want %d for one requirement", got, perReqBudget)
+	}
+	if got := batchBudget(3); got != 3*perReqBudget {
+		t.Fatalf("got %d, want %d for three requirements", got, 3*perReqBudget)
+	}
+}
+
+func TestBatchBudgetCapsAtDefaultForLargeBatches(t *testing.T) {
+	// maxBatchSize (20) * perReqBudget (8000) = 160,000, well past
+	// DefaultBudget -- a full batch must still cap at the default,
+	// not grow unbounded with requirement count.
+	if got := batchBudget(maxBatchSize); got != codeindex.DefaultBudget {
+		t.Fatalf("got %d, want the %d default for a full-size batch", got, codeindex.DefaultBudget)
+	}
+}
+
 func strJoin(ss []string) string {
 	out := ""
 	for _, s := range ss {

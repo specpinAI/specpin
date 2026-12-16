@@ -13,6 +13,28 @@ import (
 // relevant area of a large repository.
 const maxBatchSize = 20
 
+// perReqBudget is how many characters of codeindex.Outline one
+// requirement is worth, used to scale a batch's own budget by how
+// many requirements it actually holds (link.go), rather than always
+// reaching for the repository-wide default -- found necessary by a
+// real gin relink sending ~60,000 characters for a single
+// requirement with nothing to narrow its scope.
+const perReqBudget = 8000
+
+// batchBudget returns the codeindex.Outline budget for a batch of
+// numReqs requirements: scaled by how many requirements it actually
+// holds, capped at the repository-wide default. A one-requirement
+// batch (falling into batchRequirements' unscoped bucket, no
+// packages to narrow by) gets roughly perReqBudget instead of the
+// full default -- found necessary by a real gin relink sending
+// ~60,000 characters for a single requirement. A full,
+// many-requirement batch is unaffected: perReqBudget*numReqs exceeds
+// DefaultBudget well before maxBatchSize is reached, so this still
+// returns DefaultBudget, same as before this existed.
+func batchBudget(numReqs int) int {
+	return min(codeindex.DefaultBudget, perReqBudget*numReqs)
+}
+
 // batch is one deep-link call's worth of requirements, scoped to
 // specific packages -- nil packages means unscoped: the full-repo,
 // budget-capped outline, the same behavior as before batching existed.

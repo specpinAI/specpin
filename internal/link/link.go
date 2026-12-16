@@ -198,7 +198,7 @@ func prepare(st *store.Store, slug string, opts Options) (*prepared, error) {
 		for _, r := range b.reqs {
 			reqTexts = append(reqTexts, r.Text)
 		}
-		outline := codeindex.Outline(ix, codeindex.OutlineOptions{Requirements: reqTexts, Packages: b.packages})
+		outline := codeindex.Outline(ix, codeindex.OutlineOptions{Requirements: reqTexts, Packages: b.packages, Budget: batchBudget(len(b.reqs))})
 		prompt := Prompt(d.Title, b.reqs, outline, prevItems)
 		prepBatches = append(prepBatches, preparedBatch{reqs: b.reqs, packages: b.packages, prompt: prompt})
 	}
