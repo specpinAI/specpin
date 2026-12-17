@@ -120,6 +120,14 @@ rule every other cache in this tool already follows.
         {"id": "example.com/app.New", "role": "implements", "file": "app.go", "lines": [10, 16], "fingerprint": "5f1a…", "sub_field": "RedirectTrailingSlash", "sub_lines": [12, 12], "sub_fingerprint": "ab30…"}
       ]
     },
+    {
+      "req": "O-5",
+      "status": "implemented",
+      "how": "A 404 response has a fixed body.",
+      "symbols": [
+        {"id": "example.com/app.NotFoundBody", "role": "implements", "file": "handlers.go", "lines": [8, 8], "fingerprint": "61cd…", "init_fingerprint": "9b40…"}
+      ]
+    },
     {"req": "NG-1", "status": "not_applicable", "how": "Out of scope for this release.", "symbols": []}
   ]
 }
@@ -176,7 +184,12 @@ to whatever broader range still applies. When both `sub_stmts` and
 `sub_field` are given on the same ref and both resolve, `sub_field`'s
 own resolution governs `sub_lines`/`sub_fingerprint` below -- the
 narrower anchor wins; `sub_stmts` is still stored, just no longer
-consulted for comparison.
+consulted for comparison. The field's own fingerprint also folds in
+any later plain assignment to that same field name elsewhere in the
+function (`engine.Field = ...` after the struct literal that first
+set it) -- a real gap a fourth field-testing round found: a statement
+after the one `sub_field` anchors, overriding what it just set, was
+otherwise invisible, since the literal's own value never changed.
 
 `sub_lines` is whichever of `sub_stmts` or `sub_field` actually
 governs, resolved to real file lines (`[42, 42]` above) -- computed
@@ -199,30 +212,53 @@ symbol's body (a real gap found by a third field-testing round: an
 unrelated field's own reference used to get attached to every field
 of the same symbol regardless of which one actually named it) --
 directly names a package-level `const`, `var` or `func` of its own
-package, or calls (or passes around as a value) a method of one of
-its own package's types (`codeindex.Index.ReferencedSymbols`/
+package or, by an exact `pkg.Name` import-path match (never a guess:
+a stdlib or third-party import is never indexed at all, so it can
+never match by accident), another package's own exported one in the
+*same repository* -- or calls (or passes around as a value) a method
+of either package's types (`codeindex.Index.ReferencedSymbols`/
 `ReferencedSymbolsInRange`/`ReferencedSymbolsInField`, one level deep:
-it never looks at what those symbols themselves reference). A method
-is matched by name only, never by resolving the
-receiver's actual type (both need `go/types`, deliberately avoided);
-when two different types in the same package both have a same-named
-method, every one of them is recorded, never a guess at which was
-meant. Computed whenever the ref is filled or acked, same as
-`sub_fingerprint`. Lets drift notice a change to a value a linked
-function reads, not just to the function's own text (a real gap found
-against a real repo at scale: a requirement linked to a function did
-not notice a change to a package-level constant it read, or to a
-method it called). There is no scope or shadowing tracking -- a local
-variable or parameter that happens to share a package-level name is
-still recorded as a reference, an occasional false positive, never a
-false negative, the same tradeoff `sub_stmts` makes for an agent's own
-range choice. nil
+it never looks at what those symbols themselves reference, and the
+cross-package case never resolves a method call through an interface,
+only a direct `pkg.Name` var/const/func reference -- a fourth field-
+testing round's real case, an interface-typed var in a different
+package swapped for a different implementation, needed only the var's
+own value to be tracked, not its dynamic method dispatch). A method is
+matched by name only, never by resolving the receiver's actual type
+(both need `go/types`, deliberately avoided); when two different types
+in the same package both have a same-named method, every one of them
+is recorded, never a guess at which was meant. Computed whenever the
+ref is filled or acked, same as `sub_fingerprint`. Lets drift notice a
+change to a value a linked function reads, not just to the function's
+own text (a real gap found against a real repo at scale: a requirement
+linked to a function did not notice a change to a package-level
+constant it read, or to a method it called). There is no scope or
+shadowing tracking -- a local variable or parameter that happens to
+share a package-level name is still recorded as a reference, an
+occasional false positive, never a false negative, the same tradeoff
+`sub_stmts` makes for an agent's own range choice. nil
 for a `const`/`var`/`type` ref, or a `func`/`method` that happens to
 reference nothing. A selected member's name (the right-hand side of
 `x.Name`) and a struct literal's field key are never treated as a
 reference, even sharing a name with a real package-level symbol --
 without that exclusion, a real repo's `log.New` (the standard
 library call) matched its own unrelated `New` purely by name.
+
+`init_fingerprint` is present only for a linked `var` (never a `const`,
+`type`, `func` or `method`), and only when some `init()` function
+anywhere in the var's own package assigns to it -- "" otherwise, the
+ordinary case. A `var`'s own declared initializer is not necessarily
+its *effective* starting value: Go runs every `init()` in a package
+before anything else, unconditionally, so a same-package `init()` can
+quietly overwrite it. A fourth field-testing round's real case: a 404
+handler's response body, declared once in one file, silently rewritten
+by an `init()` added later in a different file -- the var's own
+declaration never changed, so nothing comparing only that noticed.
+Only `init()` is tracked, deliberately, not every function that might
+ever write to the var (an ordinary setter called during normal
+operation is not drift; `init()` is a narrow, always-executed special
+case, not a general write-tracking mechanism). Computed and compared
+the same way `ref_fingerprints` is.
 
 `file`, `lines` and `fingerprint` always come from SpecPin's own code
 index, never from the agent's reply -- an agent's values for these, if

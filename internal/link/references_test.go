@@ -201,3 +201,50 @@ func TestFillScopesRefFingerprintsToSubField(t *testing.T) {
 		t.Fatalf("MaxMultipartMemory's own value is MaxUpload, want RefFingerprints == {x.MaxUpload: ...}, got %+v", memory.RefFingerprints)
 	}
 }
+
+// TestFillPopulatesInitFingerprintForVar is the real gin case a
+// fourth field-test round found: a var overwritten by an init()
+// function in a different file. Fill must capture that override's
+// own fingerprint, not just the var's own declared initializer.
+func TestFillPopulatesInitFingerprintForVar(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod":   "module x\n\ngo 1.22\n",
+		"body.go":  "package x\n\nvar NotFoundBody = []byte(\"404 not found\")\n",
+		"extra.go": "package x\n\nfunc init() {\n\tNotFoundBody = []byte(\"rewritten\")\n}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := ix.FingerprintInitOverrides("x.NotFoundBody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want == "" {
+		t.Fatal("test fixture should have a real override to capture")
+	}
+
+	items := []store.LinkItem{
+		{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.NotFoundBody", Role: store.Implements},
+		}},
+	}
+	filled, notes := Fill(items, ix)
+	if len(notes) != 0 {
+		t.Fatalf("want no notes, got %v", notes)
+	}
+	got := filled[0].Symbols[0]
+	if got.InitFingerprint != want {
+		t.Fatalf("got InitFingerprint %q, want the index's own %q", got.InitFingerprint, want)
+	}
+}

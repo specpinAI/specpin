@@ -153,3 +153,74 @@ func TestFieldLinesPointsAtTheKeyValueLine(t *testing.T) {
 		t.Fatalf("want the field's line strictly inside the symbol's own %d-%d, got %v", sym.StartLine, sym.EndLine, lines)
 	}
 }
+
+// TestFingerprintFieldCatchesLaterReassignment is the real gin case a
+// fourth field-test round found: New's struct literal sets a field,
+// then a later statement in the same function reassigns it -- the
+// literal's own value never changes, but the field's *effective*
+// value does, and FingerprintField must notice.
+func TestFingerprintFieldCatchesLaterReassignment(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"\tengine.SecureJSONPrefix = \"something-else\"\n" +
+		"\treturn engine\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.New")
+	base, err := ix.FingerprintField("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changed := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"\tengine.SecureJSONPrefix = \"yet-another-value\"\n" +
+		"\treturn engine\n" +
+		"}\n"
+	ix2, _ := buildOne(t, changed, "x.New")
+	fp2, err := ix2.FingerprintField("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base == fp2 {
+		t.Fatal("changing the later reassignment's value should change the fingerprint even though the literal's own value did not")
+	}
+}
+
+// TestFingerprintFieldUnaffectedWhenReassignmentUnchanged is the
+// control: the literal's own value changing, with the reassignment
+// held fixed, must still be caught (already true before this round,
+// confirmed to still hold with the override folded in too).
+func TestFingerprintFieldUnaffectedWhenReassignmentUnchanged(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"\tengine.SecureJSONPrefix = \"override\"\n" +
+		"\treturn engine\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.New")
+	base, err := ix.FingerprintField("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changedLiteral := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"something-else-entirely\"}\n" +
+		"\tengine.SecureJSONPrefix = \"override\"\n" +
+		"\treturn engine\n" +
+		"}\n"
+	ix2, _ := buildOne(t, changedLiteral, "x.New")
+	fp2, err := ix2.FingerprintField("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base == fp2 {
+		t.Fatal("changing the literal's own value should still change the fingerprint")
+	}
+}

@@ -27,13 +27,13 @@ import (
 // empty; no struct-literal field anywhere in the body has this key;
 // more than one does (ambiguous -- which one was meant is not
 // guessed).
-func (ix *Index) selectField(symbolID, field string) (*token.FileSet, *ast.File, *ast.KeyValueExpr, error) {
+func (ix *Index) selectField(symbolID, field string) (*token.FileSet, *ast.File, *ast.FuncDecl, *ast.KeyValueExpr, error) {
 	if field == "" {
-		return nil, nil, nil, fmt.Errorf("%s: empty field name", symbolID)
+		return nil, nil, nil, nil, fmt.Errorf("%s: empty field name", symbolID)
 	}
 	fset, f, fd, err := ix.parseSymbolFuncDecl(symbolID)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	var matches []*ast.KeyValueExpr
@@ -58,12 +58,42 @@ func (ix *Index) selectField(symbolID, field string) (*token.FileSet, *ast.File,
 
 	switch len(matches) {
 	case 0:
-		return nil, nil, nil, fmt.Errorf("%s: no struct-literal field named %q", symbolID, field)
+		return nil, nil, nil, nil, fmt.Errorf("%s: no struct-literal field named %q", symbolID, field)
 	case 1:
-		return fset, f, matches[0], nil
+		return fset, f, fd, matches[0], nil
 	default:
-		return nil, nil, nil, fmt.Errorf("%s: %d fields named %q (ambiguous)", symbolID, len(matches), field)
+		return nil, nil, nil, nil, fmt.Errorf("%s: %d fields named %q (ambiguous)", symbolID, len(matches), field)
 	}
+}
+
+// fieldOverrideExprs returns, in source order, every expression
+// assigned to field by a plain assignment (x.field = ...) anywhere in
+// fd's body -- x can be any variable, not necessarily the one holding
+// the struct literal selectField found: resolving that precisely is a
+// data-flow question this project avoids throughout, and matching by
+// field name alone, loosely, follows the same false-positive-over-
+// false-negative rule sub_stmts and ReferencedSymbols already do. A
+// real gin field-test case (New's own return value reassigning
+// secureJsonPrefix in a later statement than the struct literal that
+// first set it) was invisible to FingerprintField without this: the
+// literal's own value never changed, so sub_field reported no drift
+// while the symbol's *effective* field value did.
+func fieldOverrideExprs(fd *ast.FuncDecl, field string) []ast.Expr {
+	var exprs []ast.Expr
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		as, ok := n.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		for i, lhs := range as.Lhs {
+			sel, ok := lhs.(*ast.SelectorExpr)
+			if ok && sel.Sel.Name == field && i < len(as.Rhs) {
+				exprs = append(exprs, as.Rhs[i])
+			}
+		}
+		return true
+	})
+	return exprs
 }
 
 // isStructLitType reports whether t, a composite literal's own Type
@@ -81,26 +111,40 @@ func isStructLitType(t ast.Expr) bool {
 }
 
 // FingerprintField returns a fingerprint for field's own current
-// value within symbolID, hashed the same comment/position-stripped
-// way a whole symbol's fingerprint is -- so a reformat or a comment
-// edit anywhere in the function does not change the result, and
-// neither does any other field in the same (or a different) literal
-// changing. Only the value is hashed, never the key: a renamed key is
-// a different field entirely, which selectField simply fails to find
-// again (reported as changed by the caller, not guessed at here).
+// value within symbolID, combined with every later plain assignment
+// to that same field name anywhere else in the same function
+// (fieldOverrideExprs) -- so a statement after the struct literal
+// that overrides what it just set is not invisible just because the
+// literal's own value never changed. Hashed the same comment/
+// position-stripped way a whole symbol's fingerprint is, so a
+// reformat or a comment edit anywhere in the function does not change
+// the result, and neither does any other field in the same (or a
+// different) literal changing. Only values are hashed, never the
+// key: a renamed key is a different field entirely, which
+// selectField simply fails to find again (reported as changed by the
+// caller, not guessed at here).
 func (ix *Index) FingerprintField(symbolID, field string) (string, error) {
-	_, _, kv, err := ix.selectField(symbolID, field)
+	_, _, fd, kv, err := ix.selectField(symbolID, field)
 	if err != nil {
 		return "", err
 	}
-	return fingerprint(kv.Value), nil
+	exprs := append([]ast.Expr{kv.Value}, fieldOverrideExprs(fd, field)...)
+	stmts := make([]ast.Stmt, len(exprs))
+	for i, e := range exprs {
+		stmts[i] = &ast.ExprStmt{X: e}
+	}
+	return fingerprint(&ast.BlockStmt{List: stmts}), nil
 }
 
 // FieldLines returns the current absolute file lines spanning
 // field's key and value together within symbolID -- for a
-// presentation layer to show a person real file:line.
+// presentation layer to show a person real file:line. Always the
+// struct literal's own location, even when a later override (folded
+// into FingerprintField above) is what actually drifted -- showing
+// the field's original anchor rather than guessing which override
+// statement a person should look at instead.
 func (ix *Index) FieldLines(symbolID, field string) ([2]int, error) {
-	fset, _, kv, err := ix.selectField(symbolID, field)
+	fset, _, _, kv, err := ix.selectField(symbolID, field)
 	if err != nil {
 		return [2]int{}, err
 	}

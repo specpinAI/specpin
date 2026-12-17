@@ -64,27 +64,34 @@ func (ix *Index) ReferencedSymbolsInRange(symbolID string, stmtStart, stmtEnd in
 	return ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: stmts}, importedPackageNames(f)), nil
 }
 
-// ReferencedSymbolsInField is ReferencedSymbols scoped to just
-// field's own value expression within symbolID (the same scope
-// sub_field addresses) instead of the whole function body -- the
-// same reasoning as ReferencedSymbolsInRange, for the narrower field
-// anchor.
+// ReferencedSymbolsInField is ReferencedSymbols scoped to field's own
+// value expression within symbolID, plus any later plain assignment
+// to that same field name elsewhere in the function (the same two
+// places FingerprintField hashes together) -- the same reasoning as
+// ReferencedSymbolsInRange, for the narrower field anchor.
 func (ix *Index) ReferencedSymbolsInField(symbolID, field string) ([]Symbol, error) {
 	sym, ok := ix.byID[symbolID]
 	if !ok {
 		return nil, fmt.Errorf("no such symbol: %q", symbolID)
 	}
-	_, f, kv, err := ix.selectField(symbolID, field)
+	_, f, fd, kv, err := ix.selectField(symbolID, field)
 	if err != nil {
 		return nil, err
 	}
-	return ix.referencedSymbolsIn(sym, symbolID, kv.Value, importedPackageNames(f)), nil
+	exprs := append([]ast.Expr{kv.Value}, fieldOverrideExprs(fd, field)...)
+	stmts := make([]ast.Stmt, len(exprs))
+	for i, e := range exprs {
+		stmts[i] = &ast.ExprStmt{X: e}
+	}
+	return ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: stmts}, importedPackageNames(f)), nil
 }
 
 // referencedSymbolsIn is ReferencedSymbols' own matching logic,
 // scoped to scanRoot rather than always the whole symbol's body --
 // shared by ReferencedSymbols and its two narrower variants above.
-func (ix *Index) referencedSymbolsIn(sym *Symbol, symbolID string, scanRoot ast.Node, pkgNames map[string]bool) []Symbol {
+// pkgPaths maps each name scanRoot's own file imports into scope to
+// that import's full path (importedPackageNames).
+func (ix *Index) referencedSymbolsIn(sym *Symbol, symbolID string, scanRoot ast.Node, pkgPaths map[string]string) []Symbol {
 	// skip marks every *ast.Ident that is a selected member's name
 	// (the Sel in x.Name) or a struct literal's field key (the Key in
 	// a KeyValueExpr) -- neither is EVER a bare-identifier reference
@@ -96,12 +103,35 @@ func (ix *Index) referencedSymbolsIn(sym *Symbol, symbolID string, scanRoot ast.
 	// unrelated New in the symbol's own package purely by name.
 	skip := map[*ast.Ident]bool{}
 	var selectorNames []string
+	var crossPkgRefs []Symbol
 	ast.Inspect(scanRoot, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.SelectorExpr:
 			skip[node.Sel] = true
-			if x, ok := node.X.(*ast.Ident); ok && pkgNames[x.Name] {
-				return true // an external package-qualified access
+			if x, ok := node.X.(*ast.Ident); ok {
+				if path, ok := pkgPaths[x.Name]; ok {
+					// pkg.Name: a cross-package reference to pkg's
+					// own exported const/var/func, resolved by exact
+					// import-path + name match -- a precise 1:1
+					// lookup, not a fuzzy scorer, so this needs no
+					// go/types to stay safe: an unrelated stdlib or
+					// third-party call (http.Error) is never even in
+					// ix (only this repository's own packages are
+					// indexed at all), so it can never match by
+					// accident. Found necessary by a real field-
+					// testing case: an interface-typed package-level
+					// var in a different (but same-repository)
+					// package swapped for a different implementation
+					// was invisible to anything that only ever looked
+					// at the current package.
+					if other, ok := ix.byID[path+"."+node.Sel.Name]; ok {
+						switch other.Kind {
+						case KindConst, KindVar, KindFunc:
+							crossPkgRefs = append(crossPkgRefs, *other)
+						}
+					}
+					return true // external-package access either way, never a same-package method reference
+				}
 			}
 			selectorNames = append(selectorNames, node.Sel.Name)
 		case *ast.KeyValueExpr:
@@ -145,35 +175,48 @@ func (ix *Index) referencedSymbolsIn(sym *Symbol, symbolID string, scanRoot ast.
 		}
 	}
 
+	for _, other := range crossPkgRefs {
+		if other.ID == symbolID || seen[other.ID] {
+			continue
+		}
+		seen[other.ID] = true
+		refs = append(refs, other)
+	}
+
 	sort.Slice(refs, func(i, j int) bool { return refs[i].ID < refs[j].ID })
 	return refs
 }
 
-// importedPackageNames returns every name f brings into scope through
-// an import: an explicit alias, or (for a plain import) the import
-// path's own last segment, the ordinary Go convention for a
-// package's name when nothing says otherwise -- a heuristic, not a
-// resolved package name, the same spirit as everything else this
-// project does without go/types. A blank (_) or dot (.) import
-// contributes no name (a dot import's own exports are bare
-// identifiers already handled elsewhere, never a selector at all).
-func importedPackageNames(f *ast.File) map[string]bool {
-	names := map[string]bool{}
+// importedPackageNames maps every name f's own file brings into scope
+// through an import to that import's full path: an explicit alias,
+// or (for a plain import) the import path's own last segment, the
+// ordinary Go convention for a package's name when nothing says
+// otherwise -- the name itself is a heuristic, not a resolved package
+// name (the same spirit as everything else this project does without
+// go/types), but the path is exact, read straight from the import
+// spec, which is what makes resolving a cross-package `pkg.Name`
+// reference by path+name a precise lookup rather than a guess. A
+// blank (_) or dot (.) import contributes no name (a dot import's own
+// exports are bare identifiers already handled elsewhere, never a
+// selector at all).
+func importedPackageNames(f *ast.File) map[string]string {
+	paths := map[string]string{}
 	for _, imp := range f.Imports {
-		if imp.Name != nil {
-			if imp.Name.Name != "_" && imp.Name.Name != "." {
-				names[imp.Name.Name] = true
-			}
-			continue
-		}
 		p, err := strconv.Unquote(imp.Path.Value)
 		if err != nil {
 			continue
 		}
-		if i := strings.LastIndexByte(p, '/'); i >= 0 {
-			p = p[i+1:]
+		if imp.Name != nil {
+			if imp.Name.Name != "_" && imp.Name.Name != "." {
+				paths[imp.Name.Name] = p
+			}
+			continue
 		}
-		names[p] = true
+		name := p
+		if i := strings.LastIndexByte(name, '/'); i >= 0 {
+			name = name[i+1:]
+		}
+		paths[name] = p
 	}
-	return names
+	return paths
 }

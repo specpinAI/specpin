@@ -106,6 +106,17 @@ type SymbolRef struct {
 	// or method has anything to reference) or a func/method that
 	// happens to reference nothing.
 	RefFingerprints map[string]string `json:"ref_fingerprints,omitempty"`
+	// InitFingerprint is codeindex.Index.FingerprintInitOverrides'
+	// result for this ref, captured whenever it is filled or acked,
+	// same as RefFingerprints -- empty either because this symbol is
+	// not a var at all, or because it is a var nothing's init()
+	// overrides. Lets drift notice a package-level var's *effective*
+	// starting value changing through an init() override, not just
+	// its own declared initializer (a real gap found by field-
+	// testing: a var's declaration never changing while a same-
+	// package init() quietly overwrote it at startup was invisible to
+	// anything comparing only the var's own declaration).
+	InitFingerprint string `json:"init_fingerprint,omitempty"`
 }
 
 // LinkItem is one requirement's link: its status, a plain-English

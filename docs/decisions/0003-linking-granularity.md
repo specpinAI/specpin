@@ -1113,3 +1113,91 @@ regressions.
 - *UX suggestion, not a correctness issue*: group many omitted symbols
   from one file instead of listing 40 generated functions one line
   each (X12).
+
+## Round 13: the three real misses from Round 12, taken seriously
+
+Round 12 filed X1, X2 and X4 -- three of the 11 planted drifts a
+"harder scenarios" round still missed -- under "genuinely harder,
+needing its own design round," alongside UX suggestions and known,
+held issues. The user pushed back directly: a missed drift is a false
+negative, the one failure mode that actually breaks this product's
+promise (it reports "clean" when it is not), categorically more
+important than noise or UX. Re-examined with that framing, and found
+that none of the three actually needed `go/types` or an open-ended
+design round -- each is a bounded, direct extension of a mechanism
+this project already has.
+
+**X4 (an interface-typed var swapped for a different implementation,
+`binding.JSON` in gin) was mis-scoped the first time.** The pattern is
+a package-*qualified* reference to another package's own exported
+var, not a method call needing type resolution at all. G17's own
+selector handling already excludes any selector whose base matches an
+imported package name, treating it as "external, skip" -- but for a
+package *within the same repository* (gin's own `binding` subpackage,
+already fully indexed), that is exactly backwards. `pkg.Name` can now
+resolve by an exact import-path + name lookup (`importedPackageNames`
+now returns the alias's full path, not just a bool), landing in
+`ix.byID` only if it names a real symbol -- which a stdlib or
+third-party import's own call never does, since this project indexes
+only the current repository, so there is no fuzzy-matching risk at
+all, no `go/types` needed. `ReferencedSymbols`'s existing per-package
+method name matching is untouched; this only adds bare `pkg.Name` var/
+const/func resolution alongside it.
+
+**X2 (a second assignment to the same field after `sub_field`'s own
+struct literal, gin's own `secureJsonPrefix`) is the easiest of the
+three** -- it never leaves the one function `sub_field` already scans.
+`FingerprintField` (and `ReferencedSymbolsInField`) now also fold in
+every later plain assignment to the same field name anywhere else in
+the function (`engine.Field = ...`), matched by field name alone, not
+by tracing which variable actually holds the literal's result (a
+data-flow question this project avoids everywhere else too) -- the
+same false-positive-over-false-negative tradeoff `sub_stmts` already
+makes for an agent's own range choice, applied consistently.
+`FieldLines` still points at the literal's own location; the drift is
+still caught even though the shown line is not always where the real
+edit happened.
+
+**X1 (`init()` in a different file rewriting a linked var, gin's own
+404 response body) needed one genuinely new, but narrowly-scoped,
+mechanism**: a new `codeindex.Index.FingerprintInitOverrides(varID)`
+scans every file in the var's own package for an `init()` function
+(there is no reliable way to look one up by symbol ID -- Go allows any
+number of `init()` functions per package, even per file, and they all
+share the identical generated ID, so this walks files directly rather
+than through the usual ID-based lookup) and folds every assignment to
+the var found inside one into a combined fingerprint. Deliberately
+scoped to `init()` only, not "any function that might ever write to
+this var" -- that would be unbounded and noisy (an ordinary setter
+called during normal operation is not drift); `init()` is Go's own
+narrow, always-executed-before-anything-else special case, the same
+spirit as matching by name rather than attempting real data-flow or
+`go/types` everywhere else in this package. A new `store.SymbolRef`
+field, `InitFingerprint`, carries it the same way `RefFingerprints`
+does (`link.Fill` populates it for a `var` symbol; `drift.Ack` carries
+it forward; `drift.checkSymbol` compares it whenever nothing else
+already explains drift, the same ordering `ChangedRefs` already uses).
+
+**Tests**, each including an end-to-end `drift` test reproducing the
+exact reported scenario, not just a unit test of the new mechanism in
+isolation: `codeindex`: `TestReferencedSymbolsFindsCrossPackageVar`,
+`TestReferencedSymbolsIgnoresStdlibSelector`,
+`TestFingerprintFieldCatchesLaterReassignment`,
+`TestFingerprintFieldUnaffectedWhenReassignmentUnchanged`,
+`TestFingerprintInitOverridesFindsAssignmentInDifferentFile`,
+`TestFingerprintInitOverridesChangesWithOverrideValue`,
+`TestFingerprintInitOverridesIgnoresUnrelatedInitAssignment`,
+`TestFingerprintInitOverridesRejectsNonVar`. `link`:
+`TestFillPopulatesInitFingerprintForVar`. `drift`:
+`TestCheckSymbolFlagsChangedCrossPackageReference`,
+`TestSubFieldCatchesLaterReassignment`,
+`TestCheckSymbolFlagsChangedInitOverride`. Full suite, `-race`
+included, zero regressions.
+
+**Consequences.** All three of Round 12's "genuinely harder" misses
+are closed. What remains open from that round is unchanged: the
+explain-prompt gap for a *newly*-referenced symbol (X14/X17, still a
+real, separate question -- these fixes extend *what counts as a
+reference*, not *what `--explain`'s own prompt shows about one*), a
+`partial` requirement reading as "drifted" on any edit, the NG-1
+relink hint's noise (held), and the omitted-list grouping suggestion.

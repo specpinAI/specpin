@@ -655,6 +655,21 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index) SymbolReport {
 		case sym.Fingerprint != ref.Fingerprint:
 			state = SymChanged
 		}
+		if state == SymOK && sym.Kind == codeindex.KindVar {
+			// A var's own declared initializer is not necessarily its
+			// effective starting value: an init() function anywhere
+			// in the same package can overwrite it before anything
+			// else runs. Checked whenever nothing else already
+			// explains drift, the same reasoning as ChangedRefs below
+			// -- a real gap field-testing found: a linked var's own
+			// text never changing while a same-package init() quietly
+			// rewrote it was invisible to anything comparing only the
+			// var's own declaration.
+			curInitFP, err := ix.FingerprintInitOverrides(ref.ID)
+			if err != nil || curInitFP != ref.InitFingerprint {
+				state = SymChanged
+			}
+		}
 		var changedRefs []string
 		if state == SymOK {
 			// Only worth checking when nothing else already explains

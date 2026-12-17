@@ -228,3 +228,36 @@ func TestExplainInputNarrowsToSubField(t *testing.T) {
 		t.Fatalf("new code should be only O-1's own field, got %q", in.NewCode)
 	}
 }
+
+// TestSubFieldCatchesLaterReassignment is the real gin case a fourth
+// field-test round found, end to end: New's struct literal sets
+// RedirectTrailingSlash, then a later statement in the same function
+// reassigns it -- the literal's own value never changes, but the
+// field's effective value does, and a requirement linked to it via
+// sub_field must still flag.
+func TestSubFieldCatchesLaterReassignment(t *testing.T) {
+	reqs := []store.Requirement{subFieldReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`
+	src := "package x\n\n" +
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  true,\n\t}\n" +
+		"\tengine.RedirectTrailingSlash = false\n" +
+		"\treturn engine\n}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func New() *Engine {\n"+
+		"\tengine := &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  true,\n\t}\n"+
+		"\tengine.RedirectTrailingSlash = true\n"+ // the override's own value changes
+		"\treturn engine\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqChanged {
+		t.Fatalf("the override's own value changed even though the literal's did not: got %v, want changed", got)
+	}
+}

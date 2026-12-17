@@ -153,6 +153,14 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 					}
 				}
 			}
+			if sym.Kind == codeindex.KindVar {
+				// Same reasoning as SubStmts/SubField above, for a
+				// var's own init() override: carry it forward,
+				// recomputed against wherever the symbol is now.
+				if fp, err := ix.FingerprintInitOverrides(sr.ID); err == nil {
+					newRef.InitFingerprint = fp
+				}
+			}
 			if refs, err := referencedSymbolsFor(ix, sr.ID, newRef.SubField, newRef.SubStmts); err == nil && len(refs) > 0 {
 				// Carry RefFingerprints forward too, recomputed against
 				// wherever the symbol is now -- the same reasoning as

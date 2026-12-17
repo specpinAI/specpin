@@ -4,7 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"specpin.dev/specpin/internal/link"
 	"specpin.dev/specpin/internal/store"
+	"specpin.dev/specpin/internal/testrepo"
 )
 
 var refReqs = []store.Requirement{
@@ -248,5 +250,109 @@ func TestAckPreservesSubFieldReferenceScope(t *testing.T) {
 	}
 	if got := reqByID(t, rep, "O-2").State; got != ReqChanged {
 		t.Fatalf("O-2 still reads MaxUpload: got %v, want changed", got)
+	}
+}
+
+// TestCheckSymbolFlagsChangedCrossPackageReference is the real gin
+// case a fourth field-test round found (binding.JSON swapped for a
+// different implementation): a requirement linked to a function whose
+// only connection to the actual behavior is a package-qualified bare
+// reference into a *different* package (same repository) must still
+// notice when that package-level var's own value changes, even though
+// the linked function's own text never does.
+func TestCheckSymbolFlagsChangedCrossPackageReference(t *testing.T) {
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("go.mod", "module x\n\ngo 1.22\n")
+	r.Write("binding/binding.go", "package binding\n\n"+
+		"type Binding interface{ Bind() bool }\n\n"+
+		"type jsonBinding struct{}\n"+
+		"func (jsonBinding) Bind() bool { return true }\n\n"+
+		"var JSON Binding = jsonBinding{}\n")
+	r.Write("gin.go", "package x\n\n"+
+		"import \"x/binding\"\n\n"+
+		"func ShouldBindJSON() bool {\n\treturn binding.JSON.Bind()\n}\n")
+	commit := r.Commit("first")
+
+	st, _, err := store.Init(r.Dir, store.AgentConfig{Name: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "JSON binding validates the request.", Quote: "JSON binding validates the request."},
+	}
+	approveDocVersion(t, st, "doc", 1, reqs, commit)
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.ShouldBindJSON","role":"implements"}]}]}`
+	res, err := link.Link(st, "doc", func(string) (string, error) { return reply, nil }, "fake", commit, link.Options{}, t0)
+	if err != nil {
+		t.Fatalf("link: %v %v", err, res.Problems)
+	}
+	if _, err := link.ApproveLinks(st, "doc", false, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Swap JSON's own implementation for one that skips validation --
+	// ShouldBindJSON's own text never changes.
+	r.Write("binding/binding.go", "package binding\n\n"+
+		"type Binding interface{ Bind() bool }\n\n"+
+		"type jsonBinding struct{}\n"+
+		"func (jsonBinding) Bind() bool { return true }\n\n"+
+		"type looseBinding struct{}\n"+
+		"func (looseBinding) Bind() bool { return false }\n\n"+
+		"var JSON Binding = looseBinding{}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqChanged {
+		t.Fatalf("got %v, want changed (binding.JSON's own value changed)", req.State)
+	}
+	if got := req.Symbols[0].ChangedRefs; len(got) != 1 || got[0] != "x/binding.JSON" {
+		t.Fatalf("got ChangedRefs %+v, want [x/binding.JSON]", got)
+	}
+}
+
+// TestCheckSymbolFlagsChangedInitOverride is the real gin case a
+// fourth field-test round found, end to end: a 404 response body var
+// is declared once and linked directly; a new file's init() function
+// later rewrites it. The var's own declaration never changes, but a
+// requirement linked to it must still flag when the override's own
+// value changes.
+func TestCheckSymbolFlagsChangedInitOverride(t *testing.T) {
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("go.mod", "module x\n\ngo 1.22\n")
+	r.Write("body.go", "package x\n\nvar NotFoundBody = []byte(\"404 not found\")\n")
+	commit := r.Commit("first")
+
+	st, _, err := store.Init(r.Dir, store.AgentConfig{Name: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A 404 response has a fixed body.", Quote: "A 404 response has a fixed body."},
+	}
+	approveDocVersion(t, st, "doc", 1, reqs, commit)
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.NotFoundBody","role":"implements"}]}]}`
+	res, err := link.Link(st, "doc", func(string) (string, error) { return reply, nil }, "fake", commit, link.Options{}, t0)
+	if err != nil {
+		t.Fatalf("link: %v %v", err, res.Problems)
+	}
+	if _, err := link.ApproveLinks(st, "doc", false, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// A new file's init() rewrites the var -- NotFoundBody's own
+	// declaration is untouched.
+	r.Write("extra.go", "package x\n\nfunc init() {\n\tNotFoundBody = []byte(\"rewritten\")\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqChanged {
+		t.Fatalf("got %v, want changed (a new init() now overrides NotFoundBody)", got)
 	}
 }

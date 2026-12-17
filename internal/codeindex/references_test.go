@@ -350,3 +350,59 @@ func TestReferencedSymbolsInRangeOnlyLooksAtThoseStatements(t *testing.T) {
 		t.Fatalf("statement 2 references MaxUpload, want exactly [x.MaxUpload], got %+v", refs2)
 	}
 }
+
+// TestReferencedSymbolsFindsCrossPackageVar is the real gap a fourth
+// gin field-test round found (binding.JSON swapped for a different
+// implementation): a package-qualified bare reference (pkg.Name) to
+// another package's own exported const/var/func, in the *same*
+// repository (never a stdlib or third-party import -- those are
+// never indexed at all, so they can never match by accident), now
+// resolves by exact import-path + name, no go/types involved.
+func TestReferencedSymbolsFindsCrossPackageVar(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"binding/binding.go": "package binding\n\n" +
+			"type Binding interface{ Bind() bool }\n\n" +
+			"type jsonBinding struct{}\n" +
+			"func (jsonBinding) Bind() bool { return true }\n\n" +
+			"var JSON Binding = jsonBinding{}\n",
+		"gin.go": "package x\n\n" +
+			"import \"x/binding\"\n\n" +
+			"func ShouldBindJSON() bool {\n\treturn binding.JSON.Bind()\n}\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := ix.ReferencedSymbols("x.ShouldBindJSON")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].ID != "x/binding.JSON" {
+		t.Fatalf("want exactly [x/binding.JSON], got %+v", refs)
+	}
+}
+
+// TestReferencedSymbolsIgnoresStdlibSelector checks that a stdlib (or
+// any non-indexed) import's own selector still never matches anything
+// -- it simply isn't in ix at all, so the lookup fails closed.
+func TestReferencedSymbolsIgnoresStdlibSelector(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"import \"strings\"\n\n" +
+			"var New = 5\n\n" +
+			"func F() string {\n\treturn strings.ToUpper(\"hi\")\n}\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := ix.ReferencedSymbols("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("want no references (strings.ToUpper is never indexed), got %+v", refs)
+	}
+}

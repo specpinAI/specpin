@@ -225,6 +225,17 @@ func Fill(items []store.LinkItem, ix *codeindex.Index) ([]store.LinkItem, []stri
 						}
 					}
 				}
+				if sym.Kind == codeindex.KindVar {
+					// Only a var can be reassigned by an init()
+					// function at all; a const/func/method/type never
+					// needs this. Errors or returns "" here for the
+					// ordinary case (nothing overrides it), never a
+					// degraded one, so unlike a bad SubField this is
+					// never worth a note.
+					if fp, err := ix.FingerprintInitOverrides(s.ID); err == nil {
+						ref.InitFingerprint = fp
+					}
+				}
 			}
 			if refs, err := referencedSymbolsFor(ix, ref); err == nil && len(refs) > 0 {
 				// A const/var/type ref, or a func/method that references
