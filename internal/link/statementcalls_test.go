@@ -180,6 +180,31 @@ func TestFillAutoNarrowsWholeSymbolLinkByCallArgumentName(t *testing.T) {
 	}
 }
 
+// TestFillAutoNarrowsWholeSymbolLinkWhenTwoArgumentNamesShareOneStatement
+// is the real gin case (G49): the requirement names BOTH Logger and
+// Recovery, the two argument names Use(Logger(), Recovery()) collects
+// for the SAME statement -- before this, scoring by name saw Logger
+// and Recovery as two equally-scored, genuinely different candidates
+// and rejected the match as an unresolvable tie, leaving Default a
+// whole-symbol link that flagged on any edit to it at all, not just
+// the one statement the requirement actually concerns.
+func TestFillAutoNarrowsWholeSymbolLinkWhenTwoArgumentNamesShareOneStatement(t *testing.T) {
+	ix := defaultWithMiddlewareIndex(t)
+	items := []store.LinkItem{
+		{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.Default", Role: store.Implements},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "Default installs the Logger and Recovery middleware.", Quote: "Default installs the Logger and Recovery middleware."},
+	}
+	filled, _ := Fill(items, reqs, ix)
+	got := filled[0].Symbols[0]
+	if got.SubStmts == nil || *got.SubStmts != [2]int{2, 2} {
+		t.Fatalf("want auto-narrowed to statement 2 (both Logger and Recovery name the same statement), got SubStmts %+v", got.SubStmts)
+	}
+}
+
 // handleRequestFixture builds an index mimicking the real gin shape
 // behind the G48 regression (HARDER6): one function (handleRequest)
 // with three behaviorally distinct statements, plus two unrelated

@@ -264,17 +264,31 @@ testing find.
 
 `sub_stmts` does not have to come from the agent either, one level up:
 when NEITHER `sub_stmts` nor `sub_field` is given at all and the
-linked function's own body makes more than one call, the same scoring
-narrows the whole-symbol link down to one statement -- by that
-statement's own call name (gin's own `Default`, calling both `New()`
-and `engine.Use(...)`), or by one of that call's own ARGUMENT names
-when the requirement names those instead (`engine.Use(Logger(),
-Recovery())`, a "default middleware" requirement naming `Logger`, not
-`Use` -- a real field-testing find). A name used by more than one
-statement in the same function is excluded as ambiguous before
-scoring even starts. A real field-testing find: a whole-function link
-on a constructor like `New` or `Default` flagged on any edit to it at
-all, not just the one statement the requirement actually concerns.
+linked function's own body makes more than one call,
+`bestMatchingStatement` narrows the whole-symbol link down to one
+statement -- by that statement's own call name (gin's own `Default`,
+calling both `New()` and `engine.Use(...)`), or by one of that call's
+own ARGUMENT names when the requirement names those instead
+(`engine.Use(Logger(), Recovery())`, a "default middleware"
+requirement naming `Logger`, not `Use` -- a real field-testing find).
+A name used by more than one *statement* in the same function is
+excluded as ambiguous before scoring even starts
+(`StatementCallNames`'s own job); a real field-testing find: a
+whole-function link on a constructor like `New` or `Default` flagged
+on any edit to it at all, not just the one statement the requirement
+actually concerns.
+
+(G49) Scoring is by the statement's own POSITION, not by the matched
+NAME: `engine.Use(Logger(), Recovery())` collects two argument names,
+Logger and Recovery, both naming that SAME one statement. A
+requirement mentioning both is not an ambiguous answer -- scoring by
+name alone used to see two equally-scored, genuinely different
+candidates and reject the narrow outright, a real field-testing miss
+(gin's own "default middleware" requirement names both the Logger and
+Recovery middleware, so `Default` stayed a whole-symbol link,
+flagging on any edit at all). `bestMatchingStatement` takes the best
+score among however many of a position's own names qualify, and only
+rejects when two DIFFERENT positions genuinely tie.
 
 A linked function's own fingerprint mismatch can also mean something
 other than "changed": when its current body is exactly one statement

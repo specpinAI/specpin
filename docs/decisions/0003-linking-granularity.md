@@ -2249,3 +2249,59 @@ different duplicate than G47's own `ValueTypeMethods` case, not yet
 deduped). A fresh gin run against this fix (and against G44-G47) would
 settle what, if anything, of the report's "unchanged" list is still
 actually open.
+
+## Round 23: O-1's own "Use" narrowing, traced and fixed (G49)
+
+The user asked directly to fix "O-1/O-2 not narrowing to the Use
+statement," naming Round 22's own open item ("I expected G40's
+call-argument matching to narrow O-1 to the Use(Logger(), Recovery())
+statement. It didn't, and I didn't trace why").
+
+**Root cause, traced.** `Default`'s own body (`debugPrintWARNINGDefault();
+engine := New(); engine.Use(Logger(), Recovery()); return engine`)
+gives `StatementCallNames` five candidate names:
+`debugPrintWARNINGDefault` (statement 1), `New` (statement 2, the
+assignment's own call), and `Use`/`Logger`/`Recovery` (all three on
+statement 3 -- `Use` as the call itself, `Logger`/`Recovery` as its
+own call arguments). Gin's own "default middleware" requirement names
+BOTH `Logger` and `Recovery`, not just one -- both score an identical,
+fully-qualifying ratio. The old `bestMatchingName` picked the best-
+scoring NAME among all candidates: seeing `Logger` and `Recovery` as
+two equally-scored but genuinely DIFFERENT names, it reported a tie
+and refused to narrow at all, even though both names point at the
+exact same statement -- an illusory ambiguity, not a real one.
+
+**Work.** The scoring itself (`nameMatchScore`, G48's own ratio +
+idf-specificity rule) is now a standalone function, shared by two
+callers. `bestMatchingName` keeps its original unique-NAME-winner
+contract, for `sub_field` auto-narrowing (G35), where two different
+field names genuinely are two different answers. A new
+`bestMatchingStatement(ix, names map[string]int, text string) (pos
+int, ok bool)` is the whole-function auto-narrowing's (G38/G40) own
+counterpart: it groups `StatementCallNames`' own name→position map by
+POSITION, takes the best score among however many of a position's own
+names qualify, and only rejects on a tie between two DIFFERENT
+positions -- never between two names that happen to share one. The
+`Fill` call site now calls `bestMatchingStatement` directly instead of
+collecting `callNames` and looking the winning name's position back
+up.
+
+**Tests.**
+`TestFillAutoNarrowsWholeSymbolLinkWhenTwoArgumentNamesShareOneStatement`
+(`link`, end to end, the exact gin shape: a requirement naming both
+`Logger` and `Recovery`) -- confirmed, via a temporary revert, that it
+fails with the exact reported symptom (`SubStmts <nil>`, the
+whole-symbol link never narrows) without the fix.
+
+Full suite and `-race` green, zero regressions, including every
+existing `bestMatchingName`/G35/G38/G40/G48 test.
+
+**Consequences.** O-1 is fixed. O-2 is a different problem, not this
+one: gin's real `New()` builds its `Engine` directly from a struct
+literal and never calls `Use` at all -- there is no "Use statement"
+for O-2 to narrow to. O-2's own gap ("no middleware attached" naming
+no field or call by name) is the already-documented, still-open O-2
+item (Round 20): it needs either a link-prompt change or a
+field-absence mechanism this round does not attempt, since forcing a
+narrow onto `New()` via an unrelated statement would be exactly the
+kind of guess this project's own narrowing rules are built to avoid.

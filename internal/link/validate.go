@@ -303,12 +303,7 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 					// one statement the requirement actually concerns.
 					if names, err := ix.StatementCallNames(s.ID); err == nil && len(names) > 1 {
 						if req, ok := reqByID[item.Req]; ok {
-							var callNames []string
-							for name := range names {
-								callNames = append(callNames, name)
-							}
-							if name, ok := bestMatchingName(ix, callNames, req.Text+" "+req.Quote); ok {
-								pos := names[name]
+							if pos, ok := bestMatchingStatement(ix, names, req.Text+" "+req.Quote); ok {
 								if fp, err := ix.FingerprintRange(s.ID, pos, pos); err == nil {
 									ref.SubStmts = &[2]int{pos, pos}
 									ref.SubFingerprint = fp
@@ -439,6 +434,42 @@ const nameMatchMinRatio = 2.0 / 3.0
 // word happens to be common to both sides.
 const nameMatchMinWordIDF = 1
 
+// nameMatchScore scores name against text the way bestMatchingName's
+// own loop does -- the share of name's own non-stopword camelCase
+// words present somewhere in text, case-insensitive -- and reports
+// whether name qualifies at all: ratio at least nameMatchMinRatio,
+// and at least one matched word clearing nameMatchMinWordIDF (G48).
+// ok=false means ratio is meaningless and must not be compared.
+// Shared by bestMatchingName (unique-NAME winner) and
+// bestMatchingStatement (unique-POSITION winner, G49) so both apply
+// the exact same per-name rule without duplicating it.
+func nameMatchScore(ix *codeindex.Index, name, text string) (ratio float64, ok bool) {
+	lower := strings.ToLower(text)
+	words := splitCamelWords(name)
+	total, matched := 0, 0
+	specific := false
+	for _, w := range words {
+		if nameMatchStopwords[w] {
+			continue
+		}
+		total++
+		if strings.Contains(lower, w) {
+			matched++
+			if ix.IDF(w) > nameMatchMinWordIDF {
+				specific = true
+			}
+		}
+	}
+	if total == 0 || !specific {
+		return 0, false
+	}
+	ratio = float64(matched) / float64(total)
+	if ratio < nameMatchMinRatio {
+		return 0, false
+	}
+	return ratio, true
+}
+
 // bestMatchingName returns the name in names whose own camelCase
 // words (skipping nameMatchStopwords) have the single HIGHEST share
 // appearing somewhere in text, case-insensitive -- but only when that
@@ -448,35 +479,15 @@ const nameMatchMinWordIDF = 1
 // non-stopword words at all, or whose only matched words are all at
 // idf's own floor, never qualifies. Ties for the top share, or
 // nothing clearing the minimum, both report ok=false: narrowing to
-// the wrong name (a struct field, or a statement's own call name)
-// would silently stop tracking the real one, a false negative, so
-// this only ever acts when there is one unambiguous answer, never a
-// guess among several.
+// the wrong name (a struct field) would silently stop tracking the
+// real one, a false negative, so this only ever acts when there is
+// one unambiguous answer, never a guess among several.
 func bestMatchingName(ix *codeindex.Index, names []string, text string) (name string, ok bool) {
-	lower := strings.ToLower(text)
 	bestRatio := -1.0
 	tie := false
 	for _, f := range names {
-		words := splitCamelWords(f)
-		total, matched := 0, 0
-		specific := false
-		for _, w := range words {
-			if nameMatchStopwords[w] {
-				continue
-			}
-			total++
-			if strings.Contains(lower, w) {
-				matched++
-				if ix.IDF(w) > nameMatchMinWordIDF {
-					specific = true
-				}
-			}
-		}
-		if total == 0 || !specific {
-			continue
-		}
-		ratio := float64(matched) / float64(total)
-		if ratio < nameMatchMinRatio {
+		ratio, qualifies := nameMatchScore(ix, f, text)
+		if !qualifies {
 			continue
 		}
 		switch {
@@ -490,6 +501,53 @@ func bestMatchingName(ix *codeindex.Index, names []string, text string) (name st
 		return "", false
 	}
 	return name, true
+}
+
+// bestMatchingStatement is bestMatchingName's own statement-narrowing
+// counterpart (G49): names maps each of StatementCallNames' own call/
+// argument names to the one statement position it appears on, and
+// more than one such name can legitimately name the SAME statement --
+// `engine.Use(Logger(), Recovery())` has two argument names, Logger
+// and Recovery, both on the one statement that installs them. A
+// requirement naming BOTH is not an ambiguous answer, it is the same
+// one statement named twice over; scoring by NAME the way
+// bestMatchingName does would see Logger and Recovery as two equally-
+// scored, genuinely different candidates and reject the match as a
+// tie, a real field-testing miss (gin's own "default middleware"
+// requirement, naming both Logger and Recovery, left Default a
+// whole-symbol link with neither ever auto-narrowed).
+//
+// Each name is scored the same way bestMatchingName's own loop does
+// (nameMatchScore); a position's own score is the BEST among however
+// many of its own names qualify. The single highest-scoring position
+// wins, as long as it is strictly ahead of every OTHER position's own
+// best score -- two genuinely different statements tying is still
+// never guessed at.
+func bestMatchingStatement(ix *codeindex.Index, names map[string]int, text string) (pos int, ok bool) {
+	bestByPos := map[int]float64{}
+	for name, p := range names {
+		ratio, qualifies := nameMatchScore(ix, name, text)
+		if !qualifies {
+			continue
+		}
+		if ratio > bestByPos[p] {
+			bestByPos[p] = ratio
+		}
+	}
+	bestRatio := -1.0
+	tie := false
+	for p, ratio := range bestByPos {
+		switch {
+		case ratio > bestRatio:
+			bestRatio, pos, tie = ratio, p, false
+		case ratio == bestRatio:
+			tie = true
+		}
+	}
+	if bestRatio < 0 || tie {
+		return 0, false
+	}
+	return pos, true
 }
 
 // fieldValueMatchMinLen is the shortest value bestMatchingFieldByValue
