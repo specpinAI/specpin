@@ -146,13 +146,21 @@ type ReqReport struct {
 	// requirement and it has neither been acked since nor reverted to
 	// ok on its own (D7). nil otherwise.
 	FixRequestedAt *time.Time `json:"fix_requested_at,omitempty"`
-	// RelinkHint is true for a ReqNotImplemented requirement when a
-	// file a sibling requirement in the same doc is linked to has
-	// changed since this doc's link set was approved -- a
-	// not_implemented requirement has no symbols of its own to notice
-	// drift with, so nothing flags it when the gap gets closed; this
-	// is the closest available signal that nearby code moved on and a
-	// relink might be worth checking. Never set for any other state.
+	// RelinkHint is true for a ReqNotImplemented requirement when
+	// either (a) a sibling requirement's own linked symbol, in a file
+	// that changed since this doc's link set was approved, shares a
+	// real (idf-weighted) word with this requirement's own text
+	// (codeindex.SymbolRelevance), or (b) a new, uncovered symbol
+	// (DocReport.Omitted) does -- a not_implemented requirement has no
+	// symbols of its own to notice drift with, so nothing flags it
+	// when the gap gets closed; this is the closest available signal
+	// that nearby or brand-new code moved on and a relink might be
+	// worth checking. (b) alone covers the case nothing had ever
+	// linked to at all (a new init() rewriting a 404 body, G46); (a)
+	// alone used to fire on ANY sibling file changing regardless of
+	// relevance, which a real field test found fired on 13 of 18
+	// scenarios -- common enough that a person learns to ignore it.
+	// Never set for any other state.
 	RelinkHint bool `json:"relink_hint,omitempty"`
 }
 
@@ -289,9 +297,10 @@ func Verify(st *store.Store, root string) (*Report, error) {
 }
 
 // fillBlame fills each changed/moved/missing symbol's commits, and
-// sets RelinkHint on any not_implemented requirement in dr when a
-// sibling requirement's linked file has changed since this doc's link
-// set was approved.
+// sets RelinkHint on any not_implemented requirement in dr whose own
+// text shares a real word with a sibling's changed symbol or a new,
+// uncovered one (relinkHintFromChangedSiblingSymbol,
+// relinkHintFromOmittedSymbol).
 func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index) error {
 	d, err := st.Doc(dr.Doc)
 	if err != nil {
@@ -316,7 +325,6 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 		dr.BlameUnavailable = "the approved commit is not in this repository's history (a shallow checkout?); fetch more history to see blame, the relink hint and the new-code check"
 		return nil
 	}
-	linkedFiles := map[string]bool{}
 	hasNotImplemented := false
 	for ri := range dr.Requirements {
 		req := &dr.Requirements[ri]
@@ -325,9 +333,6 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 		}
 		for si := range req.Symbols {
 			sym := &req.Symbols[si]
-			if sym.File != "" {
-				linkedFiles[sym.File] = true
-			}
 			if sym.State == SymOK || sym.File == "" {
 				continue
 			}
@@ -385,27 +390,73 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 		}
 	}
 
-	if hasNotImplemented && len(linkedFiles) > 0 {
-		changed, err := gitx.ChangedFiles(root, ls.Commit, "HEAD")
+	if hasNotImplemented {
+		changedFiles, err := gitx.ChangedFiles(root, ls.Commit, "HEAD")
 		if err != nil {
 			return err
 		}
-		anyLinkedFileChanged := false
-		for _, f := range changed {
-			if linkedFiles[f] {
-				anyLinkedFileChanged = true
-				break
-			}
+		changed := map[string]bool{}
+		for _, f := range changedFiles {
+			changed[f] = true
 		}
-		if anyLinkedFileChanged {
-			for ri := range dr.Requirements {
-				if dr.Requirements[ri].State == ReqNotImplemented {
-					dr.Requirements[ri].RelinkHint = true
-				}
+		for ri := range dr.Requirements {
+			req := &dr.Requirements[ri]
+			if req.State != ReqNotImplemented {
+				continue
+			}
+			if relinkHintFromChangedSiblingSymbol(ix, req.Text, dr.Requirements, changed) ||
+				relinkHintFromOmittedSymbol(ix, req.Text, dr.Omitted) {
+				req.RelinkHint = true
 			}
 		}
 	}
 	return nil
+}
+
+// relinkHintFromChangedSiblingSymbol reports whether any OTHER
+// requirement's own linked symbol, in a file that changed since this
+// doc's link set was approved, shares a real (idf-weighted) word
+// (codeindex.SymbolRelevance) with reqText -- the narrower replacement
+// (G46) for the old "any linked file in the doc changed" blanket
+// check, which fired the hint on every not_implemented requirement at
+// once regardless of whether the changed code had anything to do with
+// any one of them, 13 of 18 scenarios in a real field test.
+func relinkHintFromChangedSiblingSymbol(ix *codeindex.Index, reqText string, siblings []ReqReport, changed map[string]bool) bool {
+	for _, sib := range siblings {
+		for _, sym := range sib.Symbols {
+			if !changed[sym.File] {
+				continue
+			}
+			cur, ok := ix.Lookup(sym.ID)
+			if !ok {
+				continue
+			}
+			if codeindex.SymbolRelevance(ix, cur, reqText) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// relinkHintFromOmittedSymbol reports whether any new, uncovered
+// symbol (DocReport.Omitted) shares a real word with reqText -- the
+// other half of a real field-testing miss (G46): a not_implemented
+// requirement's gap closed by brand-new code that nothing links to at
+// all (a new init() rewriting a 404 body) got no hint, since the old
+// check only ever looked at files a sibling requirement had already
+// linked to.
+func relinkHintFromOmittedSymbol(ix *codeindex.Index, reqText string, omitted []OmittedSymbol) bool {
+	for _, o := range omitted {
+		sym, ok := ix.Lookup(o.ID)
+		if !ok {
+			continue
+		}
+		if codeindex.SymbolRelevance(ix, sym, reqText) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // Check compares every doc's approved link set against ix, the current

@@ -30,11 +30,11 @@ func TestRelinkHintSuggestsRelinkNotOnlyChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	setAgentReply(t, repo, `{"requirements":[
-		{"id":"O-1","kind":"outcome","text":"A thing is checked.","quote":"A thing is checked."},
-		{"id":"O-2","kind":"outcome","text":"Another thing is checked.","quote":"Another thing is checked."}
+		{"id":"O-1","kind":"outcome","text":"Check returns the correct result.","quote":"Check returns the correct result."},
+		{"id":"O-2","kind":"outcome","text":"Check should also run in another case.","quote":"Check should also run in another case."}
 	]}`)
 	doc := filepath.Join(t.TempDir(), "doc.md")
-	if err := os.WriteFile(doc, []byte("# Doc\n\n- A thing is checked.\n- Another thing is checked.\n"), 0o644); err != nil {
+	if err := os.WriteFile(doc, []byte("# Doc\n\n- Check returns the correct result.\n- Check should also run in another case.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	mustRun(t, "import", doc)

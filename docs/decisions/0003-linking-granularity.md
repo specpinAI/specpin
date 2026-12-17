@@ -2035,3 +2035,67 @@ fixture needed);
 confirmed, via a temporary revert, that the `drift` tests fail to
 compile and the two behavioral `cmd/specpin` tests fail with the exact
 old symptom (exit 3 regardless, or an undefined flag) without the fix.
+
+**G46. The relink hint fired on almost every verify, and missed the
+one case it most needed to catch.** Two matched findings from the
+same report, both about the same signal. Over-firing: the hint used
+to fire for EVERY `not_implemented` requirement in a doc the moment
+ANY sibling's linked file changed at all, with no check that the
+change had anything to do with that particular requirement -- a real
+field test found this fired on 13 of 18 scenarios, common enough that
+a person learns to ignore it outright. Under-firing: with agent-view
+links, a gap closed entirely by brand-new code nothing had ever
+linked to (an `init()` rewriting a 404 body) got no hint at all,
+since the old check only ever looked at files a sibling requirement
+had already linked to -- new, unlinked code was invisible to it by
+construction.
+
+**Work.** The old per-doc "any linked file changed" boolean is gone.
+`fillBlame` now checks each `not_implemented` requirement
+individually against two new functions, either of which sets
+`RelinkHint`: `relinkHintFromChangedSiblingSymbol` walks every sibling
+requirement's own linked symbols, and for one in a file that changed,
+re-looks it up in the current index and scores it
+(`codeindex.SymbolRelevance`, G44's own scorer) against the
+not_implemented requirement's text -- a real (idf-weighted) shared
+word, not just "a file changed," is now required.
+`relinkHintFromOmittedSymbol` does the same against every symbol in
+`DocReport.Omitted` (already computed earlier in `checkDoc`, before
+`fillBlame` runs) -- the fix for the under-firing case, since an
+omitted symbol by definition includes code nothing links to at all.
+The now-unused `linkedFiles` aggregate map (nothing read it once both
+new functions walk `dr.Requirements`/`dr.Omitted` directly) was
+removed along with the old boolean.
+
+Three existing fixture requirement texts ("A thing is checked." /
+"Another thing is checked.") shared no real word with their own
+linked symbol (`Check`) at all under the new, stricter rule -- they
+happened to pass before only because the old check never looked at
+word overlap in the first place. Reworded to literally mention `Check`
+in both, which doubled as fixing an unrelated M7 batching pitfall this
+file hadn't hit before: once one requirement's text became more
+relevant to package `x` than the other, `batchRequirements` split them
+into separate batches, which this file's single fixed-reply `setup()`
+cannot handle (the same pitfall G39's own test-writing hit).
+
+**Tests.** `TestRelinkHintWhenSiblingFileChanges`,
+`TestNoRelinkHintWhenNoSiblingFileChanges`,
+`TestNoRelinkHintWhenUnrelatedFileChanges` (existing, reworded for the
+stricter rule), plus two new:
+`TestNoRelinkHintWhenChangedSiblingSymbolSharesNoWords` (the
+over-firing fix -- a sibling file change with zero word overlap no
+longer hints) and
+`TestRelinkHintFromOmittedSymbolMatchingNotImplementedText` (the
+under-firing fix -- brand-new, entirely unlinked code that matches the
+gap's own text now hints) (`drift`); `TestRelinkHintSuggestsRelinkNotOnlyChanged`
+(`cmd/specpin`, reworded, end to end) -- confirmed, via a temporary
+revert, that the two new tests fail with the exact old symptom
+(hinted when it shouldn't, didn't hint when it should).
+
+G44-G46 all verified against the full suite, `-race` included, zero
+regressions. **Consequences.** Four of the six non-false-alarm
+findings from the ninth gin round are now closed (H9, the exit-code
+gap, both relink-hint directions). What remains: explain-prompt noise
+(duplicate blocks, unlabeled single-line excerpts, a skipped middle
+function in a call chain) -- presentation-only, not a correctness
+finding, next.

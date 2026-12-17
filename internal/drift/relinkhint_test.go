@@ -6,9 +6,15 @@ import (
 	"specpin.dev/specpin/internal/store"
 )
 
+// Both texts literally mention Check (not just "checked"), so both
+// score relevant to the same package and land in the same link batch
+// -- a real test-fixture pitfall (M7's batchRequirements splits
+// requirements with different relevance scores into separate
+// batches, which this file's single fixed-reply setup() cannot
+// handle).
 var relinkHintReqs = []store.Requirement{
-	{ID: "O-1", Kind: "outcome", Text: "A thing is checked.", Quote: "A thing is checked."},
-	{ID: "O-2", Kind: "outcome", Text: "Another thing is checked.", Quote: "Another thing is checked."},
+	{ID: "O-1", Kind: "outcome", Text: "Check returns the correct result.", Quote: "Check returns the correct result."},
+	{ID: "O-2", Kind: "outcome", Text: "Check should also run in another case.", Quote: "Check should also run in another case."},
 }
 
 const relinkHintReply = `{"items":[
@@ -20,8 +26,9 @@ const relinkHintReply = `{"items":[
 // a not_implemented requirement has no symbols of its own to notice
 // drift with, so when its gap actually gets closed, nothing flags it
 // on its own -- RelinkHint is the closest available signal (a
-// sibling requirement's linked file changed since this doc's link set
-// was approved).
+// sibling requirement's linked symbol, in a file that changed since
+// this doc's link set was approved, shares a real word -- "check" --
+// with O-2's own text).
 func TestRelinkHintWhenSiblingFileChanges(t *testing.T) {
 	st, r, _ := setup(t, "package x\n\nfunc Check() bool { return true }\n", relinkHintReqs, relinkHintReply)
 
@@ -67,5 +74,65 @@ func TestNoRelinkHintWhenUnrelatedFileChanges(t *testing.T) {
 	}
 	if o2 := reqByID(t, rep, "O-2"); o2.RelinkHint {
 		t.Fatalf("an unrelated file changing should not set a relink hint, got %+v", o2)
+	}
+}
+
+// TestNoRelinkHintWhenChangedSiblingSymbolSharesNoWords is G46's own
+// over-firing fix: the old check fired on EVERY not_implemented
+// requirement the moment ANY sibling's linked file changed, regardless
+// of relevance -- 13 of 18 scenarios in a real field test, common
+// enough that a person learns to ignore it. A sibling file changing is
+// no longer enough on its own; the changed symbol's own name,
+// signature and doc words must share a real word with the
+// not_implemented requirement's own text.
+func TestNoRelinkHintWhenChangedSiblingSymbolSharesNoWords(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A thing is validated.", Quote: "A thing is validated."},
+		{ID: "O-2", Kind: "outcome", Text: "Rate limiting is enforced.", Quote: "Rate limiting is enforced."},
+	}
+	reply := `{"items":[
+		{"req":"O-1","status":"implemented","how":"Validates it.","symbols":[{"id":"x.Validate","role":"implements"}]},
+		{"req":"O-2","status":"not_implemented","how":"Nothing rate limits anything.","symbols":[]}
+	]}`
+	st, r, _ := setup(t, "package x\n\nfunc Validate() bool { return true }\n", reqs, reply)
+
+	r.Write("f.go", "package x\n\nfunc Validate() bool { return false }\n")
+	r.Commit("change Validate")
+
+	rep, err := Verify(st, r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o2 := reqByID(t, rep, "O-2"); o2.RelinkHint {
+		t.Fatalf("Validate changing shares no real word with rate limiting -- want no hint, got %+v", o2)
+	}
+}
+
+// TestRelinkHintFromOmittedSymbolMatchingNotImplementedText is G46's
+// other half, the real under-firing miss: brand-new code that nothing
+// links to AT ALL (not even a sibling) can still close a
+// not_implemented requirement's gap -- the old check only ever looked
+// at files a sibling requirement had already linked to, so this case
+// got no hint at all.
+func TestRelinkHintFromOmittedSymbolMatchingNotImplementedText(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A thing is validated.", Quote: "A thing is validated."},
+		{ID: "O-2", Kind: "outcome", Text: "Rate limiting is enforced.", Quote: "Rate limiting is enforced."},
+	}
+	reply := `{"items":[
+		{"req":"O-1","status":"implemented","how":"Validates it.","symbols":[{"id":"x.Validate","role":"implements"}]},
+		{"req":"O-2","status":"not_implemented","how":"Nothing rate limits anything.","symbols":[]}
+	]}`
+	st, r, _ := setup(t, "package x\n\nfunc Validate() bool { return true }\n", reqs, reply)
+
+	r.Write("limiter.go", "package x\n\nfunc RateLimit() bool {\n\tlimit := 10\n\treturn limit > 0\n}\n")
+	r.Commit("add a rate limiter")
+
+	rep, err := Verify(st, r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o2 := reqByID(t, rep, "O-2"); !o2.RelinkHint {
+		t.Fatalf("a new, uncovered RateLimit should hint at O-2's own gap, got %+v", o2)
 	}
 }

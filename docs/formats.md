@@ -552,18 +552,28 @@ not 10") is written down; unlike `explanation`, which only exists for
 the link as made and can go stale the moment the code changes again.
 
 `relink_hint` is `true` only for a `not_implemented` requirement, when
-a file any sibling requirement in the same doc is linked to has changed
-since the doc's own link set was approved. A `not_implemented`
-requirement has no symbols of its own to notice drift with (that is
-the whole reason it needs a human to relink it in the first place), so
-nothing flags it on its own the moment the gap actually gets closed;
-this is the closest available signal that nearby code moved on and a
-relink (`specpin relink <doc> <ID>`) might turn up something new --
-not `specpin link <doc> --only changed`, which relinks only
-requirements whose own *text* changed; a not_implemented requirement's
-text is unchanged by definition, so that command would link nothing
-for it. It is not a guarantee the gap is closed, only a hint worth
-checking.
+either (a) a sibling requirement's own linked symbol, in a file that
+changed since the doc's link set was approved, shares a real word
+(idf-weighted, `codeindex.SymbolRelevance`) with this requirement's
+own text, or (b) a new, uncovered symbol (`omitted`, same doc) does.
+A `not_implemented` requirement has no symbols of its own to notice
+drift with (that is the whole reason it needs a human to relink it in
+the first place), so nothing flags it on its own the moment the gap
+actually gets closed; this is the closest available signal that
+nearby or brand-new code moved on and a relink
+(`specpin relink <doc> <ID>`) might turn up something new -- not
+`specpin link <doc> --only changed`, which relinks only requirements
+whose own *text* changed; a not_implemented requirement's text is
+unchanged by definition, so that command would link nothing for it.
+It is not a guarantee the gap is closed, only a hint worth checking.
+
+(G46) Before this, (a) fired on ANY sibling file changing at all,
+regardless of whether the change had anything to do with the
+not_implemented requirement -- a real field test found this fired on
+13 of 18 scenarios, common enough that a person learns to ignore it --
+and (b) did not exist at all, so a gap closed entirely by brand-new
+code nothing had ever linked to (an `init()` rewriting a 404 body)
+got no hint whatsoever.
 
 A doc's `blame_unavailable`, when present, means its approved link
 set's commit is not reachable in this repository's history at all --
