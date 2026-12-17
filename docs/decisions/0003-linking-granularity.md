@@ -2387,12 +2387,75 @@ existing `bestMatchingName`/G35/G38/G40/G48/G49 test (the idf-corpus
 interaction above was the one real risk, verified rather than
 assumed).
 
-**Consequences.** FR-5 is fixed. Per [[feedback-real-world-field-
-testing]]'s own standing rule, this was checked against gin's real
-shape directly (`New`'s own real body, reasoned through field by
-field) rather than only against a synthetic fixture, since gin is the
-standing regression baseline. What remains open: O-2's own narrowing
-(unaffected by this fix, confirmed by its own control test); the
-standing `partial`-reads-as-drifted design question; the X14 rename's
-explain cost; the duplicate `redirectRequest` block in X17/X18
-explain output; full build-constraint evaluation (held).
+**Consequences.** FR-5 is fixed. Checked against gin's real shape
+directly (`New`'s own real body, reasoned through field by field)
+rather than only against a synthetic fixture, since gin is the
+standing regression baseline for every future fix, not just one repo
+among several. What remains open: O-2's own narrowing (unaffected by
+this fix, confirmed by its own control test); the standing
+`partial`-reads-as-drifted design question; the X14 rename's explain
+cost; the duplicate `redirectRequest` block in X17/X18 explain
+output; full build-constraint evaluation (held).
+
+## Round 25: the last two items -- a moved requirement's own explain cost, and a changed reference's own clutter (G51)
+
+The user asked directly to fix both remaining items from the ninth
+gin round's ranked list: "X14 rename's explain cost" and "duplicate
+`redirectRequest` block in X17/X18."
+
+**X14's own explain cost.** `checkSymbol` only ever reports a
+requirement `moved` in two cases (G37's rename-behind-a-wrapper, or a
+pure rename via a disappeared ID resolved by `ix.ByFingerprint`), and
+BOTH require the current target's own fingerprint to already equal
+the ref's own baseline fingerprint exactly -- by construction, a
+`moved` requirement's old and new code are always byte-for-byte
+identical. `ExplainReport` asked an agent about it anyway, on every
+`--explain` run, for an answer that could only ever be "yes, still
+matches."
+
+**Work.** `ExplainReport`'s own per-requirement goroutine now checks
+`req.State == ReqMoved` FIRST, before touching `oldIx`, `progress`, or
+calling `respond` at all, and synthesizes `Explanation{Verdict:
+StillMatches, ...}` directly -- no agent call, no cache read or
+write, no progress line printed (nothing is actually "being asked").
+Checked, not assumed: re-read both call sites that set `SymMoved`
+(`drift.go`'s own wrapper-rename and disappeared-ID-rename branches)
+to confirm the fingerprint-equality invariant holds in every case
+that can produce this state, not just the one the report named.
+
+**X17/X18's own "duplicate" `redirectRequest`.** Not a literal text
+duplicate (G47's own `dedupeStrings` correctly leaves it alone, since
+the two blocks are genuinely different text) -- `redirectTrailingSlash`
+narrowed to its one `redirectRequest(c)` call-site statement already
+mentions the name as plain text; when `redirectRequest`'s OWN body is
+what actually changed, its full definition is shown too, as a changed
+reference. Two deliberately different, both-needed views of the same
+reference (the call site, and the callee's own body), with nothing
+telling them apart -- read as confusing clutter, not because either
+block was wrong to include.
+
+**Work.** New `labelChangedRef` (for `ChangedRefs`' own appended
+blocks, both old and new sides) and `labelNewReference` (for a
+reference made reachable only since link/ack time, G28's own case)
+label every reference-sourced block with its own ID and why it is
+shown -- the same pattern G47 already established for
+`labelOverride`/`labelContext`, extended to the two loops that had
+not received one yet.
+
+**Tests.** `TestExplainReportSkipsTheAgentForAMovedRequirement`
+(`explain_test.go`, reusing `TestRenameIsMoved`'s own fixture,
+asserting `respond` is never called) --
+`TestExplainInputLabelsAChangedReferenceDistinctlyFromItsOwnCallSite`
+(`references_test.go`, the real `redirectTrailingSlash`/
+`redirectRequest` shape) -- confirmed, via a temporary revert, that
+both fail with the exact reported symptom (the agent called anyway;
+no label present, `redirectRequest` appearing twice unlabeled).
+
+Full suite and `-race` green, zero regressions.
+
+**Consequences.** All items from the ninth gin round's own six-item
+"other issues" list, and the regression it surfaced in the false-
+alarm fix (G48-G50), are now closed. What remains open, unrelated to
+that round: O-2's own field-absence narrowing (Round 20); the
+standing `partial`-reads-as-drifted design question (Round 13); full
+build-constraint evaluation (held at the user's own direction).

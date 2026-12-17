@@ -594,11 +594,32 @@ methods (`ValueTypeMethods`, above), which otherwise showed the same
 method's source to the agent twice with nothing connecting the
 copies.
 
+(G51) A reference shown because it is itself what actually changed
+(`changed_refs`'s own source, or a reference made reachable since
+link/ack time) is labeled with its own symbol ID too --
+`(this is the reference that actually changed)` or
+`(a newly referenced symbol since this was last linked)`. Without
+this, the linked symbol's own narrowed text can already mention that
+same name as a plain call site (gin's own `redirectTrailingSlash`,
+narrowed to its one `redirectRequest(c)` statement) -- the bare name
+then appeared a second time, as the changed callee's own full
+definition, with nothing distinguishing a genuine duplicate from two
+deliberately different, both-needed views of the same reference.
+
 `explanation` is only present for a `changed` or `moved` requirement,
 and only when `specpin verify --explain` was used -- a plain `verify`
-never adds it. `verdict` is `still_matches`, `drifted`, or `unsure`
-(the agent's answer couldn't be validated even after a retry: `why` is
-then the fixed string "The agent's answer could not be checked.").
+never adds it. For a `moved` requirement, no agent is ever actually
+asked (G51): `checkSymbol` only ever reports `moved` when the current
+body's own fingerprint already equals the ref's own baseline one
+exactly (a pure rename, or a rename behind a thin wrapper), so old and
+new are, by construction, byte-for-byte identical -- `verdict` is
+synthesized as `still_matches` directly, with no cache entry written
+and no agent call made at all. A real field-testing find: asking an
+agent to compare two identical bodies cost one real call every time,
+with only one possible answer. `verdict` is `still_matches`,
+`drifted`, or `unsure` (the agent's answer couldn't be validated even
+after a retry: `why` is then the fixed string "The agent's answer
+could not be checked.").
 `explanation` never changes `state`; `still_matches` is advice, not a
 clear. `cached` means this answer was reused from
 `.specpin/cache/explain/<key>.json` rather than asked again -- the key

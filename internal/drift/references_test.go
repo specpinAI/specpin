@@ -492,6 +492,73 @@ func TestBuildExplainInputIncludesUnchangedMiddleFunctionAsContext(t *testing.T)
 	}
 }
 
+// TestExplainInputLabelsAChangedReferenceDistinctlyFromItsOwnCallSite
+// is the real gin case (X17/X18, G51): redirectTrailingSlash is
+// narrowed to the one statement that calls redirectRequest, so that
+// statement's own text already mentions "redirectRequest" as a plain
+// call site -- when redirectRequest's own body is what actually
+// changed, its full definition is ALSO shown (as a changed
+// reference), so the bare name "redirectRequest" appears twice in
+// NewCode. Without a label, a person (or agent) reading the prompt
+// sees the same identifier twice with nothing distinguishing the
+// call site from the definition that changed -- read as confusing
+// duplicate clutter, though it is not a literal text duplicate (G47's
+// dedupeStrings correctly leaves it alone, since the two blocks are
+// genuinely different text).
+func TestExplainInputLabelsAChangedReferenceDistinctlyFromItsOwnCallSite(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "FR-1", Kind: "outcome", Text: "A trailing-slash request is redirected.", Quote: "A trailing-slash request is redirected."},
+	}
+	reply := `{"items":[{"req":"FR-1","status":"implemented","how":"x","symbols":[{"id":"x.redirectTrailingSlash","role":"implements","sub_stmts":[1,1]}]}]}`
+	src := "package x\n\n" +
+		"func redirectRequest(code int) int { return code }\n\n" +
+		"func redirectTrailingSlash() int {\n" +
+		"\treturn redirectRequest(301)\n" +
+		"}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func redirectRequest(code int) int { return 302 }\n\n"+
+		"func redirectTrailingSlash() int {\n"+
+		"\treturn redirectRequest(301)\n"+
+		"}\n")
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := d.Baseline()
+	curReqs, err := st.Requirements("doc", baseline.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix := buildIndex(t, r.Dir)
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := checkRequirement(curReqs[0], items, nil, ix)
+	if rr.State != ReqChanged {
+		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
+	}
+	if got := rr.Symbols[0].ChangedRefs; len(got) != 1 || got[0] != "x.redirectRequest" {
+		t.Fatalf("got ChangedRefs %+v, want [x.redirectRequest]", got)
+	}
+
+	in, _, _ := buildExplainInput(rr, items["FR-1"], oldIx, ix, nil)
+	if strings.Count(in.NewCode, "redirectRequest") < 2 {
+		t.Fatalf("want redirectRequest named both in the call site and in its own changed body, got %q", in.NewCode)
+	}
+	if !strings.Contains(in.NewCode, "x.redirectRequest (this is the reference that actually changed):") {
+		t.Fatalf("want the changed reference's own block labeled distinctly from the call site, got %q", in.NewCode)
+	}
+}
+
 // TestBuildExplainInputDedupesRepeatedValueTypeMethodSource is X4's
 // own case (G47): two linked symbols whose current values both
 // construct the same concrete type each independently discover and

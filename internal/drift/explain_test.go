@@ -471,3 +471,40 @@ func TestBuildExplainInputDedupesCommitSubjects(t *testing.T) {
 		t.Fatalf("want the commit's subject exactly once, got %v", in.CommitSubjects)
 	}
 }
+
+// TestExplainReportSkipsTheAgentForAMovedRequirement is the real gin
+// case (X14, G51): a pure rename (same shape as TestRenameIsMoved) is
+// reported `moved` only when the current body's own fingerprint
+// already equals the ref's own baseline one exactly -- old and new
+// are, by construction, byte-for-byte identical, so asking an agent
+// whether they still match can only ever come back "yes," at the
+// cost of one real call every time. ExplainReport must synthesize
+// still_matches directly, never calling respond at all.
+func TestExplainReportSkipsTheAgentForAMovedRequirement(t *testing.T) {
+	st, r, _ := setup(t, "package x\n\nconst codeTTL = 5\n", reqsTTL, replyTTL)
+	r.Write("f.go", "package x\n\nconst codeLifetime = 5\n")
+
+	rep, err := Verify(st, r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reqByID(t, rep, "O-1").State != ReqMoved {
+		t.Fatalf("setup should have made O-1 moved, got %v", reqByID(t, rep, "O-1").State)
+	}
+
+	called := false
+	respond := func(string) (string, error) {
+		called = true
+		return goodExplainReply, nil
+	}
+	if err := ExplainReport(st, r.Dir, rep, respond, "fake", explainNow, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Fatal("want the agent never called for a moved requirement")
+	}
+	exp := reqByID(t, rep, "O-1").Explanation
+	if exp == nil || exp.Verdict != StillMatches {
+		t.Fatalf("want a synthesized still_matches explanation, got %+v", exp)
+	}
+}

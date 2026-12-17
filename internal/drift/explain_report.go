@@ -102,6 +102,23 @@ func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, a
 			go func(req *ReqReport) {
 				defer wg.Done()
 				defer func() { <-sem }()
+				if req.State == ReqMoved {
+					// checkSymbol only ever reports `moved` when the
+					// current body's own fingerprint already matches
+					// the ref's own baseline one exactly (G37's rename-
+					// behind-a-wrapper, or a pure rename via a
+					// disappeared ID) -- old and new are, by
+					// construction, byte-for-byte the same code. There
+					// is nothing left to ask an agent: the answer is
+					// already known, so this never calls respond, never
+					// touches the cache, and never fires progress (G51
+					// -- a real field-testing find: a renamed symbol
+					// with no wrapper still cost one explain call with
+					// identical old and new bodies on every verify
+					// --explain run).
+					req.Explanation = &Explanation{Verdict: StillMatches, Why: "The code moved (renamed, or behind a thin wrapper) with an identical body; nothing changed to judge.", By: agentName}
+					return
+				}
 				if progress != nil {
 					progress(dr.Doc, req.ID)
 				}
@@ -274,12 +291,12 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 			renderedRefIDs[refID] = true
 			oldFPs = append(oldFPs, origRef.RefFingerprints[refID])
 			if src, err := oldIx.Source(refID); err == nil {
-				oldParts = append(oldParts, src)
+				oldParts = append(oldParts, labelChangedRef(refID, src))
 			}
 			if cur, ok := ix.Lookup(refID); ok {
 				newFPs = append(newFPs, cur.Fingerprint)
 				if src, err := ix.Source(refID); err == nil {
-					newParts = append(newParts, src)
+					newParts = append(newParts, labelChangedRef(refID, src))
 				}
 			}
 			idents = append(idents, symbolBareName(refID))
@@ -322,7 +339,7 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 				}
 				newFPs = append(newFPs, c.Fingerprint)
 				if src, err := ix.Source(c.ID); err == nil {
-					newParts = append(newParts, src)
+					newParts = append(newParts, labelNewReference(c.ID, src))
 				}
 				idents = append(idents, symbolBareName(c.ID))
 				includeValueTypeMethods(ix, c.ID, &newParts, &idents)
@@ -410,6 +427,29 @@ func labelOverride(id, src string) string {
 // an unchanged symbol is deliberately included anyway.
 func labelContext(id, src string) string {
 	return fmt.Sprintf("// %s (unchanged, shown for context -- part of the call chain):\n%s", id, src)
+}
+
+// labelChangedRef prefixes src (a referenced symbol's own full body,
+// shown because it is itself what actually drifted) with id -- a real
+// field-testing find (G51): the linked symbol's own narrowed text can
+// already mention this same name as a plain call site (gin's own
+// redirectTrailingSlash, narrowed to its one redirectRequest(c)
+// statement), so the SAME identifier appearing a second time, as the
+// changed callee's own full definition, read as confusing duplicate
+// clutter rather than two deliberately different, both-needed views
+// of the same reference.
+func labelChangedRef(id, src string) string {
+	return fmt.Sprintf("// %s (this is the reference that actually changed):\n%s", id, src)
+}
+
+// labelNewReference prefixes src (a reference sr's own edited text
+// made reachable since link/ack time -- a new callee, a const first
+// used here) with id, the same reasoning as labelChangedRef: without
+// a label, a name already mentioned in sr's own new text as a plain
+// call site reads as an unexplained repeat once its own full body is
+// shown too.
+func labelNewReference(id, src string) string {
+	return fmt.Sprintf("// %s (a newly referenced symbol since this was last linked):\n%s", id, src)
 }
 
 // dedupeStrings returns ss with every exact repeat of an earlier
