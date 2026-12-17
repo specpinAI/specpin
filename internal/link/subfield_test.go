@@ -363,3 +363,25 @@ func TestFillAutoNarrowsSubFieldWithAcronymName(t *testing.T) {
 		t.Fatalf("want auto-narrowed to SecureJSONPrefix, got SubField %q", got.SubField)
 	}
 }
+
+// TestFillAutoNarrowsSubFieldByQuotedValue is the real gin shape
+// `bestMatchingFieldByValue` exists for: a requirement quoting the
+// field's own default value ("while(1);") without ever naming the
+// field (SecureJSONPrefix) or any of its own camelCase words at all
+// -- bestMatchingName alone would never find it.
+func TestFillAutoNarrowsSubFieldByQuotedValue(t *testing.T) {
+	ix := subFieldAcronymIndex(t)
+	items := []store.LinkItem{
+		{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.New", Role: store.Implements, SubStmts: &[2]int{1, 1}},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: `The response defaults to "while(1);".`, Quote: `The response defaults to "while(1);".`},
+	}
+	filled, _ := Fill(items, reqs, ix)
+	got := filled[0].Symbols[0]
+	if got.SubField != "SecureJSONPrefix" {
+		t.Fatalf("want auto-narrowed to SecureJSONPrefix by its own quoted value, got SubField %q", got.SubField)
+	}
+}

@@ -374,3 +374,40 @@ func TestFieldOverrideSourceAndLinesFindTheReassignment(t *testing.T) {
 		t.Fatalf("want no lines, no error when there is no override, got %+v, %v", lines2, err)
 	}
 }
+
+// TestFieldValueReturnsTheLiteralsOwnValue is the ordinary case: no
+// override, so the field's own effective value is just the struct
+// literal's own value text.
+func TestFieldValueReturnsTheLiteralsOwnValue(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n\treturn &Engine{SecureJSONPrefix: \"while(1);\"}\n}\n"
+	ix, _ := buildOne(t, src, "x.New")
+	got, err := ix.FieldValue("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != `"while(1);"` {
+		t.Fatalf("got %q, want %q", got, `"while(1);"`)
+	}
+}
+
+// TestFieldValueReturnsTheLastOverridesValue checks the override
+// case: the effective value is the last override's own text, not the
+// literal's.
+func TestFieldValueReturnsTheLastOverridesValue(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"\tengine.SecureJSONPrefix = \"override\"\n" +
+		"\treturn engine\n}\n"
+	ix, _ := buildOne(t, src, "x.New")
+	got, err := ix.FieldValue("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != `"override"` {
+		t.Fatalf("got %q, want %q", got, `"override"`)
+	}
+}

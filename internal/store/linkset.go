@@ -106,6 +106,17 @@ type SymbolRef struct {
 	// or method has anything to reference) or a func/method that
 	// happens to reference nothing.
 	RefFingerprints map[string]string `json:"ref_fingerprints,omitempty"`
+	// RefFiles is the same keys as RefFingerprints, each mapped to
+	// that referenced symbol's own file at the time this ref was
+	// filled or acked -- lets drift tell "this reference disappeared
+	// because its own file failed to parse" (ix.Errors names that
+	// file; nothing reliable can be said about it either way until
+	// the syntax error is fixed) from "this reference was genuinely
+	// deleted" (a real field-testing find: a broken build in one file
+	// marked every OTHER requirement that merely referenced something
+	// in it "changed" too, pure noise on top of the parse error
+	// already reported for the file itself).
+	RefFiles map[string]string `json:"ref_files,omitempty"`
 	// InitFingerprint is codeindex.Index.FingerprintInitOverrides'
 	// result for this ref, captured whenever it is filled or acked,
 	// same as RefFingerprints -- empty either because this symbol is

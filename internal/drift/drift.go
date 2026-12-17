@@ -770,14 +770,42 @@ func parseErrorFor(file string, ix *codeindex.Index) string {
 // ref.RefFingerprints whose current fingerprint no longer matches what
 // was recorded at link/ack time -- including one that has disappeared
 // entirely (treated as changed, not missing: ref's own symbol is still
-// right where it was, only what it reads is gone).
+// right where it was, only what it reads is gone) -- except for two
+// cases a disappeared reference is NOT treated as changed at all:
+//
+//   - its own file (ref.RefFiles[id], the file it lived in when this
+//     ref was last filled or acked) currently fails to parse
+//     (ix.Errors) -- nothing reliable can be said about it either way
+//     until that syntax error is fixed, and the file's own symbols
+//     already report their real cause (a parse error, not "changed")
+//     directly; piling an unrelated "changed" onto every OTHER
+//     requirement that merely referenced something in that same
+//     broken file added noise with no new information, a real
+//     field-testing find.
+//   - exactly one CURRENT symbol shares its own OLD fingerprint
+//     (ix.ByFingerprint) -- the same reasoning WrapperTarget and the
+//     linked symbol's own ID disappearing already use: it did not
+//     vanish, it moved or was renamed with an identical body, so its
+//     own effective behavior is unchanged. A real field-testing find:
+//     a renamed callee, no behavior change at all, still flagged
+//     every caller that had referenced it by its old name.
 func changedReferences(ref store.SymbolRef, ix *codeindex.Index) []string {
 	var changed []string
 	for id, oldFP := range ref.RefFingerprints {
 		cur, ok := ix.Lookup(id)
-		if !ok || cur.Fingerprint != oldFP {
-			changed = append(changed, id)
+		if ok {
+			if cur.Fingerprint != oldFP {
+				changed = append(changed, id)
+			}
+			continue
 		}
+		if file := ref.RefFiles[id]; file != "" && parseErrorFor(file, ix) != "" {
+			continue
+		}
+		if matches := ix.ByFingerprint(oldFP); len(matches) == 1 {
+			continue
+		}
+		changed = append(changed, id)
 	}
 	sort.Strings(changed)
 	return changed

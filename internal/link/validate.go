@@ -253,7 +253,20 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 						if s.SubField == "" {
 							if names, err := ix.FieldNamesInRange(s.ID, s.SubStmts[0], s.SubStmts[1]); err == nil && len(names) > 1 {
 								if req, ok := reqByID[item.Req]; ok {
-									if field, ok := bestMatchingName(names, req.Text+" "+req.Quote); ok {
+									text := req.Text + " " + req.Quote
+									field, ok := bestMatchingName(names, text)
+									if !ok {
+										// A requirement can quote a
+										// field's own current VALUE
+										// (gin's own "while(1);") without
+										// ever naming the field itself --
+										// a second, independent way to
+										// find which field is meant, only
+										// tried once the name-based match
+										// itself is not unambiguous.
+										field, ok = bestMatchingFieldByValue(ix, s.ID, names, text)
+									}
+									if ok {
 										s.SubField = field // falls through to the SubField block below, as if the agent had given it
 									}
 								}
@@ -325,10 +338,13 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 				// ordinary case, not a degraded one, so unlike a bad
 				// sub_stmts this is never worth a note.
 				m := make(map[string]string, len(refs))
+				files := make(map[string]string, len(refs))
 				for _, r := range refs {
 					m[r.ID] = r.Fingerprint
+					files[r.ID] = r.File
 				}
 				ref.RefFingerprints = m
+				ref.RefFiles = files
 			}
 			cp.Symbols[j] = ref
 		}
@@ -450,6 +466,45 @@ func bestMatchingName(names []string, text string) (name string, ok bool) {
 		return "", false
 	}
 	return name, true
+}
+
+// fieldValueMatchMinLen is the shortest value bestMatchingFieldByValue
+// will ever match against -- a trivial value ("0", "", "true") would
+// match almost any requirement's text by coincidence, the same risk
+// nameMatchStopwords guards against for names.
+const fieldValueMatchMinLen = 3
+
+// bestMatchingFieldByValue is bestMatchingName's own fallback for a
+// field whose name a requirement's own text never mentions at all,
+// but whose current VALUE it does -- gin's own `secureJSONPrefix`
+// defaulting to `"while(1);"`, quoted (or not) in a requirement's own
+// text, names the field by its value, not its identifier. Only ever
+// a fallback (callers try bestMatchingName first), and only ever
+// acts when exactly one field's own value (its Go source text, Go
+// string quotes stripped, and long enough not to match by accident)
+// appears in the text, case-insensitive -- the same never-a-guess
+// rule as bestMatchingName.
+func bestMatchingFieldByValue(ix *codeindex.Index, symbolID string, fields []string, text string) (field string, ok bool) {
+	lower := strings.ToLower(text)
+	count := 0
+	for _, f := range fields {
+		val, err := ix.FieldValue(symbolID, f)
+		if err != nil {
+			continue
+		}
+		val = strings.Trim(strings.TrimSpace(val), `"`+"`'")
+		if len(val) < fieldValueMatchMinLen {
+			continue
+		}
+		if strings.Contains(lower, strings.ToLower(val)) {
+			field = f
+			count++
+		}
+	}
+	if count != 1 {
+		return "", false
+	}
+	return field, true
 }
 
 func symbolBaseName(id string) string {

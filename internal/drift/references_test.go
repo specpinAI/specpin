@@ -518,6 +518,135 @@ func TestCheckSymbolFlagsChangedFuncArgReference(t *testing.T) {
 	}
 }
 
+// TestChangedReferencesDoesNotFlagARenamedReferenceWithSameBody is a
+// real gin case a ninth field-test round found: a referenced function
+// renamed elsewhere (no behavior change at all) still flagged every
+// requirement that referenced it by its old name.
+// CustomRecoveryWithWriter's own body never names
+// defaultHandleRecovery at all (reached only via FuncArgReferences'
+// own reverse scan), so this isolates changedReferences' own
+// disappeared-reference handling from any change to the checked
+// symbol's own text.
+func TestChangedReferencesDoesNotFlagARenamedReferenceWithSameBody(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A panic recovers with a 500 response.", Quote: "A panic recovers with a 500 response."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.CustomRecoveryWithWriter","role":"implements"}]}]}`
+	src := "package x\n\n" +
+		"func defaultHandleRecovery() int { return 500 }\n\n" +
+		"func CustomRecoveryWithWriter(handler func() int) int {\n" +
+		"\treturn handler()\n" +
+		"}\n\n" +
+		"func RecoveryWithWriter() int {\n" +
+		"\treturn CustomRecoveryWithWriter(defaultHandleRecovery)\n" +
+		"}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func defaultHandleRecoveryRenamed() int { return 500 }\n\n"+ // renamed, identical body
+		"func CustomRecoveryWithWriter(handler func() int) int {\n"+
+		"\treturn handler()\n"+
+		"}\n\n"+
+		"func RecoveryWithWriter() int {\n"+
+		"\treturn CustomRecoveryWithWriter(defaultHandleRecoveryRenamed)\n"+
+		"}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqOK {
+		t.Fatalf("a renamed reference with an identical body should not flag: got %v, want ok", req.State)
+	}
+}
+
+// TestChangedReferencesStillFlagsADisappearedReferenceWithADifferentBody
+// is the control: a disappeared reference is only excused when a
+// current symbol shares its exact old fingerprint. A genuine deletion
+// (nothing left with that body) must still flag.
+func TestChangedReferencesStillFlagsADisappearedReferenceWithADifferentBody(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A panic recovers with a 500 response.", Quote: "A panic recovers with a 500 response."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.CustomRecoveryWithWriter","role":"implements"}]}]}`
+	src := "package x\n\n" +
+		"func defaultHandleRecovery() int { return 500 }\n\n" +
+		"func CustomRecoveryWithWriter(handler func() int) int {\n" +
+		"\treturn handler()\n" +
+		"}\n\n" +
+		"func RecoveryWithWriter() int {\n" +
+		"\treturn CustomRecoveryWithWriter(defaultHandleRecovery)\n" +
+		"}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func CustomRecoveryWithWriter(handler func() int) int {\n"+
+		"\treturn handler()\n"+
+		"}\n\n"+
+		"func RecoveryWithWriter() int {\n"+
+		"\treturn CustomRecoveryWithWriter(func() int { return 503 })\n"+ // defaultHandleRecovery genuinely removed
+		"}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqChanged {
+		t.Fatalf("a genuinely deleted reference should still flag: got %v, want changed", req.State)
+	}
+}
+
+// TestChangedReferencesSkipsADisappearedReferenceWhoseFileFailedToParse
+// is a real gin case a ninth field-test round found: a syntax error
+// in an unrelated file makes every OTHER requirement that merely
+// referenced something in that same file report "changed" too, pure
+// noise piled on top of the parse error already reported for the
+// file itself. defaultHandleRecovery lives in its own file
+// ("helper.go") specifically so breaking it never touches
+// CustomRecoveryWithWriter's own file or text at all.
+func TestChangedReferencesSkipsADisappearedReferenceWhoseFileFailedToParse(t *testing.T) {
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("go.mod", "module x\n\ngo 1.22\n")
+	r.Write("recovery.go", "package x\n\n"+
+		"func CustomRecoveryWithWriter(handler func() int) int {\n\treturn handler()\n}\n\n"+
+		"func RecoveryWithWriter() int {\n\treturn CustomRecoveryWithWriter(defaultHandleRecovery)\n}\n")
+	r.Write("helper.go", "package x\n\nfunc defaultHandleRecovery() int { return 500 }\n")
+	commit := r.Commit("first")
+
+	st, _, err := store.Init(r.Dir, store.AgentConfig{Name: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A panic recovers with a 500 response.", Quote: "A panic recovers with a 500 response."},
+	}
+	approveDocVersion(t, st, "doc", 1, reqs, commit)
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.CustomRecoveryWithWriter","role":"implements"}]}]}`
+	res, err := link.Link(st, "doc", func(string) (string, error) { return reply, nil }, "fake", commit, link.Options{}, t0)
+	if err != nil {
+		t.Fatalf("link: %v %v", err, res.Problems)
+	}
+	if _, err := link.ApproveLinks(st, "doc", false, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Break helper.go's syntax -- defaultHandleRecovery disappears
+	// from the index entirely, but not because it was deleted.
+	r.Write("helper.go", "package x\n\nfunc defaultHandleRecovery( {\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqOK {
+		t.Fatalf("a disappeared reference caused by a parse error elsewhere should not flag: got %v, want ok", req.State)
+	}
+}
+
 // TestCheckSymbolFlagsChangedInitOverride is the real gin case a
 // fourth field-test round found, end to end: a 404 response body var
 // is declared once and linked directly; a new file's init() function

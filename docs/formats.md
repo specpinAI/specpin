@@ -230,6 +230,15 @@ struct-literal statement flagged on any field's own change, since
 `sub_stmts` alone cannot tell which field a requirement actually
 names.
 
+When no field's own name matches at all, `bestMatchingFieldByValue`
+tries a second, independent signal: a requirement can quote a field's
+own current VALUE (gin's own `"while(1);"`) without ever naming the
+field itself. Only a field whose own value (`codeindex.Index.FieldValue`,
+Go string quotes stripped) is at least 3 characters long and appears,
+case-insensitive, in the requirement's text qualifies -- the same
+never-a-guess rule: zero or more than one qualifying field both leave
+the ref at `sub_stmts`, unnarrowed.
+
 The score itself is the share of a name's own camelCase words
 (`splitCamelWords`, skipping common connector words like "by" or "of")
 that appear somewhere in the requirement's text, case-insensitive --
@@ -345,6 +354,23 @@ reference nothing. A selected member's name (the right-hand side of
 reference, even sharing a name with a real package-level symbol --
 without that exclusion, a real repo's `log.New` (the standard
 library call) matched its own unrelated `New` purely by name.
+
+`ref_files` carries the same keys as `ref_fingerprints`, each mapped
+to that referenced symbol's own file at the time this ref was filled
+or acked. A referenced symbol whose ID no longer resolves is not
+always treated as changed: when its own file (`ref_files`) currently
+fails to parse, nothing reliable can be said about it either way
+until that syntax error is fixed, so it is skipped rather than
+flagged -- a real field-testing find, a syntax error in one file
+marking every OTHER requirement that merely referenced something in
+that same file "changed" too, pure noise on top of the parse error
+already reported for the broken file's own symbols. It is also
+skipped when exactly one CURRENT symbol shares its own OLD
+fingerprint (the same reasoning a linked symbol's own disappeared ID
+already gets) -- it did not vanish, it moved or was renamed with an
+identical body, so its own effective behavior is unchanged. Either
+way, a reference that genuinely was removed, with nothing sharing its
+old fingerprint and no file-level excuse, is still reported changed.
 
 `init_fingerprint` is present only for a linked `var` (never a `const`,
 `type`, `func` or `method`), and only when some `init()` function

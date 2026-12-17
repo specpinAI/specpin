@@ -1862,3 +1862,95 @@ changed rather than "unknown"; a pure rename with no wrapper (`H4`)
 still flagging `FR-1`; the relink hint's own noise -- remain open,
 not attempted here). Full writeup covers only the two causes the
 user asked to fix first.
+
+## Round 20: the rest of the eighth round's "smaller noise" bucket (G41-G43)
+
+The user asked for the remaining three items directly: "fix the
+remaining smaller-noise items too."
+
+**G41. A broken build's parse error piled "changed" onto every OTHER
+requirement that merely referenced something in the same file.** The
+directly-affected symbols already reported correctly (`missing` with
+their own `parse_error`); the problem was every reference INTO that
+file, from a requirement linked elsewhere, showing a second, unrelated
+"changed" with no new information -- `changedReferences`'
+disappeared-ID branch could not tell "genuinely deleted" from "its
+whole file just will not parse right now."
+
+**Work.** `store.SymbolRef` gained `RefFiles map[string]string`, the
+same keys as `RefFingerprints`, each mapped to that referenced
+symbol's own file at the time the ref was filled or acked (`link.Fill`
+and `drift.Ack` both populate it the same way they already populate
+`RefFingerprints`, from the same `codeindex.Symbol` values). When a
+referenced ID no longer resolves, `changedReferences` now checks
+`parseErrorFor(ref.RefFiles[id], ix)` (the same helper `checkSymbol`
+already uses for a directly-missing symbol) before counting it as
+changed -- a parse error there means nothing reliable can be said
+either way, so it is skipped, not flagged.
+
+**G42. A pure rename, with no wrapper, still reported `changed`.**
+G37 (Round 18) only recognized a rename hidden behind a thin,
+one-statement wrapper. A REFERENCE renamed with an identical body,
+reached only through `FuncArgReferences`' own reverse scan (so the
+CHECKED symbol's own text never mentions it by name at all, isolating
+this from any change to the checked symbol's own fingerprint),
+disappeared from `RefFingerprints` and was unconditionally treated as
+changed.
+
+**Work.** The same `changedReferences` change as G41 also checks
+`ix.ByFingerprint(oldFP)` for a disappeared reference: exactly one
+current symbol sharing its old fingerprint means it moved or was
+renamed with an identical body, not deleted, so it is skipped too --
+the same reasoning `WrapperTarget` and a linked symbol's own
+disappeared ID already use, just applied to a *reference*, not the
+linked symbol itself.
+
+**Tests (G41/G42 together, since both are the same function's own
+new behavior).**
+`TestChangedReferencesDoesNotFlagARenamedReferenceWithSameBody`,
+`TestChangedReferencesStillFlagsADisappearedReferenceWithADifferentBody`
+(the control -- a genuine deletion, nothing sharing its fingerprint,
+still flags),
+`TestChangedReferencesSkipsADisappearedReferenceWhoseFileFailedToParse`
+(`drift`, all three end to end) -- confirmed, via a temporary revert,
+that the first and third fail with the exact old symptom (`got
+changed, want ok`) without the fix.
+
+**G43. O-2's own narrowing: a requirement quoting a field's VALUE,
+never its name.** `bestMatchingName` (G40) scores a field's own
+*name*; "no middleware attached" (or gin's own `secureJSONPrefix`
+default, `"while(1);"`, quoted without ever saying "secure" or
+"prefix") names nothing a camelCase split could ever find.
+
+**Work.** A new `codeindex.Index.FieldValue(symbolID, field)` returns
+the exact current source text of a field's own effective value (the
+same expression `FingerprintField` already hashes -- the last
+override, if any, else the literal's own value). A new
+`bestMatchingFieldByValue`, tried only as a FALLBACK once
+`bestMatchingName` itself finds no unambiguous name match, checks
+whether exactly one field's own value (Go string quotes stripped, at
+least 3 characters) appears in the requirement's text. Deliberately
+does NOT solve O-2 itself: "no middleware attached" quotes no literal
+value at all (the `Handlers` field is not even set in the literal, so
+it is not even a candidate `FieldNamesInRange` returns) -- the
+report's own analysis already named this as needing either a
+different narrowing approach entirely or a link-prompt change, not
+this mechanism; `FieldValue` only helps a requirement that DOES quote
+an actual value, gin's own `secureJSONPrefix` case being the
+motivating one.
+
+**Tests.** `TestFieldValueReturnsTheLiteralsOwnValue`,
+`TestFieldValueReturnsTheLastOverridesValue` (`codeindex`);
+`TestFillAutoNarrowsSubFieldByQuotedValue` (`link`, end to end) --
+confirmed, by deleting the fix, that the whole `link` and `codeindex`
+packages fail to even compile without it.
+
+G41-G43 all verified against the full suite, `-race` included, zero
+regressions. **Consequences.** Every item from the eighth gin
+round's own ranked list is now addressed except O-2's own narrowing
+(explicitly out of scope for `FieldValue`, confirmed by the report's
+own analysis) and the relink hint's own noise (held at the user's own
+direction since Round 7). What remains open: the standing Round 13
+design question (a `partial` requirement reading as "drifted" on any
+edit); O-2's own narrowing; the NG-1 relink hint; full build-
+constraint evaluation.

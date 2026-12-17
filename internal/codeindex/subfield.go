@@ -181,6 +181,34 @@ func (ix *Index) FingerprintField(symbolID, field string) (string, error) {
 	return fingerprint(kv.Value), nil
 }
 
+// FieldValue returns the exact current source text of field's own
+// effective value within symbolID -- the same expression
+// FingerprintField hashes (the last override, if any, else the
+// literal's own value), but as real text, not a hash. For link
+// validation's own auto-narrow: a requirement's text can quote a
+// field's actual default value (gin's own `"while(1);"` for
+// `secureJSONPrefix`) without ever naming the field itself, so
+// matching the value's own text is a second way to find which field a
+// requirement means, independent of the field's own name.
+func (ix *Index) FieldValue(symbolID, field string) (string, error) {
+	sym, ok := ix.byID[symbolID]
+	if !ok {
+		return "", fmt.Errorf("no such symbol: %q", symbolID)
+	}
+	fset, _, fd, kv, err := ix.selectField(symbolID, field)
+	if err != nil {
+		return "", err
+	}
+	overrides := fieldOverrideExprs(fd, field)
+	var expr ast.Expr
+	if len(overrides) > 0 {
+		expr = overrides[len(overrides)-1]
+	} else {
+		expr = kv.Value // kv is nil only when overrides is non-empty (selectField's own invariant)
+	}
+	return ix.sourceSpan(sym.File, fset, expr.Pos(), expr.End()), nil
+}
+
 // FieldLines returns the current absolute file lines spanning
 // field's key and value together within symbolID -- for a
 // presentation layer to show a person real file:line. The struct

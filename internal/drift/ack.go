@@ -189,10 +189,13 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 				// always the whole symbol -- the same real field-testing
 				// bug Fill's own version of this fixes.
 				m := make(map[string]string, len(refs))
+				files := make(map[string]string, len(refs))
 				for _, r := range refs {
 					m[r.ID] = r.Fingerprint
+					files[r.ID] = r.File
 				}
 				newRef.RefFingerprints = m
+				newRef.RefFiles = files
 			}
 			newSymbols[i] = newRef
 			changes = append(changes, store.FingerprintChange{ID: ref.ID, From: ref.Fingerprint, To: sym.Fingerprint})
