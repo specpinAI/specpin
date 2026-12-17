@@ -313,16 +313,97 @@ func TestFingerprintFieldFollowsAFieldMovedEntirelyOutOfItsLiteral(t *testing.T)
 	}
 }
 
-// TestFingerprintFieldErrorsWhenFieldHasNoLiteralAndNoOverride is the
-// control: when the field is neither a literal key nor ever assigned,
-// there is nothing to resolve -- still an error, never a guess.
-func TestFingerprintFieldErrorsWhenFieldHasNoLiteralAndNoOverride(t *testing.T) {
+// TestFingerprintFieldErrorsWhenFieldIsNotEvenDeclaredOnTheType is the
+// real control (G52 narrowed this from "set nowhere at all" to "not
+// even a real field of the type"): a name that is not a genuine field
+// of the literal's own struct type at all is still an error, never a
+// guess.
+func TestFingerprintFieldErrorsWhenFieldIsNotEvenDeclaredOnTheType(t *testing.T) {
 	src := "package x\n\n" +
 		"type Engine struct{ SecureJSONPrefix string }\n\n" +
 		"func New() *Engine { return &Engine{} }\n"
 	ix, _ := buildOne(t, src, "x.New")
-	if _, err := ix.FingerprintField("x.New", "SecureJSONPrefix"); err == nil {
-		t.Fatal("want an error: the field is set nowhere at all")
+	if _, err := ix.FingerprintField("x.New", "NotARealField"); err == nil {
+		t.Fatal("want an error: the field does not exist on Engine at all")
+	}
+}
+
+// TestFingerprintFieldResolvesAFieldDeclaredButAbsentFromTheLiteral is
+// G52's own motivating case (gin's own O-2: "no middleware attached
+// by default" names the Handlers field by implication, but New's own
+// literal never gives it a key at all). A field genuinely declared on
+// the literal's own struct type, even though THIS literal never sets
+// it, now resolves -- a sentinel fingerprint, not an error -- so drift
+// can still tell an absent field staying absent from one later given
+// any real value.
+func TestFingerprintFieldResolvesAFieldDeclaredButAbsentFromTheLiteral(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine { return &Engine{} }\n"
+	ix, _ := buildOne(t, src, "x.New")
+	fp, err := ix.FingerprintField("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp == "" {
+		t.Fatal("want a real sentinel fingerprint, not empty")
+	}
+}
+
+// TestFingerprintFieldChangesWhenAnAbsentFieldIsLaterSet is the real
+// drift case: an absent field's own sentinel fingerprint must change
+// the moment the field actually gets a value, the same as any other
+// field's own drift.
+func TestFingerprintFieldChangesWhenAnAbsentFieldIsLaterSet(t *testing.T) {
+	srcAbsent := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine { return &Engine{} }\n"
+	ixAbsent, _ := buildOne(t, srcAbsent, "x.New")
+	absentFP, err := ixAbsent.FingerprintField("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srcSet := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine { return &Engine{SecureJSONPrefix: \"while(1);\"} }\n"
+	ixSet, _ := buildOne(t, srcSet, "x.New")
+	setFP, err := ixSet.FingerprintField("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if absentFP == setFP {
+		t.Fatal("want a different fingerprint once the field actually gets a value")
+	}
+}
+
+// TestFieldLinesErrorsForAnAbsentFieldWithNoOverride is the control:
+// an absent-but-declared field with nothing to point at anywhere
+// returns an error (never an index-out-of-range panic), consistent
+// with every other "nothing to show" case in this file.
+func TestFieldLinesErrorsForAnAbsentFieldWithNoOverride(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine { return &Engine{} }\n"
+	ix, _ := buildOne(t, src, "x.New")
+	if _, err := ix.FieldLines("x.New", "SecureJSONPrefix"); err == nil {
+		t.Fatal("want an error: nothing anchors this field anywhere")
+	}
+}
+
+// TestFieldValueEmptyForAnAbsentFieldWithNoOverride checks FieldValue
+// degrades to an empty string, not a crash, for the same case.
+func TestFieldValueEmptyForAnAbsentFieldWithNoOverride(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine { return &Engine{} }\n"
+	ix, _ := buildOne(t, src, "x.New")
+	val, err := ix.FieldValue("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if val != "" {
+		t.Fatalf("want empty (nothing to quote), got %q", val)
 	}
 }
 

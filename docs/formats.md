@@ -219,6 +219,23 @@ value becomes the sole effective value instead of erroring -- a real
 field-testing case found a field moved this way, same value, still
 flagged as changed.
 
+(G52) The field does not even need a key ANYWHERE at all, nor a plain
+assignment, as long as it is a genuine field of the literal's own
+struct type (its own declaration -- an inline anonymous struct's
+fields, or a same-package named type's, re-parsed; a cross-package
+type is left unresolved, never guessed at). The agent's own `how`
+can name an absent field this way -- "no middleware attached by
+default" implying gin's own `Handlers`, never given a key in `New`'s
+own literal at all -- and its fingerprint is a stable sentinel rather
+than an error, so drift can still tell an absent field staying absent
+from one later given any real value (gin's own real drift: this
+requirement should flag the moment default middleware actually gets
+added). This resolution is never auto-narrowed into, only ever given
+directly by the agent: `FieldNamesInRange`'s own auto-narrow candidate
+list (just below) only ever offers fields a range actually sets, since
+an absent field is, by definition, never literally present to be a
+candidate there.
+
 `sub_field` does not have to come from the agent at all: when a
 `sub_stmts` range sets more than one struct field, `link.Fill` scores
 each field's own name against the requirement's text and quote

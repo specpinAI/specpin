@@ -3,6 +3,7 @@ package codeindex
 import (
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"strings"
 )
@@ -72,11 +73,98 @@ func (ix *Index) selectField(symbolID, field string) (*token.FileSet, *ast.File,
 		if len(fieldOverrideAssigns(fd, field)) > 0 {
 			return fset, f, fd, nil, nil
 		}
+		// A requirement can be about a field being ABSENT -- nothing
+		// attached, no default set, a feature off by default (gin's
+		// own New, never giving a key to its own Handlers field at
+		// all) -- rather than about any field's own present value.
+		// The agent can still name it via sub_field (G52): verified
+		// here, never guessed at, by checking it is a genuine field
+		// of the literal's OWN struct type, even though this literal
+		// never sets it. A name that is not a real field of that type
+		// at all still errors below, exactly as before.
+		if sym, ok := ix.byID[symbolID]; ok && fieldsDeclaredOnLiteralType(ix, sym.Package, fd)[field] {
+			return fset, f, fd, nil, nil
+		}
 		return nil, nil, nil, nil, fmt.Errorf("%s: no struct-literal field named %q", symbolID, field)
 	case 1:
 		return fset, f, fd, matches[0], nil
 	default:
 		return nil, nil, nil, nil, fmt.Errorf("%s: %d fields named %q (ambiguous)", symbolID, len(matches), field)
+	}
+}
+
+// fieldsDeclaredOnLiteralType returns, as a set, every field name
+// declared on the struct type any qualifying composite literal in
+// fd's own body constructs -- not just the ones that particular
+// literal gives a key, every field the TYPE itself declares (G52).
+// Only resolves an inline anonymous struct type (struct{...}{...},
+// read directly) or a same-package named type (pkg's own ix.byID,
+// re-parsed the same way parseSymbolFuncDecl does); a cross-package
+// type is left unresolved -- an empty set for it, never guessed at.
+func fieldsDeclaredOnLiteralType(ix *Index, pkg string, fd *ast.FuncDecl) map[string]bool {
+	fields := map[string]bool{}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		cl, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		switch t := cl.Type.(type) {
+		case *ast.StructType:
+			addStructFieldNames(t, fields)
+		case *ast.Ident:
+			addDeclaredTypeFieldNames(ix, pkg, t.Name, fields)
+		}
+		return true
+	})
+	return fields
+}
+
+// addStructFieldNames adds every field st itself declares to fields.
+func addStructFieldNames(st *ast.StructType, fields map[string]bool) {
+	if st.Fields == nil {
+		return
+	}
+	for _, f := range st.Fields.List {
+		for _, name := range f.Names {
+			fields[name.Name] = true
+		}
+	}
+}
+
+// addDeclaredTypeFieldNames looks up pkg.typeName in ix, re-parses
+// its own file, and adds every field its own struct type declaration
+// has to fields -- a no-op (not an error) if the symbol is not a
+// type, isn't a struct type, or its file can no longer be re-parsed;
+// the caller already treats an empty result as "could not verify,"
+// not as "confirmed absent."
+func addDeclaredTypeFieldNames(ix *Index, pkg, typeName string, fields map[string]bool) {
+	sym, ok := ix.byID[pkg+"."+typeName]
+	if !ok || sym.Kind != KindType {
+		return
+	}
+	data, ok := ix.files[sym.File]
+	if !ok {
+		return
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, sym.File, data, parser.SkipObjectResolution)
+	if err != nil {
+		return
+	}
+	for _, decl := range f.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok || ts.Name.Name != typeName {
+				continue
+			}
+			if st, ok := ts.Type.(*ast.StructType); ok {
+				addStructFieldNames(st, fields)
+			}
+		}
 	}
 }
 
@@ -175,10 +263,22 @@ func (ix *Index) FingerprintField(symbolID, field string) (string, error) {
 		return "", err
 	}
 	overrides := fieldOverrideExprs(fd, field)
-	if len(overrides) > 0 {
+	switch {
+	case len(overrides) > 0:
 		return fingerprint(overrides[len(overrides)-1]), nil
+	case kv != nil:
+		return fingerprint(kv.Value), nil
+	default:
+		// The field is absent from the literal and has no override
+		// either, but IS a genuine field of the literal's own struct
+		// type (selectField's own G52 check) -- a sentinel fingerprint
+		// instead of dereferencing a nil kv, so drift can still tell
+		// an absent field staying absent (the same sentinel every
+		// time) from one later given any real value (selectField
+		// would then find exactly one match, taking the kv != nil
+		// path above instead).
+		return fingerprint(&ast.BasicLit{Kind: token.STRING, Value: `"specpin:absent:` + field + `"`}), nil
 	}
-	return fingerprint(kv.Value), nil
 }
 
 // FieldValue returns the exact current source text of field's own
@@ -201,10 +301,15 @@ func (ix *Index) FieldValue(symbolID, field string) (string, error) {
 	}
 	overrides := fieldOverrideExprs(fd, field)
 	var expr ast.Expr
-	if len(overrides) > 0 {
+	switch {
+	case len(overrides) > 0:
 		expr = overrides[len(overrides)-1]
-	} else {
-		expr = kv.Value // kv is nil only when overrides is non-empty (selectField's own invariant)
+	case kv != nil:
+		expr = kv.Value
+	default:
+		// An absent-but-declared field (G52) has no literal text to
+		// show at all -- not an error, just nothing to quote.
+		return "", nil
 	}
 	return ix.sourceSpan(sym.File, fset, expr.Pos(), expr.End()), nil
 }
@@ -226,6 +331,11 @@ func (ix *Index) FieldLines(symbolID, field string) ([2]int, error) {
 	}
 	if kv == nil {
 		overrides := fieldOverrideAssigns(fd, field)
+		if len(overrides) == 0 {
+			// An absent-but-declared field (G52) has no anchor at all
+			// to show -- not an error, just nothing to point at.
+			return [2]int{}, fmt.Errorf("%s: field %q is absent from the literal, with no override to show either", symbolID, field)
+		}
 		last := overrides[len(overrides)-1]
 		return [2]int{fset.Position(last.Pos()).Line, fset.Position(last.End()).Line}, nil
 	}

@@ -2459,3 +2459,86 @@ alarm fix (G48-G50), are now closed. What remains open, unrelated to
 that round: O-2's own field-absence narrowing (Round 20); the
 standing `partial`-reads-as-drifted design question (Round 13); full
 build-constraint evaluation (held at the user's own direction).
+
+## Round 26: O-2's own field-absence narrowing (G52)
+
+The last genuinely open item from the eighth gin round (Round 20):
+"no middleware attached by default" names no field or call at all --
+`New`'s own `Handlers` field is never given a key in its struct
+literal, so nothing about the requirement's text, or the code, gives
+`bestMatchingName`/`bestMatchingFieldByValue` anything to match
+against. Asked the user directly which of two approaches to take: a
+new auto-narrow heuristic trying to infer which field an "absence"
+requirement implies (real false-negative risk -- guessing at an
+unstated field from prose), or a link-prompt change letting the agent
+name the field itself, the same way it already names a *present*
+field's own value. The user chose the prompt change, explicitly
+preferring the agent's own judgment (already trusted for every other
+`sub_field`/`sub_stmts` decision) over a new matching heuristic.
+
+**Why a pure prompt change was not quite enough on its own.** Telling
+the agent it CAN name an absent field does nothing if the code side
+still rejects that name outright: `selectField`'s own "zero matches"
+branch errored whenever a field had neither a literal key nor a plain
+override -- exactly gin's own `Handlers` case. Making the agent's
+explicit claim actually succeed needed one additional, narrowly-
+scoped code change: verify the agent-named field is a GENUINE field
+of the literal's own struct type (even though never given a key by
+THIS literal), and if so, track its absence with a stable fingerprint
+instead of erroring. This is not a new matching heuristic -- nothing
+is being guessed at or auto-narrowed; it only VERIFIES an explicit
+claim the agent already made, the identical trust model `sub_field`/
+`sub_stmts` already use everywhere else.
+
+**Work.** New `codeindex.fieldsDeclaredOnLiteralType` (unexported)
+resolves every field a qualifying composite literal's own struct type
+declares, not just the ones that one literal happens to set --
+either an inline anonymous struct type (read directly) or a same-
+package named type (`ix.byID`, re-parsed the same way
+`parseSymbolFuncDecl` does); a cross-package type is left unresolved,
+never guessed at. `selectField`'s own "zero matches" branch now also
+accepts a field this function confirms, alongside the existing
+override check. `FingerprintField` hashes a stable sentinel
+(`fingerprint(&ast.BasicLit{...})`, the SAME hashing path every other
+fingerprint in this project already goes through, not a new one) for
+this case instead of dereferencing a now-possibly-nil `kv` --
+`FieldValue` and `FieldLines` were ALSO guarded the same way (a
+pre-existing comment in `FieldValue` asserting "`kv` is nil only when
+overrides is non-empty" was no longer true the moment this case
+existed, and `FieldLines` indexed `overrides[len(overrides)-1]`
+unconditionally, an out-of-range panic risk with zero overrides) --
+caught and fixed both before any test run, the same self-caught-nil-
+guard discipline this project has applied since G43's own
+`FieldValue`.
+
+`prompt.md`'s own `sub_field` rule (9) gained one sentence: an
+absent field, as long as it is a genuine field of the type being
+built, names the same way a present one does.
+
+**Tests.**
+`TestFingerprintFieldErrorsWhenFieldIsNotEvenDeclaredOnTheType`
+(renamed/narrowed from the old "set nowhere at all" control, which is
+no longer the right boundary -- a declared-but-absent field is now a
+valid case, not an error),
+`TestFingerprintFieldResolvesAFieldDeclaredButAbsentFromTheLiteral`,
+`TestFingerprintFieldChangesWhenAnAbsentFieldIsLaterSet`,
+`TestFieldLinesErrorsForAnAbsentFieldWithNoOverride`,
+`TestFieldValueEmptyForAnAbsentFieldWithNoOverride` (`codeindex`,
+direct); `TestFillResolvesAgentGivenSubFieldForAFieldAbsentFromTheLiteral`
+(`link`, end to end); `TestSubFieldTracksAFieldAbsentFromTheLiteral`
+(`drift`, the full O-2 lifecycle: ok while absent, an unrelated
+field's own edit does not flag it, changed the moment the field
+actually gets a value) -- confirmed, via a temporary revert, that all
+three end-to-end-relevant tests fail with the exact reported symptom
+(`no struct-literal field named "Handlers"`, or `changed` on an
+unrelated field's own edit).
+
+Full suite and `-race` green, zero regressions, including every
+existing `sub_field` test (the renamed control test's own fixture
+needed updating -- its field WAS genuinely declared on the type, so
+it is no longer the right example of "must still error").
+
+**Consequences.** O-2 is fixed, closing the last standing item from
+the eighth gin round (Round 20). What remains open: the standing
+`partial`-reads-as-drifted design question (Round 13); full
+build-constraint evaluation (held at the user's own direction).

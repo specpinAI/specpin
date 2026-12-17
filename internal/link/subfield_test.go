@@ -97,6 +97,54 @@ func TestFillComputesSubFieldFingerprint(t *testing.T) {
 	}
 }
 
+// TestFillResolvesAgentGivenSubFieldForAFieldAbsentFromTheLiteral is
+// the real gin case (O-2, G52): the agent names a field a requirement
+// describes as absent ("no middleware attached by default" implying
+// New's own Handlers field), even though New's own literal never
+// gives it a key at all. Resolves to a real sentinel fingerprint, not
+// a degradation note, as long as the field is a genuine field of the
+// literal's own struct type.
+func TestFillResolvesAgentGivenSubFieldForAFieldAbsentFromTheLiteral(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"type Engine struct {\n\tRedirectTrailingSlash bool\n\tHandlers []func()\n}\n\n" +
+			"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t}\n}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFP, err := ix.FingerprintField("x.New", "Handlers")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	items := []store.LinkItem{
+		{Req: "O-2", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.New", Role: store.Implements, SubField: "Handlers", SubFingerprint: "the-agent-made-this-up"},
+		}},
+	}
+	filled, notes := Fill(items, nil, ix)
+	if len(notes) != 0 {
+		t.Fatalf("an absent-but-declared field should not produce a degradation note: %v", notes)
+	}
+	got := filled[0].Symbols[0]
+	if got.SubField != "Handlers" {
+		t.Fatalf("got SubField %q, want Handlers", got.SubField)
+	}
+	if got.SubFingerprint != wantFP {
+		t.Fatalf("got SubFingerprint %q, want the index's own sentinel %q", got.SubFingerprint, wantFP)
+	}
+}
+
 // TestFillDegradesBadSubFieldWithoutLosingOtherSymbols mirrors
 // TestFillDegradesBadSubStmtsWithoutLosingOtherSymbols: one bad field
 // name on one symbol of one requirement must not cost every other

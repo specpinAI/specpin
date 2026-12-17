@@ -438,3 +438,45 @@ func TestSubFieldFlagsWhenFieldMovesOutOfLiteralWithDifferentValue(t *testing.T)
 		t.Fatalf("the effective value did change, got %v, want changed", got)
 	}
 }
+
+// TestSubFieldTracksAFieldAbsentFromTheLiteral is the real gin case
+// (O-2, G52): "no middleware attached by default" names the Handlers
+// field by implication, even though New's own literal never gives it
+// a key at all. Stays ok while the field stays absent (unlike a
+// whole-symbol link, an unrelated field's own edit must not flag
+// this), and flags changed the moment the field actually gets a
+// value -- the real drift this exists to catch.
+func TestSubFieldTracksAFieldAbsentFromTheLiteral(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-2", Kind: "outcome", Text: "No middleware is attached by default.", Quote: "No middleware is attached by default."},
+	}
+	reply := `{"items":[{"req":"O-2","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"Handlers"}]}]}`
+	src := "package x\n\n" +
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tHandlers []func()\n}\n\n" +
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t}\n}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	// An unrelated field changing must not flag O-2 at all.
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tHandlers []func()\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: false,\n\t}\n}\n")
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-2").State; got != ReqOK {
+		t.Fatalf("Handlers is still absent, an unrelated field changed: got %v, want ok", got)
+	}
+
+	// Handlers actually getting a value is the real drift.
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tHandlers []func()\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: false,\n\t\tHandlers: []func(){func() {}},\n\t}\n}\n")
+	rep, err = Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-2").State; got != ReqChanged {
+		t.Fatalf("Handlers now has a value, want changed: got %v", got)
+	}
+}
