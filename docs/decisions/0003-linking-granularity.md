@@ -1500,3 +1500,137 @@ rename-with-wrapper still flagging, whole-function links on `New`/
 `Default`) has been attempted yet -- each is a real, separate finding,
 not yet triaged against this project's own "missed drift first"
 priority.
+
+## Round 17: the rest of the seventh round's ranked list, four more real findings closed (G32-G35)
+
+The same seventh round's own ranked list, worked in the order given.
+Items 1 (the regression) and 3 (`sub_stmts` catching a later
+reassignment) were already G31 and G25 respectively; the remaining
+four are new work.
+
+**G32. Explain still couldn't judge a swapped implementation.**
+Detection already flagged `binding.JSON` as changed (G22); explain
+showed only its new one-line construction
+(`JSON Binding = laxJSONBinding{}`), never what `laxJSONBinding`
+actually does, leaving the verdict stuck on `unsure`.
+
+**Work.** A new `codeindex.Index.ValueTypeMethods(varID)` re-parses
+the var's own file, extracts the type name its current value
+constructs (a composite literal, directly or through one leading `&`
+-- `laxJSONBinding{}` or `&laxJSONBinding{}` -- resolved against the
+same package or, via `importedPackageNames`, a qualified one), and
+returns every method declared on that type. `buildExplainInput` folds
+these into `OldCode`/`NewCode` (via a shared `includeValueTypeMethods`
+helper) at every place a var's own code is already shown: the linked
+symbol itself, each `ChangedRefs` entry, and each newly-referenced
+symbol (G28). Returns nil, no error, for anything that isn't a
+composite literal with an explicit named type -- a bare identifier, a
+function call, an elided-type literal -- nothing to resolve, not a
+failure.
+
+**Tests.** `TestValueTypeMethodsFindsMethodsOfComposteLitType`,
+`TestValueTypeMethodsResolvesPointerLiteral`,
+`TestValueTypeMethodsEmptyForNonCompositeLiteral`,
+`TestValueTypeMethodsRejectsNonVar` (`codeindex`);
+`TestExplainInputIncludesSwappedImplementationMethods` (`drift`, the
+exact `TestCheckSymbolFlagsChangedCrossPackageReference` scenario,
+through explain) -- confirmed, via a temporary revert, to fail
+without the fix.
+
+**G33. Recovery 503 (D6) was missed every round: a linked function's
+real behavior lived in a parameter, fed in by a different, unlinked
+caller.** `CustomRecoveryWithWriter`'s own body only ever calls its
+own `handler` parameter; it never names `defaultHandleRecovery`, the
+function `RecoveryWithWriter` actually passes in. `ReferencedSymbols`
+only ever looks forward (what a symbol's own body names); this needed
+the reverse direction -- who calls IN to this symbol, and what do they
+hand it.
+
+**Work.** A new `codeindex.Index.FuncArgReferences(symbolID)` scans
+every file in `symbolID`'s own directory for a call site whose callee
+is `symbolID`'s own bare name, and collects every bare-identifier
+argument that names a package-level func -- same-package only, every
+argument position checked (not only ones provably function-typed;
+this project avoids `go/types` throughout, and a bare identifier
+naming a package-level func, passed into a call to `symbolID`, is
+specific enough on its own). Folded directly into `ReferencedSymbols`
+itself (for a plain `func` only, not a method, whose call sites are
+selectors, not bare names) via a small `mergeSymbolSets` helper, so it
+flows automatically into `RefFingerprints`, `ChangedRefs`, and
+explain's own newly-referenced-symbol handling with no further
+plumbing.
+
+**Tests.** `TestFuncArgReferencesFindsFunctionPassedAsValue`,
+`TestFuncArgReferencesIgnoresNonFuncArgs`,
+`TestFuncArgReferencesRejectsMethod`,
+`TestReferencedSymbolsIncludesFuncArgReferences` (`codeindex`);
+`TestCheckSymbolFlagsChangedFuncArgReference` (`drift`, end to end) --
+confirmed, by deleting the new file entirely, that the test suite does
+not even compile without it.
+
+**G34. Two calls down (H2b) was missed every round: a changed value
+sat below a reference's own reference.** `jsonBinding.Bind`'s own body
+calls `decodeJSON`; `decodeJSON` calls `validate`, where the real
+change was. `ReferencedSymbols` only ever followed one level.
+
+**Work.** A new `extendOneLevelDeeper(rootID, level1)` adds, to a
+one-level reference set, each of those references' own one further
+level (via the raw one-level matcher directly, never through
+`ReferencedSymbols` itself, which would recursively re-expand its own
+result every call and never terminate on a cyclic call graph) --
+`rootID` excluded even if a depth-2 path cycles back to it. Wired into
+all three of `ReferencedSymbols`/`InRange`/`InField`. Fingerprint
+tracking only, deliberately: this widens what `RefFingerprints`/
+`ChangedRefs` follows (so detection catches a depth-2 change), but a
+presentation layer still only narrows `OldCode`/`NewCode` to
+depth-1 references -- showing code several calls removed from the
+actual linked symbol has diminishing relevance the deeper it goes, and
+no `--explain` changes were needed for this: the generic
+`changedReferences` loop over `RefFingerprints` already covers
+whatever is in that map, regardless of how it got there.
+
+**Tests.** `TestReferencedSymbolsFollowsOneMoreLevel`,
+`TestReferencedSymbolsStopsAtTwoLevels` (the control: depth 3 is NOT
+followed), `TestReferencedSymbolsDepthTwoExcludesCycleBackToRoot`
+(`codeindex`); `TestCheckSymbolFlagsChangedDepthTwoReference` (`drift`,
+end to end, confirming no `drift.go` change was needed at all).
+
+**G35. Coarse anchors flagged every requirement on the same struct
+literal.** Several requirements all anchored (via `sub_stmts`) to
+gin's own `New` flagged on *any* field's own change, since `sub_stmts`
+cannot separate one field from a sibling set by the same statement.
+Unlike G32-G34, this one is a real design tradeoff, not a mechanical
+bug -- asked of the user directly before writing any code: auto-
+narrowing by matching a requirement's own text against field names
+risks narrowing to the *wrong* field, silently dropping the real one,
+a false negative. The user chose "auto-narrow only when unambiguous."
+
+**Work.** `link.Fill` gained a `reqs []store.Requirement` parameter
+(both call sites, `link.go` and `accept.go`, now pass `b.reqs`) so it
+can see a requirement's own text at all. When a `sub_stmts` range sets
+more than one struct field (`codeindex.Index.FieldNamesInRange`, a
+thin exported wrapper over the existing `fieldNamesSetIn`) and no
+`sub_field` was given, `bestMatchingField` checks whether exactly one
+field's own camelCase words (skipping a short stopword list -- "by",
+"of", "to", ... -- that would otherwise match almost any text by
+coincidence) all appear in the requirement's text or quote. Exactly
+one qualifying field auto-narrows (falls through to the existing
+`SubField` resolution code, as if the agent had supplied it); zero or
+more than one leaves the ref at its coarser `sub_stmts` anchor,
+unchanged -- never a guess among several candidates.
+
+**Tests.** `TestFillAutoNarrowsSubStmtsToSubFieldWhenUnambiguous`;
+`TestFillDoesNotAutoNarrowWhenNoFieldClearlyMatches` and
+`TestFillDoesNotAutoNarrowWhenBothFieldsMatch` (the two ambiguous
+controls) (`link`).
+
+G32-G35 all verified against the full suite, `-race` included, zero
+regressions. **Consequences.** Of the seventh round's full ranked
+list, only the explicitly-deferred "smaller noise" bucket remains
+untouched: a field moved out of a literal with its effective value
+unchanged still flags (fingerprinting every assignment expression
+combined, not the last/effective one); a rename behind a wrapper
+still reports `changed` even though explain now correctly says
+`still_matches` for it; and the two whole-function links on `New`/
+`Default` flag on any edit to that function, the same coarse-anchor
+shape G35 just fixed for narrower links, not yet applied there.

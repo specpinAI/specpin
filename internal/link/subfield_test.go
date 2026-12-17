@@ -81,7 +81,7 @@ func TestFillComputesSubFieldFingerprint(t *testing.T) {
 			{ID: "x.New", Role: store.Implements, SubField: "RedirectTrailingSlash", SubFingerprint: "the-agent-made-this-up"},
 		}},
 	}
-	filled, notes := Fill(items, ix)
+	filled, notes := Fill(items, nil, ix)
 	if len(notes) != 0 {
 		t.Fatalf("a valid field should not produce a degradation note: %v", notes)
 	}
@@ -111,7 +111,7 @@ func TestFillDegradesBadSubFieldWithoutLosingOtherSymbols(t *testing.T) {
 			{ID: "x.New", Role: store.Implements, SubField: "RedirectTrailingSlash"}, // good
 		}},
 	}
-	filled, notes := Fill(items, ix)
+	filled, notes := Fill(items, nil, ix)
 	if len(notes) != 1 {
 		t.Fatalf("want exactly one degradation note, got %v", notes)
 	}
@@ -151,7 +151,7 @@ func TestFillSubFieldOverwritesSubStmtsWhenBothGiven(t *testing.T) {
 			{ID: "x.New", Role: store.Implements, SubStmts: &[2]int{1, 1}, SubField: "RedirectTrailingSlash"},
 		}},
 	}
-	filled, notes := Fill(items, ix)
+	filled, notes := Fill(items, nil, ix)
 	if len(notes) != 0 {
 		t.Fatalf("both should resolve cleanly: %v", notes)
 	}
@@ -164,5 +164,86 @@ func TestFillSubFieldOverwritesSubStmtsWhenBothGiven(t *testing.T) {
 	}
 	if got.SubFingerprint != fieldFP {
 		t.Fatalf("got SubFingerprint %q, want the field's own %q to govern (not the statement's %q)", got.SubFingerprint, fieldFP, stmtFP)
+	}
+}
+
+// TestFillAutoNarrowsSubStmtsToSubFieldWhenUnambiguous is the real
+// gin finding: several requirements all anchored (via sub_stmts) to
+// the very same struct-literal statement flagged on ANY field's own
+// change, since sub_stmts cannot separate RedirectTrailingSlash from
+// ForwardedByClientIP -- both set in the one statement an agent gave.
+// When the requirement's own text unambiguously names one of them,
+// Fill now narrows to sub_field itself, without the agent ever
+// supplying it.
+func TestFillAutoNarrowsSubStmtsToSubFieldWhenUnambiguous(t *testing.T) {
+	ix := subFieldIndex(t)
+	items := []store.LinkItem{
+		{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.New", Role: store.Implements, SubStmts: &[2]int{1, 1}},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "Trailing-slash redirect defaults on.", Quote: "Trailing-slash redirect defaults on."},
+	}
+	filled, notes := Fill(items, reqs, ix)
+	if len(notes) != 0 {
+		t.Fatalf("auto-narrowing should not itself produce a note: %v", notes)
+	}
+	got := filled[0].Symbols[0]
+	if got.SubField != "RedirectTrailingSlash" {
+		t.Fatalf("want auto-narrowed to RedirectTrailingSlash, got SubField %q", got.SubField)
+	}
+	wantFP, err := ix.FingerprintField("x.New", "RedirectTrailingSlash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SubFingerprint != wantFP {
+		t.Fatalf("got SubFingerprint %q, want the field's own %q", got.SubFingerprint, wantFP)
+	}
+}
+
+// TestFillDoesNotAutoNarrowWhenNoFieldClearlyMatches is the control:
+// when the requirement's own text names neither field clearly, Fill
+// must stay at the coarser sub_stmts anchor rather than guess -- a
+// wrong narrow would silently stop tracking the real field, the one
+// false-negative class this project treats as most severe.
+func TestFillDoesNotAutoNarrowWhenNoFieldClearlyMatches(t *testing.T) {
+	ix := subFieldIndex(t)
+	items := []store.LinkItem{
+		{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.New", Role: store.Implements, SubStmts: &[2]int{1, 1}},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "Engine defaults are set.", Quote: "Engine defaults are set."},
+	}
+	filled, _ := Fill(items, reqs, ix)
+	got := filled[0].Symbols[0]
+	if got.SubField != "" {
+		t.Fatalf("want no auto-narrow (neither field is clearly named), got SubField %q", got.SubField)
+	}
+	if got.SubStmts == nil || *got.SubStmts != [2]int{1, 1} {
+		t.Fatalf("want the original sub_stmts anchor preserved, got %+v", got.SubStmts)
+	}
+}
+
+// TestFillDoesNotAutoNarrowWhenBothFieldsMatch checks the other
+// ambiguous case: a requirement whose text happens to name BOTH
+// fields must also stay at sub_stmts -- bestMatchingField only ever
+// acts on exactly one unambiguous match, never picks one of several.
+func TestFillDoesNotAutoNarrowWhenBothFieldsMatch(t *testing.T) {
+	ix := subFieldIndex(t)
+	items := []store.LinkItem{
+		{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.New", Role: store.Implements, SubStmts: &[2]int{1, 1}},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "Trailing-slash redirect and client IP forwarded both default on.", Quote: "Trailing-slash redirect and client IP forwarded both default on."},
+	}
+	filled, _ := Fill(items, reqs, ix)
+	got := filled[0].Symbols[0]
+	if got.SubField != "" {
+		t.Fatalf("want no auto-narrow (both fields match), got SubField %q", got.SubField)
 	}
 }

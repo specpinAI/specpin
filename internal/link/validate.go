@@ -3,6 +3,7 @@ package link
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/store"
@@ -188,7 +189,12 @@ func referencedSymbolsFor(ix *codeindex.Index, ref store.SymbolRef) ([]codeindex
 // resolve, SubField's own resolution overwrites SubFingerprint/
 // SubLines (the narrower anchor wins; see store.SymbolRef's own doc
 // comment).
-func Fill(items []store.LinkItem, ix *codeindex.Index) ([]store.LinkItem, []string) {
+func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index) ([]store.LinkItem, []string) {
+	reqByID := map[string]store.Requirement{}
+	for _, r := range reqs {
+		reqByID[r.ID] = r
+	}
+
 	out := make([]store.LinkItem, len(items))
 	var notes []string
 	for i, item := range items {
@@ -208,6 +214,27 @@ func Fill(items []store.LinkItem, ix *codeindex.Index) ([]store.LinkItem, []stri
 						ref.SubFingerprint = fp
 						if lines, err := ix.SubRangeLines(s.ID, s.SubStmts[0], s.SubStmts[1]); err == nil {
 							ref.SubLines = &lines
+						}
+						// Auto-narrow to sub_field when the selected
+						// range sets more than one struct field and the
+						// requirement's own text unambiguously names
+						// exactly one of them -- never guesses; stays
+						// at this coarser sub_stmts anchor whenever
+						// that match is not clear-cut. A real field-
+						// testing find: several requirements all
+						// anchored to the very same struct-literal
+						// statement (gin's own New) flagged on ANY
+						// field's own change, since sub_stmts alone
+						// cannot tell which field a requirement
+						// actually names.
+						if s.SubField == "" {
+							if names, err := ix.FieldNamesInRange(s.ID, s.SubStmts[0], s.SubStmts[1]); err == nil && len(names) > 1 {
+								if req, ok := reqByID[item.Req]; ok {
+									if field, ok := bestMatchingField(names, req.Text+" "+req.Quote); ok {
+										s.SubField = field // falls through to the SubField block below, as if the agent had given it
+									}
+								}
+							}
 						}
 					}
 				}
@@ -253,6 +280,82 @@ func Fill(items []store.LinkItem, ix *codeindex.Index) ([]store.LinkItem, []stri
 		out[i] = cp
 	}
 	return out, notes
+}
+
+// fieldMatchStopwords are short, common connector words skipped when
+// scoring a field name's own camelCase words against a requirement's
+// text -- without this, a word like "by" or "on" matches almost any
+// requirement as a coincidental substring, making bestMatchingField's
+// own "every word must appear" rule meaningless.
+var fieldMatchStopwords = map[string]bool{
+	"a": true, "an": true, "the": true, "by": true, "of": true,
+	"to": true, "in": true, "is": true, "on": true, "at": true,
+	"it": true, "or": true, "and": true, "for": true, "with": true,
+}
+
+// splitCamelWords splits a Go identifier like "RedirectTrailingSlash"
+// into its own lowercase camelCase-boundary words ("redirect",
+// "trailing", "slash") -- the same boundary rule codeindex's own
+// tokenizer uses, duplicated here (unexported there) for link's own
+// narrow need: scoring a struct field's name against a requirement's
+// plain-English text, not indexing a whole symbol.
+func splitCamelWords(name string) []string {
+	var words []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, strings.ToLower(string(cur)))
+			cur = nil
+		}
+	}
+	runes := []rune(name)
+	for i, r := range runes {
+		switch {
+		case !unicode.IsLetter(r) && !unicode.IsDigit(r):
+			flush()
+		case i > 0 && unicode.IsUpper(r) && unicode.IsLower(runes[i-1]):
+			flush()
+			cur = append(cur, r)
+		default:
+			cur = append(cur, r)
+		}
+	}
+	flush()
+	return words
+}
+
+// bestMatchingField returns the one field in fields every one of
+// whose own camelCase words (skipping fieldMatchStopwords) appears
+// somewhere in text, case-insensitive -- but only when EXACTLY ONE
+// field qualifies. Zero matches, or more than one, both report
+// ok=false: narrowing to the wrong field would silently stop
+// tracking the real one, a false negative, so this only ever acts
+// when there is one unambiguous answer, never a guess among several.
+func bestMatchingField(fields []string, text string) (field string, ok bool) {
+	lower := strings.ToLower(text)
+	count := 0
+	for _, f := range fields {
+		words := splitCamelWords(f)
+		matched := false
+		for _, w := range words {
+			if fieldMatchStopwords[w] {
+				continue
+			}
+			matched = true
+			if !strings.Contains(lower, w) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			field = f
+			count++
+		}
+	}
+	if count != 1 {
+		return "", false
+	}
+	return field, true
 }
 
 func symbolBaseName(id string) string {

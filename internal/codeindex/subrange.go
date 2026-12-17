@@ -150,6 +150,23 @@ func (ix *Index) RangeOverrideLines(symbolID string, stmtStart, stmtEnd int) ([]
 	return out, nil
 }
 
+// FieldNamesInRange returns, deduplicated, in source order, the name
+// of every struct field symbolID's stmtStart..stmtEnd'th statements
+// themselves set -- either as a composite literal's own key:value
+// entry, or as a direct x.Field = value assignment (fieldNamesSetIn,
+// exported here for link validation's own use: when exactly one such
+// field name unambiguously matches the requirement's own text, a
+// sub_stmts link can be auto-narrowed to sub_field, so two different
+// requirements both naming a field set by the same statement do not
+// share a false alarm whenever only one of their own fields changes).
+func (ix *Index) FieldNamesInRange(symbolID string, stmtStart, stmtEnd int) ([]string, error) {
+	_, _, _, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
+	if err != nil {
+		return nil, err
+	}
+	return fieldNamesSetIn(stmts), nil
+}
+
 // overrideStmtsFor returns, as synthetic *ast.ExprStmt nodes, every
 // later plain assignment (anywhere in fd, duplicates from within
 // stmts itself included -- harmless, just redundant hashing) to any

@@ -196,6 +196,7 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 				oldParts = append(oldParts, s)
 			}
 		}
+		includeValueTypeMethods(oldIx, ref.ID, &oldParts, &idents)
 	}
 	for _, sr := range req.Symbols {
 		idents = append(idents, symbolBareName(sr.ID))
@@ -237,6 +238,7 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 					newParts = append(newParts, s)
 				}
 			}
+			includeValueTypeMethods(ix, sr.ID, &newParts, &idents)
 		}
 		if !hasOrigRef {
 			continue
@@ -260,6 +262,8 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 				}
 			}
 			idents = append(idents, symbolBareName(refID))
+			includeValueTypeMethods(oldIx, refID, &oldParts, &idents)
+			includeValueTypeMethods(ix, refID, &newParts, &idents)
 		}
 		// A reference sr's own edited text added -- a new callee, a
 		// const first used here since baseline -- was never in
@@ -284,6 +288,7 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 					newParts = append(newParts, src)
 				}
 				idents = append(idents, symbolBareName(c.ID))
+				includeValueTypeMethods(ix, c.ID, &newParts, &idents)
 			}
 		}
 	}
@@ -297,6 +302,33 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 		Identifiers:    idents,
 	}
 	return in, strings.Join(oldFPs, ","), strings.Join(newFPs, ",")
+}
+
+// includeValueTypeMethods appends, to parts and idents, the source of
+// every method on the named type id's own current value constructs
+// (codeindex.Index.ValueTypeMethods) -- a no-op for anything that
+// isn't a var, or whose value isn't a composite literal with an
+// explicit named type. Showing only an interface-typed var's own
+// one-line construction ("JSON = laxJSONBinding{}") names a type
+// without showing any of its behavior, the real reason a real
+// field-testing round's swapped-implementation case stayed "unsure":
+// the agent could see WHAT changed but not what the new implementation
+// actually does.
+func includeValueTypeMethods(ix *codeindex.Index, id string, parts, idents *[]string) {
+	sym, ok := ix.Lookup(id)
+	if !ok || sym.Kind != codeindex.KindVar {
+		return
+	}
+	methods, err := ix.ValueTypeMethods(id)
+	if err != nil {
+		return
+	}
+	for _, m := range methods {
+		if src, err := ix.Source(m.ID); err == nil {
+			*parts = append(*parts, src)
+			*idents = append(*idents, symbolBareName(m.ID))
+		}
+	}
 }
 
 // symbolBareName returns id's declared name without its package or

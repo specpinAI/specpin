@@ -14,10 +14,21 @@ import (
 // directly), or a selector's method name (`recv.Method()`, or
 // `recv.Method` passed as a value, matched against same-package
 // methods purely by name, since this project avoids go/types
-// throughout and so never resolves recv's actual type) -- one level
-// only: it never looks at what those symbols themselves reference.
-// Only meaningful for a func or method; returns an error for any
-// other Kind, the same restriction selectStmts already has.
+// throughout and so never resolves recv's actual type) -- plus every
+// one of those own func/method references' own one further level of
+// references (extendOneLevelDeeper): a real field-testing gap found a
+// changed reference two calls below a linked symbol (gin's own
+// jsonBinding.Bind -> decodeJSON -> validate) invisible when only one
+// level was followed. Fingerprint tracking only, deliberately not
+// extended to presentation: this widens what RefFingerprints/
+// ChangedRefs follows, so detection catches a depth-2 change, but a
+// presentation layer still narrows OldCode/NewCode to depth-1
+// references, the same as before -- going two calls deep into WHY
+// something changed would show the agent code several calls removed
+// from the actual linked symbol, with diminishing relevance the
+// deeper it goes. Only meaningful for a func or method; returns an
+// error for any other Kind, the same restriction selectStmts already
+// has.
 //
 // There is no scope or shadowing tracking: a local variable or
 // parameter that happens to share a package-level name is still
@@ -39,7 +50,78 @@ func (ix *Index) ReferencedSymbols(symbolID string) ([]Symbol, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ix.referencedSymbolsIn(sym, symbolID, fd.Body, importedPackageNames(f)), nil
+	level1 := ix.referencedSymbolsIn(sym, symbolID, fd.Body, importedPackageNames(f))
+	extended := ix.extendOneLevelDeeper(symbolID, level1)
+	if sym.Kind == KindFunc {
+		// FuncArgReferences' own reverse direction -- a same-package
+		// caller passing symbolID a named function as a value -- only
+		// makes sense for the whole symbol, never a narrower sub_field/
+		// sub_stmts anchor (which calls symbolID, not which caller feeds
+		// it, has no narrower meaning), so this is added here only, not
+		// in ReferencedSymbolsInRange/InField below.
+		if callerArgs, err := ix.FuncArgReferences(symbolID); err == nil {
+			extended = mergeSymbolSets(symbolID, extended, callerArgs)
+		}
+	}
+	return extended, nil
+}
+
+// mergeSymbolSets unions every one of sets into one, deduplicated by
+// ID and sorted, excluding rootID even if one of the sets names it
+// (the same self-reference exclusion referencedSymbolsIn and
+// extendOneLevelDeeper already make).
+func mergeSymbolSets(rootID string, sets ...[]Symbol) []Symbol {
+	seen := map[string]bool{rootID: true}
+	var out []Symbol
+	for _, set := range sets {
+		for _, s := range set {
+			if !seen[s.ID] {
+				seen[s.ID] = true
+				out = append(out, s)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// extendOneLevelDeeper adds, to level1, every symbol each one of
+// level1's own func/method members itself references one further
+// level -- its own WHOLE body, via the raw one-level matcher
+// (referencedSymbolsIn) directly, never through ReferencedSymbols
+// itself, which would recursively re-expand its own result one more
+// level every time and never terminate on a cyclic call graph. Always
+// exactly depth 2 from rootID, regardless of how deep level1's own
+// members' call graphs actually go. rootID is excluded from the
+// result even if a depth-2 path cycles back to it (B calling back
+// into A), the same self-reference exclusion referencedSymbolsIn
+// already makes for its own direct argument.
+func (ix *Index) extendOneLevelDeeper(rootID string, level1 []Symbol) []Symbol {
+	seen := map[string]bool{rootID: true}
+	var out []Symbol
+	add := func(s Symbol) {
+		if !seen[s.ID] {
+			seen[s.ID] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range level1 {
+		add(s)
+	}
+	for _, s := range level1 {
+		if s.Kind != KindFunc && s.Kind != KindMethod {
+			continue
+		}
+		_, f, fd, err := ix.parseSymbolFuncDecl(s.ID)
+		if err != nil {
+			continue
+		}
+		for _, d := range ix.referencedSymbolsIn(&s, s.ID, fd.Body, importedPackageNames(f)) {
+			add(d)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 // ReferencedSymbolsInRange is ReferencedSymbols scoped to just
@@ -65,7 +147,8 @@ func (ix *Index) ReferencedSymbolsInRange(symbolID string, stmtStart, stmtEnd in
 		return nil, err
 	}
 	all := append(append([]ast.Stmt{}, stmts...), overrideStmtsFor(fd, stmts)...)
-	return ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: all}, importedPackageNames(f)), nil
+	level1 := ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: all}, importedPackageNames(f))
+	return ix.extendOneLevelDeeper(symbolID, level1), nil
 }
 
 // ReferencedSymbolsInField is ReferencedSymbols scoped to field's own
@@ -87,7 +170,8 @@ func (ix *Index) ReferencedSymbolsInField(symbolID, field string) ([]Symbol, err
 	for i, e := range exprs {
 		stmts[i] = &ast.ExprStmt{X: e}
 	}
-	return ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: stmts}, importedPackageNames(f)), nil
+	level1 := ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: stmts}, importedPackageNames(f))
+	return ix.extendOneLevelDeeper(symbolID, level1), nil
 }
 
 // referencedSymbolsIn is ReferencedSymbols' own matching logic,

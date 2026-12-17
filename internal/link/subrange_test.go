@@ -83,7 +83,7 @@ func TestFillComputesSubFingerprint(t *testing.T) {
 			{ID: "x.Login", Role: store.Implements, SubStmts: &[2]int{1, 2}, SubFingerprint: "the-agent-made-this-up"},
 		}},
 	}
-	filled, notes := Fill(items, ix)
+	filled, notes := Fill(items, nil, ix)
 	if len(notes) != 0 {
 		t.Fatalf("a valid range should not produce a degradation note: %v", notes)
 	}
@@ -115,7 +115,7 @@ func TestFillDegradesBadSubStmtsWithoutLosingOtherSymbols(t *testing.T) {
 			{ID: "x.Login", Role: store.Implements, SubStmts: &[2]int{1, 2}}, // good
 		}},
 	}
-	filled, notes := Fill(items, ix)
+	filled, notes := Fill(items, nil, ix)
 	if len(notes) != 1 {
 		t.Fatalf("want exactly one degradation note, got %v", notes)
 	}

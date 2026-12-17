@@ -46,7 +46,7 @@ func TestFillPopulatesRefFingerprints(t *testing.T) {
 			{ID: "x.Login", Role: store.Implements},
 		}},
 	}
-	filled, notes := Fill(items, ix)
+	filled, notes := Fill(items, nil, ix)
 	if len(notes) != 0 {
 		t.Fatalf("want no notes, got %v", notes)
 	}
@@ -67,7 +67,7 @@ func TestFillSkipsRefFingerprintsWhenNothingToReference(t *testing.T) {
 			{ID: "x.N", Role: store.Implements},
 		}},
 	}
-	filled, notes := Fill(items, ix)
+	filled, notes := Fill(items, nil, ix)
 	if len(notes) != 0 {
 		t.Fatalf("want no notes, got %v", notes)
 	}
@@ -111,7 +111,7 @@ func TestFillPopulatesRefFingerprintsForMethodCall(t *testing.T) {
 			{ID: "x.Login", Role: store.Implements},
 		}},
 	}
-	filled, notes := Fill(items, ix)
+	filled, notes := Fill(items, nil, ix)
 	if len(notes) != 0 {
 		t.Fatalf("want no notes, got %v", notes)
 	}
@@ -135,7 +135,7 @@ func TestFillPopulatesRefFingerprintsForSubRangedSymbol(t *testing.T) {
 			{ID: "x.Login", Role: store.Implements, SubStmts: &[2]int{1, 1}},
 		}},
 	}
-	filled, notes := Fill(items, ix)
+	filled, notes := Fill(items, nil, ix)
 	if len(notes) != 0 {
 		t.Fatalf("want no notes, got %v", notes)
 	}
@@ -188,7 +188,7 @@ func TestFillScopesRefFingerprintsToSubField(t *testing.T) {
 			{ID: "x.New", Role: store.Implements, SubField: "MaxMultipartMemory"},
 		}},
 	}
-	filled, notes := Fill(items, ix)
+	filled, notes := Fill(items, nil, ix)
 	if len(notes) != 0 {
 		t.Fatalf("want no notes, got %v", notes)
 	}
@@ -239,7 +239,7 @@ func TestFillPopulatesInitFingerprintForVar(t *testing.T) {
 			{ID: "x.NotFoundBody", Role: store.Implements},
 		}},
 	}
-	filled, notes := Fill(items, ix)
+	filled, notes := Fill(items, nil, ix)
 	if len(notes) != 0 {
 		t.Fatalf("want no notes, got %v", notes)
 	}

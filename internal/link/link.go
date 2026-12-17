@@ -280,7 +280,7 @@ func runBatches(st *store.Store, p *prepared, slug string, respond Respond, agen
 				batchProblems = Validate(items, b.reqs, p.ix)
 			}
 			if len(batchProblems) == 0 {
-				filled, notes := Fill(items, p.ix)
+				filled, notes := Fill(items, b.reqs, p.ix)
 				allItems = append(allItems, filled...)
 				allNotes = append(allNotes, notes...)
 				ok = true

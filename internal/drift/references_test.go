@@ -315,6 +315,167 @@ func TestCheckSymbolFlagsChangedCrossPackageReference(t *testing.T) {
 	}
 }
 
+// TestExplainInputIncludesSwappedImplementationMethods closes a real
+// gin gap found testing the same scenario as
+// TestCheckSymbolFlagsChangedCrossPackageReference through explain:
+// detection already flags binding.JSON as changed, but the old
+// buildExplainInput only ever showed its one-line construction
+// ("JSON Binding = looseBinding{}"), never looseBinding's own Bind
+// method -- so an agent could see THAT the implementation changed but
+// not WHAT it actually does differently, leaving explain stuck on
+// "unsure".
+func TestExplainInputIncludesSwappedImplementationMethods(t *testing.T) {
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("go.mod", "module x\n\ngo 1.22\n")
+	r.Write("binding/binding.go", "package binding\n\n"+
+		"type Binding interface{ Bind() bool }\n\n"+
+		"type jsonBinding struct{}\n"+
+		"func (jsonBinding) Bind() bool { return true }\n\n"+
+		"var JSON Binding = jsonBinding{}\n")
+	r.Write("gin.go", "package x\n\n"+
+		"import \"x/binding\"\n\n"+
+		"func ShouldBindJSON() bool {\n\treturn binding.JSON.Bind()\n}\n")
+	commit := r.Commit("first")
+
+	st, _, err := store.Init(r.Dir, store.AgentConfig{Name: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "JSON binding validates the request.", Quote: "JSON binding validates the request."},
+	}
+	approveDocVersion(t, st, "doc", 1, reqs, commit)
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.ShouldBindJSON","role":"implements"}]}]}`
+	res, err := link.Link(st, "doc", func(string) (string, error) { return reply, nil }, "fake", commit, link.Options{}, t0)
+	if err != nil {
+		t.Fatalf("link: %v %v", err, res.Problems)
+	}
+	if _, err := link.ApproveLinks(st, "doc", false, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	r.Write("binding/binding.go", "package binding\n\n"+
+		"type Binding interface{ Bind() bool }\n\n"+
+		"type jsonBinding struct{}\n"+
+		"func (jsonBinding) Bind() bool { return true }\n\n"+
+		"type looseBinding struct{}\n"+
+		"func (looseBinding) Bind() bool { return false }\n\n"+
+		"var JSON Binding = looseBinding{}\n")
+	r.Commit("swap JSON for a looser binding")
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := d.Baseline()
+	curReqs, err := st.Requirements("doc", baseline.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ix := buildIndex(t, r.Dir)
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := checkRequirement(curReqs[0], items, nil, ix)
+	if rr.State != ReqChanged {
+		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
+	}
+
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	if !strings.Contains(in.NewCode, "func (looseBinding) Bind() bool { return false }") {
+		t.Fatalf("new code should include the new implementation's own Bind method, got %q", in.NewCode)
+	}
+}
+
+// TestCheckSymbolFlagsChangedDepthTwoReference is the real gin case
+// (H2b): a requirement linked to Bind, whose own body only calls
+// decodeJSON, must still flag when validate -- two calls below Bind,
+// never named in Bind's own text -- changes. No drift.go change was
+// needed for this: ReferencedSymbols now follows one more level
+// itself, so RefFingerprints (populated by link.Fill, the same
+// mechanism as always) already includes validate, and
+// changedReferences' own generic loop over RefFingerprints catches it
+// exactly like any depth-1 reference.
+func TestCheckSymbolFlagsChangedDepthTwoReference(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A request body binds to JSON.", Quote: "A request body binds to JSON."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.Bind","role":"implements"}]}]}`
+	src := "package x\n\n" +
+		"func validate() bool { return true }\n\n" +
+		"func decodeJSON() bool { return validate() }\n\n" +
+		"func Bind() bool { return decodeJSON() }\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func validate() bool { return false }\n\n"+ // the depth-2 change
+		"func decodeJSON() bool { return validate() }\n\n"+
+		"func Bind() bool { return decodeJSON() }\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqChanged {
+		t.Fatalf("got %v, want changed (validate, two calls below Bind, changed)", req.State)
+	}
+	if got := req.Symbols[0].ChangedRefs; len(got) != 1 || got[0] != "x.validate" {
+		t.Fatalf("got ChangedRefs %+v, want [x.validate]", got)
+	}
+}
+
+// TestCheckSymbolFlagsChangedFuncArgReference is the real gin case
+// (D6/Recovery 503): a requirement linked to CustomRecoveryWithWriter
+// must still flag when defaultHandleRecovery -- the function actually
+// doing the work, passed in as a value by a different, unlinked
+// function (RecoveryWithWriter) -- changes. CustomRecoveryWithWriter's
+// own body never names defaultHandleRecovery at all.
+func TestCheckSymbolFlagsChangedFuncArgReference(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A panic recovers with a 500 response.", Quote: "A panic recovers with a 500 response."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.CustomRecoveryWithWriter","role":"implements"}]}]}`
+	src := "package x\n\n" +
+		"func defaultHandleRecovery() int { return 500 }\n\n" +
+		"func CustomRecoveryWithWriter(handler func() int) int {\n" +
+		"\treturn handler()\n" +
+		"}\n\n" +
+		"func RecoveryWithWriter() int {\n" +
+		"\treturn CustomRecoveryWithWriter(defaultHandleRecovery)\n" +
+		"}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func defaultHandleRecovery() int { return 503 }\n\n"+ // the real change
+		"func CustomRecoveryWithWriter(handler func() int) int {\n"+
+		"\treturn handler()\n"+
+		"}\n\n"+
+		"func RecoveryWithWriter() int {\n"+
+		"\treturn CustomRecoveryWithWriter(defaultHandleRecovery)\n"+
+		"}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqChanged {
+		t.Fatalf("got %v, want changed (defaultHandleRecovery, passed in by RecoveryWithWriter, changed)", req.State)
+	}
+	if got := req.Symbols[0].ChangedRefs; len(got) != 1 || got[0] != "x.defaultHandleRecovery" {
+		t.Fatalf("got ChangedRefs %+v, want [x.defaultHandleRecovery]", got)
+	}
+}
+
 // TestCheckSymbolFlagsChangedInitOverride is the real gin case a
 // fourth field-test round found, end to end: a 404 response body var
 // is declared once and linked directly; a new file's init() function

@@ -210,6 +210,18 @@ set it) -- a real gap a fourth field-testing round found: a statement
 after the one `sub_field` anchors, overriding what it just set, was
 otherwise invisible, since the literal's own value never changed.
 
+`sub_field` does not have to come from the agent at all: when a
+`sub_stmts` range sets more than one struct field and the
+requirement's own text unambiguously names exactly one of them (every
+one of that field's own camelCase words appears in the requirement's
+text or quote, and no other field in the same range also qualifies),
+`link.Fill` narrows to that field itself. A real field-testing find:
+several requirements all anchored to the very same struct-literal
+statement flagged on any field's own change, since `sub_stmts` alone
+cannot tell which field a requirement actually names. Never a guess:
+zero matches, or more than one, both leave the ref at its coarser
+`sub_stmts` anchor.
+
 `sub_lines` is whichever of `sub_stmts` or `sub_field` actually
 governs, resolved to real file lines (`[42, 42]` above) -- computed
 once, same as `lines` is, whenever the ref is filled or acked, purely
@@ -236,18 +248,28 @@ a stdlib or third-party import is never indexed at all, so it can
 never match by accident), another package's own exported one in the
 *same repository* -- or calls (or passes around as a value) a method
 of either package's types (`codeindex.Index.ReferencedSymbols`/
-`ReferencedSymbolsInRange`/`ReferencedSymbolsInField`, one level deep:
-it never looks at what those symbols themselves reference, and the
-cross-package case never resolves a method call through an interface,
-only a direct `pkg.Name` var/const/func reference -- a fourth field-
-testing round's real case, an interface-typed var in a different
-package swapped for a different implementation, needed only the var's
-own value to be tracked, not its dynamic method dispatch). A method is
-matched by name only, never by resolving the receiver's actual type
-(both need `go/types`, deliberately avoided); when two different types
-in the same package both have a same-named method, every one of them
-is recorded, never a guess at which was meant. Computed whenever the
-ref is filled or acked, same as `sub_fingerprint`. Lets drift notice a
+`ReferencedSymbolsInRange`/`ReferencedSymbolsInField`), plus every one
+of those own func/method references' own one further level
+(`extendOneLevelDeeper`, fingerprint tracking only -- a sixth field-
+testing round's real case, a changed value two calls below a linked
+symbol, was invisible when only one level was followed; capped at
+exactly depth 2 from the linked symbol, not a full transitive
+closure), plus, for a plain `func` (not a method), every named
+function a same-package caller passes it as a value
+(`FuncArgReferences` -- the reverse direction: the linked function's
+own body never names a function some caller merely hands it, so this
+follows the connection backwards from the callee to whoever supplies
+it). The cross-package case never resolves a method call through an
+interface, only a direct `pkg.Name` var/const/func reference -- a
+fourth field-testing round's real case, an interface-typed var in a
+different package swapped for a different implementation, needed only
+the var's own value to be tracked, not its dynamic method dispatch. A
+method is matched by name only, never by resolving the receiver's
+actual type (both need `go/types`, deliberately avoided); when two
+different types in the same package both have a same-named method,
+every one of them is recorded, never a guess at which was meant.
+Computed whenever the ref is filled or acked, same as
+`sub_fingerprint`. Lets drift notice a
 change to a value a linked function reads, not just to the function's
 own text (a real gap found against a real repo at scale: a requirement
 linked to a function did not notice a change to a package-level
@@ -409,7 +431,16 @@ current code of any symbol the linked one references now but did not
 at link/ack time (a new callee added since, a const first used here)
 -- `ref_fingerprints` only ever compares against what it already
 recorded, so a brand new reference never appears in `changed_refs`
-even though the function's own edit already makes it `changed`.
+even though the function's own edit already makes it `changed`. When
+any symbol shown this way (the linked symbol itself, a `changed_refs`
+entry, or a newly-referenced one) is a `var` whose current value is a
+composite literal with an explicit named type
+(`codeindex.Index.ValueTypeMethods`), that type's own methods are
+folded in too -- a sixth field-testing round's real case: showing only
+an interface-typed var's new one-line construction
+(`JSON = laxJSONBinding{}`) named a type without showing any of what
+it actually does, leaving `--explain` unable to judge whether the new
+implementation behaves differently.
 
 `explanation` is only present for a `changed` or `moved` requirement,
 and only when `specpin verify --explain` was used -- a plain `verify`

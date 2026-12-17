@@ -233,7 +233,7 @@ func TestAgentFingerprintsIgnored(t *testing.T) {
 			}},
 		},
 	}
-	filled, _ := Fill(items, ix)
+	filled, _ := Fill(items, nil, ix)
 	got := filled[0].Symbols[0]
 	if got.File != real.File || got.Lines != [2]int{real.StartLine, real.EndLine} || got.Fingerprint != real.Fingerprint {
 		t.Fatalf("got %+v, want the index's own values %+v", got, real)

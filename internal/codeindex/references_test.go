@@ -406,3 +406,66 @@ func TestReferencedSymbolsIgnoresStdlibSelector(t *testing.T) {
 		t.Fatalf("want no references (strings.ToUpper is never indexed), got %+v", refs)
 	}
 }
+
+// TestReferencedSymbolsFollowsOneMoreLevel is the real gin case a
+// field-testing round found: a changed reference two calls below a
+// linked symbol (Bind -> decodeJSON -> validate) was invisible when
+// ReferencedSymbols only ever followed one level. Bind's own body
+// never mentions validate at all -- only decodeJSON does.
+func TestReferencedSymbolsFollowsOneMoreLevel(t *testing.T) {
+	src := "package x\n\n" +
+		"func validate() bool { return true }\n\n" +
+		"func decodeJSON() bool { return validate() }\n\n" +
+		"func Bind() bool { return decodeJSON() }\n"
+	ix, _ := buildOne(t, src, "x.Bind")
+	refs, err := ix.ReferencedSymbols("x.Bind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, r := range refs {
+		ids = append(ids, r.ID)
+	}
+	if len(refs) != 2 || ids[0] != "x.decodeJSON" || ids[1] != "x.validate" {
+		t.Fatalf("want [x.decodeJSON x.validate], got %+v", ids)
+	}
+}
+
+// TestReferencedSymbolsStopsAtTwoLevels is the control: a third level
+// (decodeJSON -> validate -> helper) is NOT followed -- fingerprint
+// tracking this project explicitly scopes to depth 2, not full
+// transitive closure, to keep it bounded.
+func TestReferencedSymbolsStopsAtTwoLevels(t *testing.T) {
+	src := "package x\n\n" +
+		"func helper() bool { return true }\n\n" +
+		"func validate() bool { return helper() }\n\n" +
+		"func decodeJSON() bool { return validate() }\n\n" +
+		"func Bind() bool { return decodeJSON() }\n"
+	ix, _ := buildOne(t, src, "x.Bind")
+	refs, err := ix.ReferencedSymbols("x.Bind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range refs {
+		if r.ID == "x.helper" {
+			t.Fatalf("want depth capped at 2, but x.helper (depth 3) was included: %+v", refs)
+		}
+	}
+}
+
+// TestReferencedSymbolsDepthTwoExcludesCycleBackToRoot checks that a
+// depth-2 path cycling back to the root symbol itself (A -> B -> A)
+// does not make A appear as its own reference.
+func TestReferencedSymbolsDepthTwoExcludesCycleBackToRoot(t *testing.T) {
+	src := "package x\n\n" +
+		"func B() bool { return A() }\n\n" +
+		"func A() bool { return B() }\n"
+	ix, _ := buildOne(t, src, "x.A")
+	refs, err := ix.ReferencedSymbols("x.A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].ID != "x.B" {
+		t.Fatalf("want exactly [x.B], got %+v", refs)
+	}
+}
