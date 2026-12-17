@@ -302,6 +302,10 @@ func printOmitted(out io.Writer, omitted []drift.OmittedSymbol) {
 		group := byFile[f]
 		if len(group) <= omittedGroupThreshold {
 			for _, o := range group {
+				if o.PossibleNonGoal != "" {
+					fmt.Fprintf(out, "      %s:%d-%d %s (may violate non-goal %s)\n", o.File, o.Lines[0], o.Lines[1], o.ID, o.PossibleNonGoal)
+					continue
+				}
 				fmt.Fprintf(out, "      %s:%d-%d %s\n", o.File, o.Lines[0], o.Lines[1], o.ID)
 			}
 			continue

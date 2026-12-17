@@ -297,6 +297,17 @@ func RelevantPackages(ix *Index, reqText string) []string {
 	return relevant
 }
 
+// SymbolRelevance returns ix's own idf-weighted word-overlap score
+// (scoreSymbol) between sym's tokenized name, signature and doc words
+// and text's own tokenized words -- the same per-symbol relevance
+// measure RelevantPackages already uses per-package, exposed here for
+// a caller (drift's own non-goal check, G44) that needs it for one
+// symbol against one piece of free text, not ranked across a whole
+// repository. 0 means no word in common at all.
+func SymbolRelevance(ix *Index, sym Symbol, text string) int {
+	return scoreSymbol(sym, wantWords([]string{text}), ix.idf)
+}
+
 // rankForBudget sorts a copy of symbols by relevance to want (idf-
 // weighted word overlap, descending), then non-test before test, then
 // by ID -- so the result is fully deterministic even when every score

@@ -678,6 +678,29 @@ func TestRelevantPackagesIgnoresZeroScoringPackages(t *testing.T) {
 	}
 }
 
+// TestSymbolRelevanceScoresOverlapWithFreeText is G44's own
+// motivating case: a single symbol scored against one piece of free
+// text (a non-goal's own text, not a requirement set), the same
+// idf-weighted overlap RelevantPackages already uses per-package.
+func TestSymbolRelevanceScoresOverlapWithFreeText(t *testing.T) {
+	ix := relevancePkgFixture(t)
+	var expire Symbol
+	for _, s := range ix.Symbols {
+		if s.ID == "x/alpha.Expire" {
+			expire = s
+		}
+	}
+	if expire.ID == "" {
+		t.Fatal("x/alpha.Expire not found in fixture")
+	}
+	if got := SymbolRelevance(ix, expire, "a code is about to expire soon"); got <= 0 {
+		t.Fatalf("want a positive score (real word overlap), got %d", got)
+	}
+	if got := SymbolRelevance(ix, expire, "zebra quantum hologram flux capacitor"); got != 0 {
+		t.Fatalf("want 0 (no overlap at all), got %d", got)
+	}
+}
+
 // TestRelevantPackagesIgnoresStopwordOnlyOverlap is a real bug found
 // against an actual 23-package repository (M7, K6): two packages
 // sharing nothing but common English words like "a" scored as

@@ -193,6 +193,17 @@ type OmittedSymbol struct {
 	Kind  codeindex.Kind `json:"kind"`
 	File  string         `json:"file"`
 	Lines [2]int         `json:"lines"`
+	// PossibleNonGoal is a non-goal requirement's own ID, set when
+	// this symbol's name, signature and doc comment words overlap
+	// that non-goal's own text more than any other non-goal in the
+	// same doc (codeindex.SymbolRelevance, idf-weighted) -- a real
+	// field-testing miss (0003 Round N: a new rate limiter, which
+	// NG-2 explicitly ruled out, showed up as omitted but was never
+	// tied back to the non-goal it violates). Empty when nothing
+	// overlaps, or more than one non-goal ties for the best score --
+	// never guessed at among a tie, the same rule every other
+	// auto-narrowing in this project follows.
+	PossibleNonGoal string `json:"possible_non_goal,omitempty"`
 }
 
 // Summary totals every requirement's state across every doc, plus
@@ -516,7 +527,12 @@ func allCoveredSymbols(st *store.Store, docs []*store.Doc) (map[string]bool, err
 // directly against a 5,000-file benchmark repository) would otherwise
 // make every `specpin verify` run pay for fetching content this check
 // never looks at.
-func findOmissions(ix *codeindex.Index, oldSymbols []codeindex.Symbol, covered map[string]bool) []OmittedSymbol {
+//
+// nonGoals (this doc's own current requirements of kind "nongoal")
+// are compared against each found omission (possibleNonGoal) so a
+// new, uncovered symbol that plainly matches a stated non-goal is
+// flagged as such, not just as generic new code (G44).
+func findOmissions(ix *codeindex.Index, oldSymbols []codeindex.Symbol, covered map[string]bool, nonGoals []store.Requirement) []OmittedSymbol {
 	oldByID := map[string]bool{}
 	oldFingerprints := map[string]bool{}
 	for _, s := range oldSymbols {
@@ -535,10 +551,36 @@ func findOmissions(ix *codeindex.Index, oldSymbols []codeindex.Symbol, covered m
 		if oldFingerprints[s.Fingerprint] {
 			continue // moved or renamed, not genuinely new
 		}
-		out = append(out, OmittedSymbol{ID: s.ID, Kind: s.Kind, File: s.File, Lines: [2]int{s.StartLine, s.EndLine}})
+		out = append(out, OmittedSymbol{ID: s.ID, Kind: s.Kind, File: s.File, Lines: [2]int{s.StartLine, s.EndLine}, PossibleNonGoal: possibleNonGoal(ix, s, nonGoals)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// possibleNonGoal returns the ID of the one non-goal in nonGoals
+// whose own text scores strictly higher (codeindex.SymbolRelevance,
+// idf-weighted overlap on s's name, signature and doc words) than
+// every other non-goal, as long as that score is positive (some real
+// word shared, not just stopwords). A tie for the best score, or no
+// positive score at all, returns "" -- which non-goal was meant is
+// never guessed at.
+func possibleNonGoal(ix *codeindex.Index, s codeindex.Symbol, nonGoals []store.Requirement) string {
+	bestID := ""
+	bestScore := 0
+	tie := false
+	for _, ng := range nonGoals {
+		sc := codeindex.SymbolRelevance(ix, s, ng.Text)
+		switch {
+		case sc > bestScore:
+			bestID, bestScore, tie = ng.ID, sc, false
+		case sc == bestScore && sc > 0:
+			tie = true
+		}
+	}
+	if bestScore == 0 || tie {
+		return ""
+	}
+	return bestID
 }
 
 // isExportedID reports whether id's own declared name (the text after
@@ -599,9 +641,22 @@ func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codein
 		if err != nil {
 			return DocReport{}, err
 		}
-		dr.Omitted = findOmissions(ix, oldSymbols, covered)
+		dr.Omitted = findOmissions(ix, oldSymbols, covered, nonGoalsIn(curReqs))
 	}
 	return dr, nil
+}
+
+// nonGoalsIn returns, in reqs' own order, every requirement of kind
+// "nongoal" -- the candidates findOmissions' own possibleNonGoal
+// compares each new, uncovered symbol against.
+func nonGoalsIn(reqs []store.Requirement) []store.Requirement {
+	var out []store.Requirement
+	for _, r := range reqs {
+		if r.Kind == "nongoal" {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func checkRequirement(req store.Requirement, items map[string]store.LinkItem, staleIDs map[string]bool, ix *codeindex.Index) ReqReport {

@@ -164,3 +164,61 @@ func TestOmissionIgnoresTestSymbol(t *testing.T) {
 		t.Fatalf("a test symbol should never be flagged, got %+v", rep.Docs[0].Omitted)
 	}
 }
+
+// TestOmissionFlagsPossibleNonGoalViolation is G44's own motivating
+// case (0003 Round N, H9): a new, uncovered rate limiter is flagged
+// as omitted, same as before, but now also tied back to the one
+// non-goal (NG-1, ruling rate limiting out) whose own text plainly
+// names it -- nothing else in this project compares new code against
+// a non-goal's own text at all.
+func TestOmissionFlagsPossibleNonGoalViolation(t *testing.T) {
+	reqs := append(append([]store.Requirement{}, omissionReqs...), store.Requirement{
+		ID: "NG-1", Kind: "nongoal",
+		Text:  "Per-IP rate limiting is out of scope for this release.",
+		Quote: "Per-IP rate limiting is out of scope for this release.",
+	})
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks min length.","symbols":[{"id":"x.Register","role":"implements"}]},{"req":"NG-1","status":"not_implemented","how":"Nothing rate limits anything."}]}`
+	st, r, _ := setup(t, omissionSrc, reqs, reply)
+
+	r.Write("limiter.go", "package x\n\n// RateLimit limits requests per IP.\nfunc RateLimit() bool {\n\treturn true\n}\n")
+	r.Commit("add a rate limiter")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	omitted := rep.Docs[0].Omitted
+	if len(omitted) != 1 || omitted[0].ID != "x.RateLimit" {
+		t.Fatalf("want x.RateLimit flagged as omitted, got %+v", omitted)
+	}
+	if omitted[0].PossibleNonGoal != "NG-1" {
+		t.Fatalf("want PossibleNonGoal == NG-1 (rate limiting is plainly named), got %q", omitted[0].PossibleNonGoal)
+	}
+}
+
+// TestOmissionLeavesPossibleNonGoalEmptyWithoutOverlap: an omission
+// with no non-goal naming anything like it must not guess at one.
+func TestOmissionLeavesPossibleNonGoalEmptyWithoutOverlap(t *testing.T) {
+	reqs := append(append([]store.Requirement{}, omissionReqs...), store.Requirement{
+		ID: "NG-1", Kind: "nongoal",
+		Text:  "Clustered deployments are out of scope for this release.",
+		Quote: "Clustered deployments are out of scope for this release.",
+	})
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"Checks min length.","symbols":[{"id":"x.Register","role":"implements"}]},{"req":"NG-1","status":"not_implemented","how":"Nothing clusters anything."}]}`
+	st, r, _ := setup(t, omissionSrc, reqs, reply)
+
+	r.Write("limiter.go", "package x\n\nfunc RateLimit() bool {\n\treturn true\n}\n")
+	r.Commit("add a rate limiter")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	omitted := rep.Docs[0].Omitted
+	if len(omitted) != 1 {
+		t.Fatalf("want x.RateLimit flagged as omitted, got %+v", omitted)
+	}
+	if omitted[0].PossibleNonGoal != "" {
+		t.Fatalf("want no possible non-goal (no real overlap), got %q", omitted[0].PossibleNonGoal)
+	}
+}

@@ -575,6 +575,20 @@ correct (fingerprints never needed history); only `commits` and
 doc rather than failing `specpin verify` outright or silently showing
 nothing. Set once per doc, not repeated per symbol.
 
+A doc's `omitted`, when present, lists exported symbols new since the
+doc's own approved link set commit that no approved link set, in any
+doc, covers at all -- a different kind of finding than a requirement
+drifting from what it once linked: code that showed up with nothing in
+the whole spec acknowledging it. Each entry's `possible_non_goal`, when
+present, names a non-goal requirement in the same doc (`kind:
+"nongoal"`) whose own text overlaps this symbol's name, signature and
+doc comment more than any other non-goal does (idf-weighted word
+overlap, `codeindex.SymbolRelevance`) -- ties, or no real overlap at
+all, leave it empty rather than guessing which non-goal was meant. A
+real field-testing miss: a new rate limiter a repo's own non-goal
+explicitly ruled out showed up as plain `omitted`, with nothing tying
+it back to the non-goal it actually violates.
+
 Requirement `state`: `ok`, `partial` (link status `partial`: the
 agent found the code only partly carries this, whether or not the
 linked code has changed since), `not_implemented` (link status

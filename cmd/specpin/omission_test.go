@@ -100,3 +100,38 @@ func TestVerifyGroupsManyOmittedSymbolsFromOneFile(t *testing.T) {
 		t.Fatalf("want the collapsed line to name the count, got %s", out)
 	}
 }
+
+// TestVerifyAnnotatesOmittedSymbolWithPossibleNonGoal is G44's own
+// end-to-end case (0003 Round N, H9): new, uncovered code that
+// plainly matches a stated non-goal's own text is tied back to it in
+// the human output, not just listed as generic omitted code.
+func TestVerifyAnnotatesOmittedSymbolWithPossibleNonGoal(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+
+	setAgentReply(t, repo, `{"requirements":[
+		{"id":"O-1","kind":"outcome","text":"A code is 6 digits and can be verified.","quote":"A code is 6 digits and can be verified."},
+		{"id":"NG-1","kind":"nongoal","text":"Per-IP rate limiting is out of scope for this release.","quote":"Per-IP rate limiting is out of scope for this release."}
+	]}`)
+	docV2 := filepath.Join(t.TempDir(), "doc-v2.md")
+	if err := os.WriteFile(docV2, []byte("# Doc\n\n- A code is 6 digits and can be verified.\n- Per-IP rate limiting is out of scope for this release.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, "import", docV2, "--doc", "doc")
+	mustRun(t, "tag", "doc")
+	mustRun(t, "approve", "doc")
+
+	setAgentReply(t, repo, `{"items":[{"req":"NG-1","status":"not_implemented","how":"Nothing rate limits anything."}]}`)
+	mustRun(t, "link", "doc", "--only", "changed")
+	mustRun(t, "approve", "doc", "--links")
+
+	repo.Write("otp/limiter.go", "package otp\n\n// RateLimit limits requests per IP.\nfunc RateLimit() bool {\n\treturn true\n}\n")
+	repo.Commit("add a rate limiter")
+
+	out, err := runVerify(t)
+	if !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(out, "may violate non-goal NG-1") {
+		t.Fatalf("want the omitted symbol tied back to NG-1, got %s", out)
+	}
+}

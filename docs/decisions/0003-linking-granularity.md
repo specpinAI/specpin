@@ -1954,3 +1954,53 @@ direction since Round 7). What remains open: the standing Round 13
 design question (a `partial` requirement reading as "drifted" on any
 edit); O-2's own narrowing; the NG-1 relink hint; full build-
 constraint evaluation.
+
+## Round 21: a ninth gin round's six non-false-alarm findings (G44 first)
+
+The same report that produced Rounds 19-20's 105 false alarms also
+named six separate findings -- a real missed drift, two CLI/UX gaps,
+a relink-hint pair (over- and under-firing), and explain-prompt noise.
+The user asked for all six fixed, starting with the missed drift.
+
+**G44 (H9). A new, uncovered symbol that plainly matches a stated
+non-goal got no stronger signal than any other omission.** `findOmissions`
+(G16) already flagged a new rate limiter as `omitted` -- new exported
+code nothing in the spec acknowledges -- but never compared it against
+NG-2's own text ("no per-IP rate limiting"), even though the symbol's
+own name and doc comment named the exact thing the non-goal ruled out.
+Nothing in this project had ever compared new code's own text against
+a requirement's text at all; `RelevantPackages`/`Outline` only ever
+score a *requirement* against *packages*, during linking, never the
+reverse.
+
+**Work.** A new `codeindex.SymbolRelevance(ix, sym, text)` exposes the
+same idf-weighted word-overlap scorer (`scoreSymbol`) `RelevantPackages`
+already uses per-package, but for one symbol against one piece of free
+text. `OmittedSymbol` gained `PossibleNonGoal string`: `findOmissions`
+now takes the doc's own current non-goal requirements (`nonGoalsIn`,
+filtering `curReqs` by `Kind == "nongoal"`) and, for each found
+omission, calls new `possibleNonGoal`, which scores it against every
+non-goal and returns the one whose text scores strictly higher than
+every other -- a tie, or no overlap at all (score 0), returns "" rather
+than guessing, the same rule `bestMatchingName` (G40) already follows
+for field names. `cmd/specpin/verify.go`'s `printOmitted` appends
+`(may violate non-goal <ID>)` to an individual (non-collapsed) omitted
+line when set; a collapsed group (more than `omittedGroupThreshold`
+symbols from one file) is left alone, since it is already a summary,
+not a per-symbol line.
+
+Deliberately scoped to *non-goals*, not every requirement: a non-goal
+is the one kind of requirement where "new code nothing links to"
+*itself* can be the actionable signal (the point of a non-goal is that
+nothing should implement it), where for an outcome/functional
+requirement new uncovered code is just as likely unrelated work as a
+missed link.
+
+**Tests.** `TestSymbolRelevanceScoresOverlapWithFreeText` (`codeindex`);
+`TestOmissionFlagsPossibleNonGoalViolation`,
+`TestOmissionLeavesPossibleNonGoalEmptyWithoutOverlap` (`drift`);
+`TestVerifyAnnotatesOmittedSymbolWithPossibleNonGoal` (`cmd/specpin`,
+end to end) -- confirmed, via a temporary revert of the non-test
+changes, that all four fail (two with a compile error, two with the
+exact old "generic omission, no non-goal named" symptom) without the
+fix, and pass with it.
