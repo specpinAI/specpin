@@ -261,3 +261,110 @@ func TestSubFieldCatchesLaterReassignment(t *testing.T) {
 		t.Fatalf("the override's own value changed even though the literal's did not: got %v, want changed", got)
 	}
 }
+
+// TestExplainInputIncludesFieldOverride closes explain's own gap in
+// the same scenario TestSubFieldCatchesLaterReassignment already
+// proves drift catches: the override statement, not the literal, is
+// what actually changed, so OldCode/NewCode must include it -- before
+// this, FieldLines (and so explain's own view) pointed only at the
+// literal's own, byte-identical, line, leaving the agent no way to
+// see what had actually drifted.
+func TestExplainInputIncludesFieldOverride(t *testing.T) {
+	reqs := []store.Requirement{subFieldReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`
+	src := "package x\n\n" +
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  true,\n\t}\n" +
+		"\tengine.RedirectTrailingSlash = false\n" +
+		"\treturn engine\n}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func New() *Engine {\n"+
+		"\tengine := &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  true,\n\t}\n"+
+		"\tengine.RedirectTrailingSlash = true\n"+ // the override's own value changes
+		"\treturn engine\n}\n")
+	r.Commit("flip the override")
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := d.Baseline()
+	curReqs, err := st.Requirements("doc", baseline.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ix := buildIndex(t, r.Dir)
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := checkRequirement(curReqs[0], items, nil, ix)
+	if rr.State != ReqChanged {
+		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
+	}
+
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	if !strings.Contains(in.OldCode, "engine.RedirectTrailingSlash = false") {
+		t.Fatalf("old code should include the override statement, got %q", in.OldCode)
+	}
+	if !strings.Contains(in.NewCode, "engine.RedirectTrailingSlash = true") {
+		t.Fatalf("new code should include the override statement, got %q", in.NewCode)
+	}
+}
+
+// TestFillBlameIncludesFieldOverrideCommit is "list the commits that
+// touched them": when a later reassignment is what actually drifted,
+// its own commit must show up in Commits (and so, through it,
+// explain's CommitSubjects), not just whatever unrelated history
+// touches the literal's own, unchanged, line.
+func TestFillBlameIncludesFieldOverrideCommit(t *testing.T) {
+	reqs := []store.Requirement{subFieldReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`
+	src := "package x\n\n" +
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  true,\n\t}\n" +
+		"\tengine.RedirectTrailingSlash = false\n" +
+		"\treturn engine\n}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func New() *Engine {\n"+
+		"\tengine := &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  true,\n\t}\n"+
+		"\tengine.RedirectTrailingSlash = true\n"+
+		"\treturn engine\n}\n")
+	r.Commit("flip the override")
+
+	ix := buildIndex(t, r.Dir)
+	rep, err := Check(st, ix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fillBlame(st, r.Dir, &rep.Docs[0], ix); err != nil {
+		t.Fatal(err)
+	}
+	rr := reqByID(t, rep, "O-1")
+	if len(rr.Symbols) != 1 {
+		t.Fatalf("want one symbol, got %+v", rr.Symbols)
+	}
+	found := false
+	for _, c := range rr.Symbols[0].Commits {
+		if c.Subject == "flip the override" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want the override's own commit in Commits, got %+v", rr.Symbols[0].Commits)
+	}
+}

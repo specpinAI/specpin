@@ -102,6 +102,54 @@ func (ix *Index) SubRangeLines(symbolID string, stmtStart, stmtEnd int) ([2]int,
 	return [2]int{fset.Position(stmts[0].Pos()).Line, fset.Position(stmts[len(stmts)-1].End()).Line}, nil
 }
 
+// RangeOverrideSource returns the exact current source text of every
+// later plain assignment FingerprintRange folds in -- every field
+// stmts itself sets (fieldNamesSetIn), overridden anywhere else in fd
+// (fieldOverrideAssigns) -- one per line, the sub_stmts presentation
+// counterpart of FieldOverrideSource, same reason: the override is of
+// a field the selected statements themselves set, but by a statement
+// outside the selected range, so the range's own lines never show it.
+func (ix *Index) RangeOverrideSource(symbolID string, stmtStart, stmtEnd int) (string, error) {
+	sym, ok := ix.byID[symbolID]
+	if !ok {
+		return "", fmt.Errorf("no such symbol: %q", symbolID)
+	}
+	fset, _, fd, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
+	if err != nil {
+		return "", err
+	}
+	var parts []string
+	for _, name := range fieldNamesSetIn(stmts) {
+		for _, as := range fieldOverrideAssigns(fd, name) {
+			if s := ix.sourceSpan(sym.File, fset, as.Pos(), as.End()); s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	return strings.Join(parts, "\n"), nil
+}
+
+// RangeOverrideLines returns the current line range of each such
+// override statement -- for blame to attribute drift to where the
+// real edit is, not the selected range's own unchanged lines.
+func (ix *Index) RangeOverrideLines(symbolID string, stmtStart, stmtEnd int) ([]OverrideLocation, error) {
+	sym, ok := ix.byID[symbolID]
+	if !ok {
+		return nil, fmt.Errorf("no such symbol: %q", symbolID)
+	}
+	fset, _, fd, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
+	if err != nil {
+		return nil, err
+	}
+	var out []OverrideLocation
+	for _, name := range fieldNamesSetIn(stmts) {
+		for _, as := range fieldOverrideAssigns(fd, name) {
+			out = append(out, OverrideLocation{File: sym.File, Lines: [2]int{fset.Position(as.Pos()).Line, fset.Position(as.End()).Line}})
+		}
+	}
+	return out, nil
+}
+
 // overrideStmtsFor returns, as synthetic *ast.ExprStmt nodes, every
 // later plain assignment (anywhere in fd, duplicates from within
 // stmts itself included -- harmless, just redundant hashing) to any

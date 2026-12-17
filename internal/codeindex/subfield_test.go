@@ -1,6 +1,9 @@
 package codeindex
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // engineDefaultsFunc is the real motivating case (0003 Round 9): one
 // statement building one struct literal sets several fields at once,
@@ -222,5 +225,54 @@ func TestFingerprintFieldUnaffectedWhenReassignmentUnchanged(t *testing.T) {
 	}
 	if base == fp2 {
 		t.Fatal("changing the literal's own value should still change the fingerprint")
+	}
+}
+
+// TestFieldOverrideSourceAndLinesFindTheReassignment is explain's own
+// gap closed: FingerprintField already folds a later reassignment
+// into the fingerprint, but nothing showed its actual text or
+// location -- FieldLines always points at the literal's own
+// (unchanged) line, so a presentation layer had no way to show what
+// had actually drifted.
+func TestFieldOverrideSourceAndLinesFindTheReassignment(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"\tengine.SecureJSONPrefix = \"something-else\"\n" +
+		"\treturn engine\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.New")
+
+	got, err := ix.FieldOverrideSource("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, `engine.SecureJSONPrefix = "something-else"`) {
+		t.Fatalf("want the override statement's own text, got %q", got)
+	}
+
+	lines, err := ix.FieldOverrideLines("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 1 || lines[0].File != "f.go" || lines[0].Lines[0] != 7 {
+		t.Fatalf("want one override on line 7 of f.go, got %+v", lines)
+	}
+
+	// The field with no override at all: both return cleanly empty,
+	// not an error -- "no override" is the ordinary case, not a
+	// failure.
+	noOverride := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\treturn &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"}\n"
+	ix2, _ := buildOne(t, noOverride, "x.New")
+	if got2, err := ix2.FieldOverrideSource("x.New", "SecureJSONPrefix"); err != nil || got2 != "" {
+		t.Fatalf("want empty, no error when there is no override, got %q, %v", got2, err)
+	}
+	if lines2, err := ix2.FieldOverrideLines("x.New", "SecureJSONPrefix"); err != nil || len(lines2) != 0 {
+		t.Fatalf("want no lines, no error when there is no override, got %+v, %v", lines2, err)
 	}
 }

@@ -175,6 +175,27 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 		}
 		oldFPs = append(oldFPs, ref.Fingerprint)
 		idents = append(idents, symbolBareName(ref.ID))
+		// Fold in the override text too (a later field reassignment,
+		// or a same-package init() override) -- without this, the
+		// anchored lines above are byte-identical to the new side's
+		// even when the override is what actually drifted, since
+		// FingerprintField/Range/InitOverrides hash it in but neither
+		// SubLines nor Source ever point at it.
+		switch {
+		case ref.SubField != "":
+			if s, err := oldIx.FieldOverrideSource(ref.ID, ref.SubField); err == nil && s != "" {
+				oldParts = append(oldParts, s)
+			}
+		case ref.SubStmts != nil:
+			if s, err := oldIx.RangeOverrideSource(ref.ID, ref.SubStmts[0], ref.SubStmts[1]); err == nil && s != "" {
+				oldParts = append(oldParts, s)
+			}
+		}
+		if oldSym, ok := oldIx.Lookup(ref.ID); ok && oldSym.Kind == codeindex.KindVar {
+			if s, err := oldIx.InitOverrideSource(ref.ID); err == nil && s != "" {
+				oldParts = append(oldParts, s)
+			}
+		}
 	}
 	for _, sr := range req.Symbols {
 		idents = append(idents, symbolBareName(sr.ID))
@@ -187,6 +208,7 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 		if sr.State == SymOK {
 			continue
 		}
+		origRef, hasOrigRef := refsByID[sr.ID]
 		if sym, ok := ix.Lookup(sr.ID); ok {
 			newFPs = append(newFPs, sym.Fingerprint)
 			if sr.SubLines != nil {
@@ -196,6 +218,28 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 			} else if src, err := ix.Source(sr.ID); err == nil {
 				newParts = append(newParts, src)
 			}
+			// The new side of the same override folding done above
+			// for the old side.
+			if hasOrigRef {
+				switch {
+				case origRef.SubField != "":
+					if s, err := ix.FieldOverrideSource(sr.ID, origRef.SubField); err == nil && s != "" {
+						newParts = append(newParts, s)
+					}
+				case origRef.SubStmts != nil:
+					if s, err := ix.RangeOverrideSource(sr.ID, origRef.SubStmts[0], origRef.SubStmts[1]); err == nil && s != "" {
+						newParts = append(newParts, s)
+					}
+				}
+			}
+			if sym.Kind == codeindex.KindVar {
+				if s, err := ix.InitOverrideSource(sr.ID); err == nil && s != "" {
+					newParts = append(newParts, s)
+				}
+			}
+		}
+		if !hasOrigRef {
+			continue
 		}
 		// When this symbol's own text is unchanged and what actually
 		// drifted is a package-level reference, include that
@@ -204,19 +248,42 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 		// itself, and two different reference-only changes would share
 		// an explain cache key (oldFPs/newFPs below unchanged between
 		// them), returning a stale cached explanation for the second.
-		if origRef, ok := refsByID[sr.ID]; ok {
-			for _, refID := range sr.ChangedRefs {
-				oldFPs = append(oldFPs, origRef.RefFingerprints[refID])
-				if src, err := oldIx.Source(refID); err == nil {
-					oldParts = append(oldParts, src)
+		for _, refID := range sr.ChangedRefs {
+			oldFPs = append(oldFPs, origRef.RefFingerprints[refID])
+			if src, err := oldIx.Source(refID); err == nil {
+				oldParts = append(oldParts, src)
+			}
+			if cur, ok := ix.Lookup(refID); ok {
+				newFPs = append(newFPs, cur.Fingerprint)
+				if src, err := ix.Source(refID); err == nil {
+					newParts = append(newParts, src)
 				}
-				if cur, ok := ix.Lookup(refID); ok {
-					newFPs = append(newFPs, cur.Fingerprint)
-					if src, err := ix.Source(refID); err == nil {
-						newParts = append(newParts, src)
-					}
+			}
+			idents = append(idents, symbolBareName(refID))
+		}
+		// A reference sr's own edited text added -- a new callee, a
+		// const first used here since baseline -- was never in
+		// RefFingerprints at link/ack time, so ChangedRefs above never
+		// names it (it compares against that same recorded set) even
+		// though sr's own fingerprint mismatch already makes this
+		// symbol report changed. Without this, the agent sees the new
+		// call site's bare name in sr's own new text but never the
+		// callee's own body or the const's own value, exactly the gap
+		// a field-testing round found ("explain can't see what verify
+		// catches").
+		if cur, err := referencedSymbolsFor(ix, sr.ID, origRef.SubField, origRef.SubStmts); err == nil {
+			for _, c := range cur {
+				if c.ID == sr.ID {
+					continue
 				}
-				idents = append(idents, symbolBareName(refID))
+				if _, known := origRef.RefFingerprints[c.ID]; known {
+					continue // already covered above if it changed, unchanged otherwise
+				}
+				newFPs = append(newFPs, c.Fingerprint)
+				if src, err := ix.Source(c.ID); err == nil {
+					newParts = append(newParts, src)
+				}
+				idents = append(idents, symbolBareName(c.ID))
 			}
 		}
 	}

@@ -6,36 +6,38 @@ import (
 	"go/parser"
 	"go/token"
 	"sort"
+	"strings"
 )
 
-// FingerprintInitOverrides returns a fingerprint combining every
-// init() function's own assignment(s) to varID, anywhere in varID's
-// own package (across every file in it, not just the one varID is
-// declared in), in file-then-source order -- "" (never an error, the
-// ordinary case) when nothing writes to it this way.
-//
-// Only init() is tracked, deliberately: Go runs every init() function
-// in a package before anything else, unconditionally, so a linked
-// var's own declared initializer is not actually its effective
-// starting value if some init() overwrites it -- a real gap a field-
-// test round found (a 404 handler's body var, declared once, quietly
-// rewritten by an init() in a different file added later). Tracking
-// every function that might ever write to the var, not just init(),
-// would be unbounded and noisy (an ordinary setter is not drift);
-// init() is a narrow, well-defined, always-executed special case,
-// the same spirit as everything else this package resolves by name
-// rather than by full data-flow or go/types.
+// initOverrideAssign pairs one assignment to a var found inside a
+// same-package init() function with the fset it was parsed with (so
+// a caller can resolve its current line range) and the file it came
+// from -- the file it is in is not necessarily varID's own file, so
+// callers need it explicitly.
+type initOverrideAssign struct {
+	file string
+	fset *token.FileSet
+	stmt *ast.AssignStmt
+	expr ast.Expr
+}
+
+// initOverrideAssigns is FingerprintInitOverrides/InitOverrideSource/
+// InitOverrideLines's shared scan: every assignment to varID found
+// inside a same-package init() function, in file-then-source order --
+// files scanned directly rather than through the usual symbol-ID
+// lookup, since Go allows any number of init() functions per package
+// (even per file) and they all share the identical generated ID.
 //
 // Only meaningful for a var (a const cannot be reassigned at all);
 // returns an error for any other Kind, the same restriction
 // selectStmts already has for sub-ranges.
-func (ix *Index) FingerprintInitOverrides(varID string) (string, error) {
+func (ix *Index) initOverrideAssigns(varID string) ([]initOverrideAssign, error) {
 	sym, ok := ix.byID[varID]
 	if !ok {
-		return "", fmt.Errorf("no such symbol: %q", varID)
+		return nil, fmt.Errorf("no such symbol: %q", varID)
 	}
 	if sym.Kind != KindVar {
-		return "", fmt.Errorf("%s is a %s, not a var; only a var can be overridden by init()", varID, sym.Kind)
+		return nil, fmt.Errorf("%s is a %s, not a var; only a var can be overridden by init()", varID, sym.Kind)
 	}
 	name := symbolName(varID)
 
@@ -49,7 +51,7 @@ func (ix *Index) FingerprintInitOverrides(varID string) (string, error) {
 	}
 	sort.Strings(files) // deterministic regardless of ix.Symbols' own (ID-sorted) order
 
-	var exprs []ast.Expr
+	var out []initOverrideAssign
 	for _, file := range files {
 		data, ok := ix.files[file]
 		if !ok {
@@ -71,22 +73,81 @@ func (ix *Index) FingerprintInitOverrides(varID string) (string, error) {
 					return true
 				}
 				for i, lhs := range as.Lhs {
-					id, ok := lhs.(*ast.Ident)
-					if ok && id.Name == name && i < len(as.Rhs) {
-						exprs = append(exprs, as.Rhs[i])
+					if id, ok := lhs.(*ast.Ident); ok && id.Name == name && i < len(as.Rhs) {
+						out = append(out, initOverrideAssign{file: file, fset: fset, stmt: as, expr: as.Rhs[i]})
 					}
 				}
 				return true
 			})
 		}
 	}
+	return out, nil
+}
 
-	if len(exprs) == 0 {
+// FingerprintInitOverrides returns a fingerprint combining every
+// init() function's own assignment(s) to varID, anywhere in varID's
+// own package (across every file in it, not just the one varID is
+// declared in), in file-then-source order -- "" (never an error, the
+// ordinary case) when nothing writes to it this way.
+//
+// Only init() is tracked, deliberately: Go runs every init() function
+// in a package before anything else, unconditionally, so a linked
+// var's own declared initializer is not actually its effective
+// starting value if some init() overwrites it -- a real gap a field-
+// test round found (a 404 handler's body var, declared once, quietly
+// rewritten by an init() in a different file added later). Tracking
+// every function that might ever write to the var, not just init(),
+// would be unbounded and noisy (an ordinary setter is not drift);
+// init() is a narrow, well-defined, always-executed special case,
+// the same spirit as everything else this package resolves by name
+// rather than by full data-flow or go/types.
+func (ix *Index) FingerprintInitOverrides(varID string) (string, error) {
+	assigns, err := ix.initOverrideAssigns(varID)
+	if err != nil {
+		return "", err
+	}
+	if len(assigns) == 0 {
 		return "", nil
 	}
-	stmts := make([]ast.Stmt, len(exprs))
-	for i, e := range exprs {
-		stmts[i] = &ast.ExprStmt{X: e}
+	stmts := make([]ast.Stmt, len(assigns))
+	for i, a := range assigns {
+		stmts[i] = &ast.ExprStmt{X: a.expr}
 	}
 	return fingerprint(&ast.BlockStmt{List: stmts}), nil
+}
+
+// InitOverrideSource returns the exact current source text of every
+// assignment FingerprintInitOverrides folds in (the whole "name =
+// value" statement, not just the value half), one per line -- for a
+// presentation layer (explain's own NEW CODE block) to show what
+// actually drifted when varID's own declaration text did not change
+// at all.
+func (ix *Index) InitOverrideSource(varID string) (string, error) {
+	assigns, err := ix.initOverrideAssigns(varID)
+	if err != nil {
+		return "", err
+	}
+	var parts []string
+	for _, a := range assigns {
+		if s := ix.sourceSpan(a.file, a.fset, a.stmt.Pos(), a.stmt.End()); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "\n"), nil
+}
+
+// InitOverrideLines returns the file and line range of each such
+// assignment -- for blame to attribute drift to where the real edit
+// is, not varID's own unchanged declaration, and possibly in a
+// different file than varID's own.
+func (ix *Index) InitOverrideLines(varID string) ([]OverrideLocation, error) {
+	assigns, err := ix.initOverrideAssigns(varID)
+	if err != nil {
+		return nil, err
+	}
+	var out []OverrideLocation
+	for _, a := range assigns {
+		out = append(out, OverrideLocation{File: a.file, Lines: [2]int{a.fset.Position(a.stmt.Pos()).Line, a.fset.Position(a.stmt.End()).Line}})
+	}
+	return out, nil
 }

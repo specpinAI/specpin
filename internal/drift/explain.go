@@ -117,8 +117,17 @@ func parseExplain(reply string) (*explainReply, error) {
 // validateExplain checks a parsed reply: a real verdict, three
 // non-empty sentences each at most 200 characters, and no code
 // identifier anywhere in "agreed" -- it must read like the doc, not
-// like the diff.
-func validateExplain(r *explainReply, identifiers []string) error {
+// like the diff. docText is the requirement's own text and quote
+// (the actual words of the doc this explanation is about, not code)
+// -- an identifier that already appears there is never a leak, just
+// the agent echoing a name the document itself used (a function
+// literally named after a term the requirement spells out, e.g.
+// "ClientIP" in a requirement about the client's IP address). Without
+// this, that case was indistinguishable from a real leak, costing a
+// wasted retry for a correct answer -- the same false-positive this
+// project already excludes short common-word identifiers like "New"
+// or "Get" for (isLeakableIdentifier), just for a different reason.
+func validateExplain(r *explainReply, identifiers []string, docText string) error {
 	switch Verdict(r.Verdict) {
 	case StillMatches, Drifted, Unsure:
 	default:
@@ -133,12 +142,17 @@ func validateExplain(r *explainReply, identifiers []string) error {
 		}
 	}
 	lower := strings.ToLower(r.Agreed)
+	lowerDoc := strings.ToLower(docText)
 	for _, id := range identifiers {
 		id = strings.TrimSpace(id)
 		if id == "" || !isLeakableIdentifier(id) {
 			continue
 		}
-		if low := strings.ToLower(id); strings.Contains(lower, low) {
+		low := strings.ToLower(id)
+		if strings.Contains(lowerDoc, low) {
+			continue
+		}
+		if strings.Contains(lower, low) {
 			return fmt.Errorf("agreed must read like the document, not mention %q", id)
 		}
 	}
@@ -183,7 +197,7 @@ func Explain(in ExplainInput, respond Respond, agentName string, now time.Time) 
 		}
 		parsed, perr := parseExplain(raw)
 		if perr == nil {
-			perr = validateExplain(parsed, in.Identifiers)
+			perr = validateExplain(parsed, in.Identifiers, in.ReqText+" "+in.Quote)
 		}
 		if perr == nil {
 			return &Explanation{Verdict: Verdict(parsed.Verdict), Agreed: parsed.Agreed, Built: parsed.Built, Why: parsed.Why, By: agentName}, nil

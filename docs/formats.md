@@ -28,13 +28,20 @@ Two declarations can produce the identical ID: build-tag-gated files
 meant to be mutually exclusive at compile time (gin's own
 `binding.JSON`, once in `binding.go` with `//go:build !nomsgpack` and
 again in `binding_nomsgpack.go` with `//go:build nomsgpack`) -- build
-constraints are never evaluated, so both get parsed. Only one is kept;
-which one is deterministic (sorted by file path, so which copy wins
-never depends on what else is in the repository -- a real
+constraints are never evaluated, so both get parsed. Only one copy's
+File/Signature/Doc/Source is kept for presentation, chosen
+deterministically (sorted by file path, so which copy's metadata is
+shown never depends on what else is in the repository -- a real
 determinism violation found by field-testing before this), but not
 necessarily the one that would actually compile under any given
-build. The losing copy's own edits are invisible to drift. Real
-build-constraint evaluation would fix this properly; not attempted.
+build. Its Fingerprint, though, is *combined* across every copy
+sharing the ID (hashed together, in the same file-path order): either
+copy's own code changing changes the stored fingerprint, so drift is
+never blind to whichever copy a real build would not have kept --
+hashing only the kept copy would have made the other one's own edits
+invisible forever, a real false negative a field-test round found.
+Real build-constraint evaluation would resolve which copy is
+"correct" for a given build properly; not attempted.
 
 ## Fingerprint
 
@@ -383,6 +390,26 @@ visibly different. `commits` for such a symbol point at the changed
 reference's own current location, not the unchanged linked symbol's --
 blaming the linked symbol's own lines here would show stale, unrelated
 history.
+
+A symbol's `override_lines`, when present, names every extra
+location -- beyond its own `lines`/`sub_lines` -- that its own
+fingerprint folds in: a later plain reassignment to a field it sets
+(the same one `sub_field`/`sub_stmts`'s own combined fingerprint
+hashes), or a same-package `init()` function's own assignment to a
+linked `var` (`init_fingerprint`'s own source). Always present when
+such an override exists, regardless of `state` -- not only when it is
+the actual reason this symbol reports `changed`. `commits`, for a
+symbol with no `changed_refs`, blames every one of `override_lines`'
+own locations too, merged with its own anchored lines -- the same
+reasoning `changed_refs`' own blame already uses: an override
+location is where the real edit may actually be, even though the
+anchored lines never show it. `--explain`'s own prompt folds the same
+override text into its `OldCode`/`NewCode`, and also includes the
+current code of any symbol the linked one references now but did not
+at link/ack time (a new callee added since, a const first used here)
+-- `ref_fingerprints` only ever compares against what it already
+recorded, so a brand new reference never appears in `changed_refs`
+even though the function's own edit already makes it `changed`.
 
 `explanation` is only present for a `changed` or `moved` requirement,
 and only when `specpin verify --explain` was used -- a plain `verify`

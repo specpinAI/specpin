@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/link"
 	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/testrepo"
@@ -354,5 +355,124 @@ func TestCheckSymbolFlagsChangedInitOverride(t *testing.T) {
 	}
 	if got := reqByID(t, rep, "O-1").State; got != ReqChanged {
 		t.Fatalf("got %v, want changed (a new init() now overrides NotFoundBody)", got)
+	}
+}
+
+// TestExplainInputIncludesInitOverride closes explain's own gap in
+// the same shape TestCheckSymbolFlagsChangedInitOverride already
+// proves drift catches: the init() assignment, not NotFoundBody's own
+// declaration, is what actually changed, so OldCode/NewCode must
+// include it -- before this, NotFoundBody's own anchored source (the
+// only thing buildExplainInput showed) was byte-identical on both
+// sides, leaving the agent no way to see what had actually drifted.
+func TestExplainInputIncludesInitOverride(t *testing.T) {
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("go.mod", "module x\n\ngo 1.22\n")
+	r.Write("body.go", "package x\n\nvar NotFoundBody = []byte(\"404 not found\")\n")
+	r.Write("extra.go", "package x\n\nfunc init() {\n\tNotFoundBody = []byte(\"rewritten\")\n}\n")
+	commit := r.Commit("first")
+
+	st, _, err := store.Init(r.Dir, store.AgentConfig{Name: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A 404 response has a fixed body.", Quote: "A 404 response has a fixed body."},
+	}
+	approveDocVersion(t, st, "doc", 1, reqs, commit)
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.NotFoundBody","role":"implements"}]}]}`
+	res, err := link.Link(st, "doc", func(string) (string, error) { return reply, nil }, "fake", commit, link.Options{}, t0)
+	if err != nil {
+		t.Fatalf("link: %v %v", err, res.Problems)
+	}
+	if _, err := link.ApproveLinks(st, "doc", false, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	r.Write("extra.go", "package x\n\nfunc init() {\n\tNotFoundBody = []byte(\"something else\")\n}\n")
+	r.Commit("change the override")
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := d.Baseline()
+	curReqs, err := st.Requirements("doc", baseline.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ix := buildIndex(t, r.Dir)
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := checkRequirement(curReqs[0], items, nil, ix)
+	if rr.State != ReqChanged {
+		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
+	}
+
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	if !strings.Contains(in.OldCode, `NotFoundBody = []byte("rewritten")`) {
+		t.Fatalf("old code should include the init() override statement, got %q", in.OldCode)
+	}
+	if !strings.Contains(in.NewCode, `NotFoundBody = []byte("something else")`) {
+		t.Fatalf("new code should include the init() override statement, got %q", in.NewCode)
+	}
+}
+
+// TestExplainInputIncludesNewlyReferencedSymbol is the other half of
+// the same explain gap: a reference sr's own edit adds (a new callee,
+// a const first used here) was never in RefFingerprints at link time,
+// so ChangedRefs -- which only ever compares against that recorded
+// set -- never names it, even though sr's own fingerprint mismatch
+// already makes this symbol report changed. Without this, the agent
+// sees the new call site's bare name in Login's own new text but
+// never Helper's own body.
+func TestExplainInputIncludesNewlyReferencedSymbol(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "Login succeeds for a valid user.", Quote: "Login succeeds for a valid user."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.Login","role":"implements"}]}]}`
+	src := "package x\n\nfunc Login() bool {\n\treturn true\n}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\nfunc Helper() bool {\n\treturn true\n}\n\nfunc Login() bool {\n\treturn Helper()\n}\n")
+	r.Commit("call a new Helper")
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := d.Baseline()
+	curReqs, err := st.Requirements("doc", baseline.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ix := buildIndex(t, r.Dir)
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := checkRequirement(curReqs[0], items, nil, ix)
+	if rr.State != ReqChanged {
+		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
+	}
+
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	if !strings.Contains(in.NewCode, "func Helper") {
+		t.Fatalf("new code should include the newly-referenced callee's own body, got %q", in.NewCode)
 	}
 }

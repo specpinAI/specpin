@@ -990,3 +990,68 @@ func TestDuplicateSymbolIDResolvesDeterministically(t *testing.T) {
 		t.Fatalf("an unrelated file being added should not flip which copy wins, got %+v", sym2)
 	}
 }
+
+// TestDuplicateSymbolIDCombinesFingerprintAcrossBothCopies is the real
+// gap left by a deterministic tiebreak alone: knowing which copy wins
+// does not help if the LOSING copy's own edits are then invisible to
+// drift forever. A real field-test round on gin confirmed this is
+// exactly how the build-tag duplicate caused new false alarms: an
+// edit to whichever copy lost the tiebreak produced no fingerprint
+// change at all. The fix is to hash every copy sharing an ID
+// together, so either one's own code changing changes the result,
+// regardless of which copy's File/line numbers are shown.
+func TestDuplicateSymbolIDCombinesFingerprintAcrossBothCopies(t *testing.T) {
+	base := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"a.go":   "package x\n\nfunc Dup() int { return 1 }\n",
+		"b.go":   "package x\n\nfunc Dup() int { return 2 }\n",
+	}
+	root := writeModule(t, base)
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base0, ok := ix.Lookup("x.Dup")
+	if !ok {
+		t.Fatal("x.Dup not found")
+	}
+
+	editA := map[string]string{}
+	for k, v := range base {
+		editA[k] = v
+	}
+	editA["a.go"] = "package x\n\nfunc Dup() int { return 99 }\n" // a.go is the tiebreak winner
+	rootA := writeModule(t, editA)
+	ixA, err := Build(rootA, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	symA, ok := ixA.Lookup("x.Dup")
+	if !ok {
+		t.Fatal("x.Dup not found")
+	}
+	if symA.Fingerprint == base0.Fingerprint {
+		t.Fatal("editing the winning copy (a.go) should change the combined fingerprint")
+	}
+
+	editB := map[string]string{}
+	for k, v := range base {
+		editB[k] = v
+	}
+	editB["b.go"] = "package x\n\nfunc Dup() int { return 99 }\n" // b.go LOSES the tiebreak
+	rootB := writeModule(t, editB)
+	ixB, err := Build(rootB, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	symB, ok := ixB.Lookup("x.Dup")
+	if !ok {
+		t.Fatal("x.Dup not found")
+	}
+	if symB.Fingerprint == base0.Fingerprint {
+		t.Fatal("editing the LOSING copy (b.go) should still change the combined fingerprint -- this is the false negative the fix closes")
+	}
+	if symB.File != "a.go" {
+		t.Fatalf("the shown File should still be the tiebreak winner regardless, got %q", symB.File)
+	}
+}

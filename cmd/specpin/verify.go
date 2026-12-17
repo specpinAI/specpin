@@ -262,10 +262,24 @@ func printVerifyHuman(out io.Writer, rep *drift.Report) {
 	fmt.Fprintln(out, summaryLine(rep.Summary))
 }
 
+// omittedGroupThreshold is the most individual symbols from one file
+// printOmitted will list before collapsing the rest of that file's
+// own into one summary line. Chosen small and deliberately: a
+// handful of new symbols in one file is almost always a meaningful
+// finding worth seeing in full, while dozens (a generated file, or
+// one added wholesale) is noise that buried whatever smaller, more
+// likely load-bearing findings sat alongside it in the same list -- a
+// real field-testing find.
+const omittedGroupThreshold = 3
+
 // printOmitted lists new exported code that nothing in the whole
 // spec acknowledges -- a different kind of finding than a
 // requirement drifting, so printed as its own block, not mixed into
 // printDocRequirements' per-requirement lines.
+//
+// Grouped by file once a single file contributes more than
+// omittedGroupThreshold of them, one collapsed line instead of one
+// per symbol; a file with few stays listed in full, same as before.
 func printOmitted(out io.Writer, omitted []drift.OmittedSymbol) {
 	if len(omitted) == 0 {
 		return
@@ -275,8 +289,33 @@ func printOmitted(out io.Writer, omitted []drift.OmittedSymbol) {
 		noun = "symbols are"
 	}
 	fmt.Fprintf(out, "  %d %s new since this doc's baseline and not covered by any approved link:\n", len(omitted), noun)
+
+	byFile := map[string][]drift.OmittedSymbol{}
+	var files []string
 	for _, o := range omitted {
-		fmt.Fprintf(out, "      %s:%d-%d %s\n", o.File, o.Lines[0], o.Lines[1], o.ID)
+		if _, ok := byFile[o.File]; !ok {
+			files = append(files, o.File)
+		}
+		byFile[o.File] = append(byFile[o.File], o)
+	}
+	for _, f := range files {
+		group := byFile[f]
+		if len(group) <= omittedGroupThreshold {
+			for _, o := range group {
+				fmt.Fprintf(out, "      %s:%d-%d %s\n", o.File, o.Lines[0], o.Lines[1], o.ID)
+			}
+			continue
+		}
+		lo, hi := group[0].Lines[0], group[0].Lines[1]
+		for _, o := range group[1:] {
+			if o.Lines[0] < lo {
+				lo = o.Lines[0]
+			}
+			if o.Lines[1] > hi {
+				hi = o.Lines[1]
+			}
+		}
+		fmt.Fprintf(out, "      %s:%d-%d %d symbols (%s, ...)\n", f, lo, hi, len(group), group[0].ID)
 	}
 }
 

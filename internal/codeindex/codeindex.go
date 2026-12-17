@@ -7,6 +7,8 @@ package codeindex
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -106,6 +108,19 @@ type Index struct {
 	methodsByName map[string][]*Symbol
 }
 
+// OverrideLocation is one extra place, beyond a symbol's own anchored
+// lines or sub-range, that its fingerprint folds in -- a later plain
+// reassignment to a field it sets (FieldOverrideLines,
+// RangeOverrideLines), or a same-package init() function's own
+// assignment to a linked var (InitOverrideLines). A presentation
+// layer (explain's own NEW CODE block, blame) uses these to show or
+// attribute the real edit, since the symbol's own anchored text never
+// changes when one of these is what actually drifted.
+type OverrideLocation struct {
+	File  string `json:"file"`
+	Lines [2]int `json:"lines"`
+}
+
 // Lookup returns the symbol with this exact ID.
 func (ix *Index) Lookup(id string) (Symbol, bool) {
 	s, ok := ix.byID[id]
@@ -135,6 +150,24 @@ func (ix *Index) Source(id string) (string, error) {
 	return s, nil
 }
 
+// sourceSpan returns the exact current text of file's bytes between
+// start and end, using fset to resolve the positions -- the same
+// extraction parseFile's own text closure does, shared here so
+// FieldOverrideSource/RangeOverrideSource/InitOverrideSource can show
+// an override statement's real text rather than reprinting it from
+// the AST, which would lose the symbol's own formatting.
+func (ix *Index) sourceSpan(file string, fset *token.FileSet, start, end token.Pos) string {
+	data, ok := ix.files[file]
+	if !ok {
+		return ""
+	}
+	sp, ep := fset.Position(start), fset.Position(end)
+	if sp.Offset < 0 || ep.Offset > len(data) || sp.Offset > ep.Offset {
+		return ""
+	}
+	return string(data[sp.Offset:ep.Offset])
+}
+
 func newIndex() *Index {
 	return &Index{byID: map[string]*Symbol{}, byFP: map[string][]*Symbol{}, src: map[string]string{}, methodsByName: map[string][]*Symbol{}}
 }
@@ -161,17 +194,31 @@ func (ix *Index) finalize(symbols []Symbol, errs []string, src map[string]string
 	})
 	sort.Strings(errs)
 
-	// Keep only the first (lowest file path) of any duplicate ID --
-	// deduplicated here, once, rather than carrying two symbols
-	// under the identical ID through byID/byFP/Outline/etc, each of
-	// which would otherwise need its own "which one did I mean"
-	// answer.
+	// Keep one Symbol per ID (the lowest file path, the same
+	// deterministic tiebreak as the sort above) for every presentation
+	// field -- File/StartLine/EndLine/Signature/Doc -- rather than
+	// carrying two symbols under the identical ID through byID/byFP/
+	// Outline/etc, each of which would otherwise need its own "which
+	// one did I mean" answer. But its Fingerprint is *combined* across
+	// every copy sharing the ID, not just the kept copy's own: hashing
+	// only the kept copy would make the other copy's own edits
+	// invisible to drift forever -- exactly the false-negative risk
+	// this project treats as most severe, worse than showing the
+	// "wrong" copy's own line numbers. Combining means either copy's
+	// code changing changes the stored fingerprint, regardless of
+	// which copy a real build would actually keep.
 	deduped := symbols[:0]
-	for i, s := range symbols {
-		if i > 0 && s.ID == symbols[i-1].ID {
-			continue
+	for i := 0; i < len(symbols); {
+		j := i + 1
+		for j < len(symbols) && symbols[j].ID == symbols[i].ID {
+			j++
 		}
-		deduped = append(deduped, s)
+		kept := symbols[i]
+		if j-i > 1 {
+			kept.Fingerprint = combineFingerprints(symbols[i:j])
+		}
+		deduped = append(deduped, kept)
+		i = j
 	}
 	symbols = deduped
 
@@ -209,6 +256,21 @@ func (ix *Index) finalize(symbols []Symbol, errs []string, src map[string]string
 		// bits.Len(1) == 1).
 		ix.idf[w] = bits.Len(uint(total / max(1, d)))
 	}
+}
+
+// combineFingerprints hashes every one of dups' own fingerprints
+// together, in the same file-path order finalize already sorted them
+// into -- deterministic regardless of what else is in the index (the
+// order is fixed by file path, never by map or sort-tie luck), and
+// changes if any single one of dups changes, even though only one of
+// them is kept as the Symbol shown for presentation.
+func combineFingerprints(dups []Symbol) string {
+	h := sha256.New()
+	for _, d := range dups {
+		h.Write([]byte(d.Fingerprint))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // Build indexes the live working tree rooted at root.
@@ -373,14 +435,25 @@ func buildFromFiles(root string, files map[string][]byte, opts Options) (*Index,
 
 	var symbols []Symbol
 	var errs []string
-	src := map[string]string{}
 	for _, r := range results {
 		if r.err != "" {
 			errs = append(errs, r.err)
 			continue
 		}
 		symbols = append(symbols, r.symbols...)
-		for k, v := range r.src {
+	}
+	// Merged highest file path first, lowest last, so the lowest path
+	// wins any duplicate-ID collision (last write to the map wins) --
+	// the same tiebreak finalize's own sort uses to pick which copy's
+	// Symbol is kept, so the shown source text always matches the
+	// shown file/line numbers instead of silently coming from whichever
+	// file parsed last in goFiles' own ascending order.
+	src := map[string]string{}
+	for i := len(results) - 1; i >= 0; i-- {
+		if results[i].err != "" {
+			continue
+		}
+		for k, v := range results[i].src {
 			src[k] = v
 		}
 	}

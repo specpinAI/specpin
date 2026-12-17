@@ -1299,3 +1299,149 @@ X14/X17 already named for references, now confirmed for sub_field/
 sub_stmts overrides and init overrides too), a `partial` requirement
 reading as "drifted" on any edit, the NG-1 relink hint's noise (held),
 and the omitted-list grouping suggestion.
+
+## Round 15: the determinism fix alone still lost the losing copy's edits, plus explain's own NEW CODE gap closed for real, plus two smaller findings
+
+A sixth gin round (`results-x5-*-links.json`, a dedicated
+`harder3-explain-run/` capturing every explain prompt/reply/verify
+output) named five things, asked to be fixed "in order." Three were
+genuinely new work; `sub_stmts` catching a later reassignment (the
+round's third item) had already shipped as G25 above, confirmed
+unchanged.
+
+**G27. Round 14's determinism fix (G26) was correct but incomplete: a
+deterministic tiebreak still discarded the losing copy's own
+fingerprint entirely.** The round's own framing made the remaining gap
+precise: "specpin ignores build constraints and keeps whichever copy
+of a symbol an unstable sort puts last... keep both copies and flag if
+either changed." G26 fixed *which* copy is predictable; it never
+addressed that the other copy's own edits were still silently
+invisible forever -- the exact false-negative category this project
+treats as most severe, still present after Round 14's own fix.
+
+**Work.** `finalize` now combines every duplicate-ID group's own
+Fingerprint into one hash (`combineFingerprints`, `sha256` over each
+copy's own Fingerprint, in the same file-path order the sort already
+produces) rather than keeping only the winning copy's. A copy's own
+File/Signature/Doc/StartLine/EndLine -- everything presentation-only --
+still comes from the single deterministic winner; only Fingerprint is
+combined. Either copy's underlying code changing now changes the
+combined value, regardless of which copy a real build would keep. A
+second, smaller inconsistency fixed alongside it: `buildFromFiles`
+merged each file's own `src` map in ascending (goFiles) order, so a
+duplicate ID's *shown source text* came from whichever file happened
+to sort last -- the opposite file from the one `finalize`'s own
+tiebreak treats as canonical. Merged in descending order instead, so
+the shown source now always matches the shown File/line numbers.
+
+**Tests.**
+`TestDuplicateSymbolIDCombinesFingerprintAcrossBothCopies` --
+confirmed, via a temporary revert, to fail with exactly the symptom
+the round described (editing the *losing* copy changed nothing)
+without the fix.
+
+**G28. Explain's own gap, closed properly this time, for every
+extra fingerprint source G23-G25 and G9/G17/G22 added, not just
+named.** The round's second item: "fold init() assignments and later
+field assignments into the NEW CODE block, and list the commits that
+touched them. Same gap for a new callee's body and a const's value."
+Four distinct sub-gaps, all the same shape: `checkSymbol`'s own
+fingerprint comparison already folds in a location beyond the
+symbol's anchored lines, but nothing before this showed that
+location's text, blamed its commit, or (for a reference never before
+recorded at all) knew to look for it.
+
+**Work.** New presentation-only counterparts to each fingerprint
+mechanism, built by refactoring each one's own internal matcher to
+expose the statement/location it already finds, not just the
+hash it folds in: `fieldOverrideAssigns` (subfield.go, the AssignStmt
+itself, with `fieldOverrideExprs` now a thin wrapper over it) backs
+new `FieldOverrideSource`/`FieldOverrideLines`; the same for
+`RangeOverrideSource`/`RangeOverrideLines` (subrange.go, via
+`fieldNamesSetIn` + the same `fieldOverrideAssigns`); and
+`initOverrideAssigns` (initoverride.go, replacing
+`FingerprintInitOverrides`'s own inline scan so both share one
+traversal) backs `InitOverrideSource`/`InitOverrideLines`. A new
+`codeindex.OverrideLocation{File, Lines}` is the common return shape
+for all three Lines variants. `SymbolReport` gained `OverrideLines`,
+populated unconditionally in `checkSymbol` (the same always-computed
+reasoning `SubLines` already follows) by a new `currentOverrideLocations`
+helper. `fillBlame` now blames every one of a symbol's own
+`OverrideLines` locations too (merged with its own anchored lines,
+deduped by commit SHA) when `ChangedRefs` is empty, and every one of
+`ChangedRefs`' own locations (not just the first, as Round 13 left it)
+when it isn't. `buildExplainInput` folds each override mechanism's own
+`*Source` text into `OldCode`/`NewCode` on both sides, and -- the "new
+callee" half -- for any symbol `ReferencedSymbols`/`InField`/`InRange`
+(the same `referencedSymbolsFor` `drift.Ack` already uses) finds
+*now* that is not a key in the link's own recorded `RefFingerprints`,
+includes that symbol's current code too: `ChangedRefs` only ever
+compares against what was already recorded at link/ack time, so a
+reference a later edit newly adds is invisible to it even though the
+editing function's own fingerprint mismatch already reports it
+changed.
+
+**Tests.** `TestFieldOverrideSourceAndLinesFindTheReassignment`,
+`TestRangeOverrideSourceAndLinesFindTheReassignment`,
+`TestInitOverrideSourceAndLinesFindTheAssignment` (`codeindex`);
+`TestExplainInputIncludesFieldOverride`,
+`TestExplainInputIncludesInitOverride`,
+`TestExplainInputIncludesNewlyReferencedSymbol`,
+`TestFillBlameIncludesFieldOverrideCommit` (`drift`) -- each
+confirmed, via a temporary revert of `explain_report.go`/`drift.go`,
+to fail with the exact reported symptom (the override statement, or
+the new callee's body, simply absent from `OldCode`/`NewCode`, or its
+commit absent from `Commits`) without the fix.
+
+**G29. Explain's identifier-leak check rejected a correct answer for
+echoing a word the requirement's own text already used.** The round's
+fourth item: "Explain's no-identifiers rule is too strict: allow
+words that appear in the requirement text itself. Each rejection
+costs a full extra call." `isLeakableIdentifier` already excuses a
+short, common, single-capital word ("New", "Get") since Round 12;
+this is a different false positive -- a longer, genuinely compound
+identifier (`ClientIP`) that is NOT a leak when the requirement's own
+text already names it, since then the agent is echoing the document,
+not describing the diff.
+
+**Work.** `validateExplain` gained a `docText` parameter (the
+requirement's own `ReqText` + `Quote`, exactly the words the doc
+itself uses); an identifier already present there (case-insensitive)
+is exempted from the leak check, the same way a short common word
+already is, just for a different reason.
+
+**Tests.**
+`TestValidateExplainAllowsIdentifierAlreadyInRequirementText` (the
+exemption fires); `TestValidateExplainStillRejectsIdentifierNotInRequirementText`
+(the control -- the same identifier, absent from the doc's own text,
+is still caught).
+
+**G30. The omitted-symbols list buried small, likely-meaningful
+findings under dozens of lines from one generated or wholesale-added
+file.** The round's fifth item: "Generated files: collapse the 40
+generated functions into one line." A file whose header does not
+carry the standard `Code generated... DO NOT EDIT` marker (so
+`isGenerated` never excludes it from indexing at all) can still, in
+practice, be a bulk addition nobody wants to read symbol-by-symbol.
+
+**Work.** `cmd/specpin/verify.go`'s `printOmitted` now groups by file:
+a file contributing `omittedGroupThreshold` (3) or fewer omitted
+symbols still lists each one in full, as before; more than that
+collapses into one line naming the file, the symbol count, the
+spanned line range, and one example ID. Presentation-only -- the
+underlying `drift.Report`'s own `Omitted` JSON field is untouched, so
+a UI or script consuming the full structured list loses nothing.
+
+**Tests.** `TestVerifyGroupsManyOmittedSymbolsFromOneFile` (`cmd/specpin`,
+end to end with the real CLI) -- confirmed, via a temporary revert, to
+fail (all 5 symbols listed individually) without the fix.
+
+G27-G30 all verified against the full suite, `-race` included, zero
+regressions. **Consequences.** The explain-prompt gap named since
+Round 12 (X14/X17, and Round 14's own extension to G23-G25's sources)
+is now closed for every fingerprint mechanism this project has.
+Still open: a `partial` requirement reading as "drifted" on any edit;
+the NG-1 relink hint's noise (held at the user's own direction); full
+build-constraint evaluation (G27's own note -- resolving which
+duplicate-ID copy a given build would actually keep, not just making
+the choice deterministic).

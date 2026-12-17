@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"strings"
 )
 
 // selectField re-parses symbolID's own file and returns the fset and
@@ -66,10 +67,10 @@ func (ix *Index) selectField(symbolID, field string) (*token.FileSet, *ast.File,
 	}
 }
 
-// fieldOverrideExprs returns, in source order, every expression
-// assigned to field by a plain assignment (x.field = ...) anywhere in
-// fd's body -- x can be any variable, not necessarily the one holding
-// the struct literal selectField found: resolving that precisely is a
+// fieldOverrideAssigns returns, in source order, every *ast.AssignStmt
+// anywhere in fd's body that plainly assigns to field (x.field = ...)
+// -- x can be any variable, not necessarily the one holding the
+// struct literal selectField found: resolving that precisely is a
 // data-flow question this project avoids throughout, and matching by
 // field name alone, loosely, follows the same false-positive-over-
 // false-negative rule sub_stmts and ReferencedSymbols already do. A
@@ -78,21 +79,43 @@ func (ix *Index) selectField(symbolID, field string) (*token.FileSet, *ast.File,
 // first set it) was invisible to FingerprintField without this: the
 // literal's own value never changed, so sub_field reported no drift
 // while the symbol's *effective* field value did.
-func fieldOverrideExprs(fd *ast.FuncDecl, field string) []ast.Expr {
-	var exprs []ast.Expr
+//
+// Returns the whole statement, not just the assigned value, so a
+// presentation layer (FieldOverrideSource/Lines) can show or
+// attribute the real "x.field = value" text; fieldOverrideExprs below
+// is the fingerprint-hashing callers' own narrower view onto the same
+// statements.
+func fieldOverrideAssigns(fd *ast.FuncDecl, field string) []*ast.AssignStmt {
+	var out []*ast.AssignStmt
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		as, ok := n.(*ast.AssignStmt)
 		if !ok {
 			return true
 		}
-		for i, lhs := range as.Lhs {
-			sel, ok := lhs.(*ast.SelectorExpr)
-			if ok && sel.Sel.Name == field && i < len(as.Rhs) {
-				exprs = append(exprs, as.Rhs[i])
+		for _, lhs := range as.Lhs {
+			if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == field {
+				out = append(out, as)
+				return true
 			}
 		}
 		return true
 	})
+	return out
+}
+
+// fieldOverrideExprs returns, in source order, every expression
+// assigned to field by fieldOverrideAssigns' own statements -- the
+// value half only, what FingerprintField/ReferencedSymbolsInField
+// actually hash or scan.
+func fieldOverrideExprs(fd *ast.FuncDecl, field string) []ast.Expr {
+	var exprs []ast.Expr
+	for _, as := range fieldOverrideAssigns(fd, field) {
+		for i, lhs := range as.Lhs {
+			if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == field && i < len(as.Rhs) {
+				exprs = append(exprs, as.Rhs[i])
+			}
+		}
+	}
 	return exprs
 }
 
@@ -149,4 +172,47 @@ func (ix *Index) FieldLines(symbolID, field string) ([2]int, error) {
 		return [2]int{}, err
 	}
 	return [2]int{fset.Position(kv.Pos()).Line, fset.Position(kv.End()).Line}, nil
+}
+
+// FieldOverrideSource returns the exact current source text of every
+// later plain assignment FingerprintField folds in (fieldOverrideAssigns'
+// own "x.field = value" statements, not just the value half), one per
+// line -- for a presentation layer (explain's own NEW CODE block) to
+// show what actually drifted when the field's own anchored line
+// (FieldLines) did not change at all.
+func (ix *Index) FieldOverrideSource(symbolID, field string) (string, error) {
+	sym, ok := ix.byID[symbolID]
+	if !ok {
+		return "", fmt.Errorf("no such symbol: %q", symbolID)
+	}
+	fset, _, fd, _, err := ix.selectField(symbolID, field)
+	if err != nil {
+		return "", err
+	}
+	var parts []string
+	for _, as := range fieldOverrideAssigns(fd, field) {
+		if s := ix.sourceSpan(sym.File, fset, as.Pos(), as.End()); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "\n"), nil
+}
+
+// FieldOverrideLines returns the current line range of each such
+// override statement -- for blame to attribute drift to where the
+// real edit is, not the field's own unchanged anchor.
+func (ix *Index) FieldOverrideLines(symbolID, field string) ([]OverrideLocation, error) {
+	sym, ok := ix.byID[symbolID]
+	if !ok {
+		return nil, fmt.Errorf("no such symbol: %q", symbolID)
+	}
+	fset, _, fd, _, err := ix.selectField(symbolID, field)
+	if err != nil {
+		return nil, err
+	}
+	var out []OverrideLocation
+	for _, as := range fieldOverrideAssigns(fd, field) {
+		out = append(out, OverrideLocation{File: sym.File, Lines: [2]int{fset.Position(as.Pos()).Line, fset.Position(as.End()).Line}})
+	}
+	return out, nil
 }

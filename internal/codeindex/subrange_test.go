@@ -1,6 +1,9 @@
 package codeindex
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // buildOne builds a one-file module and returns its index and the
 // given symbol's current Symbol. t.Fatal's on any problem, since every
@@ -238,5 +241,43 @@ func TestFingerprintRangeCatchesLaterReassignment(t *testing.T) {
 	}
 	if base == fp2 {
 		t.Fatal("changing the later (out-of-range) reassignment's value should change the fingerprint even though the selected statement's own text did not")
+	}
+}
+
+// TestRangeOverrideSourceAndLinesFindTheReassignment is explain's own
+// gap closed: FingerprintRange already folds a later reassignment
+// into the fingerprint, but nothing showed its actual text or
+// location -- the selected range's own lines never move, so a
+// presentation layer had no way to show what had actually drifted.
+func TestRangeOverrideSourceAndLinesFindTheReassignment(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"\tengine.SecureJSONPrefix = \"something-else\"\n" +
+		"\treturn engine\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.New")
+
+	got, err := ix.RangeOverrideSource("x.New", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, `engine.SecureJSONPrefix = "something-else"`) {
+		t.Fatalf("want the override statement's own text, got %q", got)
+	}
+
+	lines, err := ix.RangeOverrideLines("x.New", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 1 || lines[0].File != "f.go" || lines[0].Lines[0] != 7 {
+		t.Fatalf("want one override on line 7 of f.go, got %+v", lines)
+	}
+
+	// The selected range's own statements set no field at all: both
+	// return cleanly empty, not an error.
+	if got2, err := ix.RangeOverrideSource("x.New", 3, 3); err != nil || got2 != "" { // the "return engine" statement
+		t.Fatalf("want empty, no error when the range sets no field, got %q, %v", got2, err)
 	}
 }

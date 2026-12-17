@@ -1,6 +1,9 @@
 package codeindex
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestFingerprintInitOverridesFindsAssignmentInDifferentFile is the
 // real gin case a fourth field-test round found: a var declared in
@@ -105,5 +108,56 @@ func TestFingerprintInitOverridesRejectsNonVar(t *testing.T) {
 	ix, _ := buildOne(t, "package x\n\nfunc F() {}\n", "x.F")
 	if _, err := ix.FingerprintInitOverrides("x.F"); err == nil {
 		t.Fatal("want an error for a non-var symbol")
+	}
+}
+
+// TestInitOverrideSourceAndLinesFindTheAssignment is explain's own
+// gap closed: FingerprintInitOverrides already folds the init()
+// assignment into the var's own fingerprint, but nothing showed its
+// actual text or location -- the var's own declaration line never
+// moves, and the assignment can be in an entirely different file, so
+// a presentation layer had no way to show or attribute what had
+// actually drifted.
+func TestInitOverrideSourceAndLinesFindTheAssignment(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod":   "module x\n\ngo 1.22\n",
+		"body.go":  "package x\n\nvar NotFoundBody = []byte(\"404 not found\")\n",
+		"extra.go": "package x\n\nfunc init() {\n\tNotFoundBody = []byte(\"rewritten\")\n}\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ix.InitOverrideSource("x.NotFoundBody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, `NotFoundBody = []byte("rewritten")`) {
+		t.Fatalf("want the override statement's own text, got %q", got)
+	}
+
+	lines, err := ix.InitOverrideLines("x.NotFoundBody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 1 || lines[0].File != "extra.go" || lines[0].Lines[0] != 4 {
+		t.Fatalf("want one override on line 4 of extra.go, got %+v", lines)
+	}
+
+	// No init() at all: both return cleanly empty, not an error.
+	root2 := writeModule(t, map[string]string{
+		"go.mod":  "module x\n\ngo 1.22\n",
+		"body.go": "package x\n\nvar NotFoundBody = []byte(\"404 not found\")\n",
+	})
+	ix2, err := Build(root2, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2, err := ix2.InitOverrideSource("x.NotFoundBody"); err != nil || got2 != "" {
+		t.Fatalf("want empty, no error when there is no init() override, got %q, %v", got2, err)
+	}
+	if lines2, err := ix2.InitOverrideLines("x.NotFoundBody"); err != nil || len(lines2) != 0 {
+		t.Fatalf("want no lines, no error when there is no init() override, got %+v, %v", lines2, err)
 	}
 }

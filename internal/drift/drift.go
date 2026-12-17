@@ -110,6 +110,17 @@ type SymbolReport struct {
 	// cause (e.g. "abortIndex changed") instead of leaving a function
 	// that looks untouched marked changed with no visible reason.
 	ChangedRefs []string `json:"changed_refs,omitempty"`
+	// OverrideLines names every extra location, beyond this symbol's
+	// own anchored Lines/SubLines, that its own fingerprint folds in:
+	// a later plain reassignment to a field it sets, anywhere else in
+	// the same function (FieldOverrideLines/RangeOverrideLines), or a
+	// same-package init() function's own assignment to a linked var
+	// (InitOverrideLines). Always computed, the same as SubLines,
+	// regardless of State -- a presentation layer (explain's own NEW
+	// CODE block, blame) uses it to show or attribute the real edit,
+	// since the anchored lines never change when one of these is what
+	// actually drifted.
+	OverrideLines []codeindex.OverrideLocation `json:"override_lines,omitempty"`
 }
 
 // ReqReport is one requirement's drift state. Explanation is left nil
@@ -300,20 +311,48 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 				// part of the same function should not show up here.
 				lines = *sym.SubLines
 			}
+			var targets []codeindex.OverrideLocation
 			if len(sym.ChangedRefs) > 0 {
 				// sym's own lines are unchanged text; blaming them would
-				// show stale, unrelated history. Blame the (first,
-				// sorted) changed reference's own current location
-				// instead -- that is where the real edit actually is.
-				// Falls back to sym's own lines if the reference is now
-				// missing (ix has nothing to look up).
-				if ref, ok := ix.Lookup(sym.ChangedRefs[0]); ok {
-					file, lines = ref.File, [2]int{ref.StartLine, ref.EndLine}
+				// show stale, unrelated history. Blame every changed
+				// reference's own current location instead -- that is
+				// where the real edit actually is. A reference now
+				// missing from ix (ChangedRefs still names it, as
+				// "disappeared entirely" counts as changed) contributes
+				// nothing rather than guessing a location for it.
+				for _, refID := range sym.ChangedRefs {
+					if ref, ok := ix.Lookup(refID); ok {
+						targets = append(targets, codeindex.OverrideLocation{File: ref.File, Lines: [2]int{ref.StartLine, ref.EndLine}})
+					}
 				}
+				if len(targets) == 0 {
+					targets = []codeindex.OverrideLocation{{File: file, Lines: lines}}
+				}
+			} else {
+				// Blame sym's own anchored lines, plus every override
+				// location its own fingerprint folds in (a later field
+				// reassignment, a same-package init() override) -- when
+				// an override is what actually drifted, sym's own lines
+				// alone would show stale, unrelated history; when the
+				// anchor itself is what changed, the override locations
+				// (if any) are blamed too, harmlessly, since nothing
+				// there changed.
+				targets = append(targets, codeindex.OverrideLocation{File: file, Lines: lines})
+				targets = append(targets, sym.OverrideLines...)
 			}
-			commits, err := gitx.Blame(root, ls.Commit, file, lines[0], lines[1])
-			if err != nil {
-				return err
+			var commits []gitx.Commit
+			seenSHA := map[string]bool{}
+			for _, tgt := range targets {
+				cs, err := gitx.Blame(root, ls.Commit, tgt.File, tgt.Lines[0], tgt.Lines[1])
+				if err != nil {
+					return err
+				}
+				for _, c := range cs {
+					if !seenSHA[c.SHA] {
+						seenSHA[c.SHA] = true
+						commits = append(commits, c)
+					}
+				}
 			}
 			sym.Commits = commits
 		}
@@ -681,7 +720,7 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index) SymbolReport {
 				state = SymChanged
 			}
 		}
-		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, SubLines: currentSubLines(ref, ref.ID, ix), ChangedRefs: changedRefs}
+		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, SubLines: currentSubLines(ref, ref.ID, ix), ChangedRefs: changedRefs, OverrideLines: currentOverrideLocations(ref, ref.ID, ix)}
 	}
 	if matches := ix.ByFingerprint(ref.Fingerprint); len(matches) == 1 {
 		m := matches[0]
@@ -754,6 +793,33 @@ func currentSubLines(ref store.SymbolRef, curID string, ix *codeindex.Index) *[2
 	default:
 		return nil
 	}
+}
+
+// currentOverrideLocations returns every extra location curID's own
+// fingerprint folds in beyond its anchor (ref.SubField/SubStmts's own
+// FieldOverrideLines/RangeOverrideLines, plus, for a var, every
+// InitOverrideLines location) -- always computed, the same
+// unconditional-of-state reasoning currentSubLines above already
+// uses, so a presentation layer can show or attribute an override
+// even when it is not itself the reason this symbol reports changed.
+func currentOverrideLocations(ref store.SymbolRef, curID string, ix *codeindex.Index) []codeindex.OverrideLocation {
+	var out []codeindex.OverrideLocation
+	switch {
+	case ref.SubField != "":
+		if locs, err := ix.FieldOverrideLines(curID, ref.SubField); err == nil {
+			out = append(out, locs...)
+		}
+	case ref.SubStmts != nil:
+		if locs, err := ix.RangeOverrideLines(curID, ref.SubStmts[0], ref.SubStmts[1]); err == nil {
+			out = append(out, locs...)
+		}
+	}
+	if sym, ok := ix.Lookup(curID); ok && sym.Kind == codeindex.KindVar {
+		if locs, err := ix.InitOverrideLines(curID); err == nil {
+			out = append(out, locs...)
+		}
+	}
+	return out
 }
 
 // Summarize totals every requirement's state across docs. Exported

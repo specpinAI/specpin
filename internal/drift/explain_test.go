@@ -134,6 +134,66 @@ func TestValidateExplainStillRejectsCompoundIdentifierLeak(t *testing.T) {
 	}
 }
 
+// TestValidateExplainAllowsIdentifierAlreadyInRequirementText is a
+// fifth gin round's own finding: a compound identifier the leak check
+// would otherwise reject (ClientIP has an internal capital, so
+// isLeakableIdentifier alone does not excuse it the way "New" is)
+// is not a leak at all when the requirement's own text already names
+// it -- the agent is echoing the document, not describing the diff.
+// Before this, every such mention cost a full wasted retry for a
+// correct answer, the same false-positive isLeakableIdentifier
+// already avoids for a different reason (a short common word).
+func TestValidateExplainAllowsIdentifierAlreadyInRequirementText(t *testing.T) {
+	in := testExplainInput()
+	in.ReqText = "ClientIP returns the caller's real IP address."
+	in.Quote = "ClientIP returns the caller's real IP address."
+	in.Identifiers = []string{"ClientIP"}
+	reply := `{"verdict":"drifted","agreed":"ClientIP now also checks X-Real-IP.","built":"It previously only checked X-Forwarded-For.","why":"A header was added."}`
+	calls := 0
+	exp, err := Explain(in, func(string) (string, error) {
+		calls++
+		return reply, nil
+	}, "fake", explainNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("an identifier the requirement's own text already names should not trigger a retry, got %d calls", calls)
+	}
+	if exp.Verdict != Drifted {
+		t.Fatalf("got %+v", exp)
+	}
+}
+
+// TestValidateExplainStillRejectsIdentifierNotInRequirementText is
+// the control: the SAME compound identifier, when the requirement's
+// own text does NOT name it, must still be caught -- the exemption is
+// for echoing the doc, not a blanket pass for every compound
+// identifier.
+func TestValidateExplainStillRejectsIdentifierNotInRequirementText(t *testing.T) {
+	in := testExplainInput()
+	in.Identifiers = []string{"ClientIP"}
+	leaky := `{"verdict":"drifted","agreed":"ClientIP now also checks X-Real-IP.","built":"It previously only checked X-Forwarded-For.","why":"A header was added."}`
+	calls := 0
+	respond := func(string) (string, error) {
+		calls++
+		if calls == 1 {
+			return leaky, nil
+		}
+		return goodExplainReply, nil
+	}
+	exp, err := Explain(in, respond, "fake", explainNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("an identifier absent from the requirement's own text should still be rejected and retried, got %d calls", calls)
+	}
+	if exp.Verdict != Drifted {
+		t.Fatalf("got %+v", exp)
+	}
+}
+
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
 	st, _, err := store.Init(t.TempDir(), store.AgentConfig{Name: "fake"})
