@@ -33,15 +33,19 @@ var ErrAckNothingChanged = errors.New("has not changed; there is nothing to ack"
 // referencedSymbolsFor returns codeindex.Index.ReferencedSymbols
 // scoped to whichever of subField or subStmts governs (the same
 // priority Fill's own version of this uses), or the whole symbol
-// when neither is set.
-func referencedSymbolsFor(ix *codeindex.Index, curID, subField string, subStmts *[2]int) ([]codeindex.Symbol, error) {
+// when neither is set. exclude is passed straight through to the
+// *Filtered variants -- see
+// codeindex.Index.ReferencedSymbolsFiltered's own doc comment for
+// why: depth-2 expansion should never follow through a bridge some
+// other requirement in the same doc already links directly.
+func referencedSymbolsFor(ix *codeindex.Index, curID, subField string, subStmts *[2]int, exclude map[string]bool) ([]codeindex.Symbol, error) {
 	switch {
 	case subField != "":
-		return ix.ReferencedSymbolsInField(curID, subField)
+		return ix.ReferencedSymbolsInFieldFiltered(curID, subField, exclude)
 	case subStmts != nil:
-		return ix.ReferencedSymbolsInRange(curID, subStmts[0], subStmts[1])
+		return ix.ReferencedSymbolsInRangeFiltered(curID, subStmts[0], subStmts[1], exclude)
 	default:
-		return ix.ReferencedSymbols(curID)
+		return ix.ReferencedSymbolsFiltered(curID, exclude)
 	}
 }
 
@@ -93,6 +97,19 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 	ix, err := codeindex.Build(st.Root, codeindex.Options{})
 	if err != nil {
 		return nil, err
+	}
+
+	// linkedDirectly is every symbol any requirement in this doc's
+	// approved link set directly implements -- the same bridge-
+	// exclusion set link.Fill builds, here built from the whole doc at
+	// once (Ack already has every item, not just one batch's worth).
+	linkedDirectly := map[string]bool{}
+	for _, it := range items {
+		for _, s := range it.Symbols {
+			if s.Role == store.Implements {
+				linkedDirectly[s.ID] = true
+			}
+		}
 	}
 
 	item := items[idx]
@@ -161,7 +178,7 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 					newRef.InitFingerprint = fp
 				}
 			}
-			if refs, err := referencedSymbolsFor(ix, sr.ID, newRef.SubField, newRef.SubStmts); err == nil && len(refs) > 0 {
+			if refs, err := referencedSymbolsFor(ix, sr.ID, newRef.SubField, newRef.SubStmts, linkedDirectly); err == nil && len(refs) > 0 {
 				// Carry RefFingerprints forward too, recomputed against
 				// wherever the symbol is now -- the same reasoning as
 				// SubStmts just above: acking means "this is fine now",

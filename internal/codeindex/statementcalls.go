@@ -4,21 +4,25 @@ import "go/ast"
 
 // StatementCallNames returns, for every one of symbolID's own
 // top-level statements that is (or whose single expression/return/
-// assignment value is) a call, that call's own bare callee name
-// mapped to the statement's 1-indexed position -- but only when that
-// name appears on exactly one statement; a name two different
-// statements both use is ambiguous and excluded entirely, never a
-// guess at which one is meant.
+// assignment value is) a call, every name relevant to that call --
+// its own bare callee name, plus any of its own arguments that are
+// themselves a bare identifier or a nested call ("Use", "Logger" and
+// "Recovery" for `engine.Use(Logger(), Recovery())`, not just "Use":
+// a real field-testing find, a "default middleware" requirement
+// naming the middleware functions actually passed in, not the
+// `Use` call that installs them) -- each mapped to the statement's
+// 1-indexed position, but only when that name appears on exactly one
+// statement; a name two different statements both use is ambiguous
+// and excluded entirely, never a guess at which one is meant.
 //
 // For link validation's own whole-symbol auto-narrowing (the same
 // unambiguous-match-only rule bestMatchingName already uses for
 // sub_field): when a requirement's own text unambiguously names
-// exactly one such call (gin's own Default calling engine.Use(...),
-// the "default middleware" requirement naming "Use"), a whole-symbol
-// link narrows to just that one statement instead of the entire
-// function -- a real field-testing find: a whole-function link on a
-// constructor like New or Default flagged on any edit to it, not just
-// the one statement the requirement actually concerns.
+// exactly one such name, a whole-symbol link narrows to just that one
+// statement instead of the entire function -- a real field-testing
+// find: a whole-function link on a constructor like New or Default
+// flagged on any edit to it, not just the one statement the
+// requirement actually concerns.
 func (ix *Index) StatementCallNames(symbolID string) (map[string]int, error) {
 	_, _, fd, err := ix.parseSymbolFuncDecl(symbolID)
 	if err != nil {
@@ -26,7 +30,7 @@ func (ix *Index) StatementCallNames(symbolID string) (map[string]int, error) {
 	}
 	positions := map[string][]int{}
 	for i, stmt := range fd.Body.List {
-		if name := callNameIn(stmt); name != "" {
+		for _, name := range namesIn(stmt) {
 			positions[name] = append(positions[name], i+1)
 		}
 	}
@@ -39,11 +43,13 @@ func (ix *Index) StatementCallNames(symbolID string) (map[string]int, error) {
 	return names, nil
 }
 
-// callNameIn returns stmt's own call's bare callee name -- a bare
+// namesIn returns every name relevant to stmt's own call -- a bare
 // `Name(...)` or `recv.Name(...)` as the whole statement, as a
 // function's return value, or as a plain assignment's right-hand
-// side -- "" for anything else.
-func callNameIn(stmt ast.Stmt) string {
+// side -- plus, for each of that call's own arguments, a nested
+// call's own bare callee name or a bare identifier argument's own
+// name. nil for anything else (not a call at all).
+func namesIn(stmt ast.Stmt) []string {
 	var call *ast.CallExpr
 	switch s := stmt.(type) {
 	case *ast.ExprStmt:
@@ -58,8 +64,29 @@ func callNameIn(stmt ast.Stmt) string {
 		}
 	}
 	if call == nil {
-		return ""
+		return nil
 	}
+	var names []string
+	if n := calleeName(call); n != "" {
+		names = append(names, n)
+	}
+	for _, arg := range call.Args {
+		switch a := arg.(type) {
+		case *ast.CallExpr:
+			if n := calleeName(a); n != "" {
+				names = append(names, n)
+			}
+		case *ast.Ident:
+			names = append(names, a.Name)
+		}
+	}
+	return names
+}
+
+// calleeName returns call's own bare callee name -- the function name
+// itself for `Name(...)`, or the method name for `recv.Name(...)` --
+// "" for anything else (a call through a func value, say).
+func calleeName(call *ast.CallExpr) string {
 	switch fn := call.Fun.(type) {
 	case *ast.Ident:
 		return fn.Name

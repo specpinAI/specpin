@@ -119,3 +119,63 @@ func TestFillDoesNotAutoNarrowWholeSymbolLinkWhenAgentGaveSubStmts(t *testing.T)
 		t.Fatalf("want the agent's own sub_stmts preserved, got %+v", got.SubStmts)
 	}
 }
+
+// defaultWithMiddlewareIndex builds an index with a Default func
+// whose middleware-installing statement passes named functions as
+// arguments (engine.Use(Logger(), Recovery())) -- the real gin shape
+// a field-testing round found: the "default middleware" requirement
+// names the middleware functions themselves, not the Use call that
+// installs them.
+func defaultWithMiddlewareIndex(t *testing.T) *codeindex.Index {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"type Engine struct{}\n" +
+			"func (*Engine) Use(mw ...func()) {}\n\n" +
+			"func Logger() func() { return func() {} }\n" +
+			"func Recovery() func() { return func() {} }\n\n" +
+			"func New() *Engine { return &Engine{} }\n\n" +
+			"func Default() *Engine {\n" +
+			"\tengine := New()\n" +
+			"\tengine.Use(Logger(), Recovery())\n" +
+			"\treturn engine\n" +
+			"}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ix
+}
+
+// TestFillAutoNarrowsWholeSymbolLinkByCallArgumentName is the real
+// gin case (O-1) end to end: the requirement's own text names Logger,
+// an argument to the Use(...) call, not Use itself -- StatementCallNames'
+// own argument-name matching must still narrow to that one statement.
+func TestFillAutoNarrowsWholeSymbolLinkByCallArgumentName(t *testing.T) {
+	ix := defaultWithMiddlewareIndex(t)
+	items := []store.LinkItem{
+		{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.Default", Role: store.Implements},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "Default installs the Logger middleware.", Quote: "Default installs the Logger middleware."},
+	}
+	filled, _ := Fill(items, reqs, ix)
+	got := filled[0].Symbols[0]
+	if got.SubStmts == nil || *got.SubStmts != [2]int{2, 2} {
+		t.Fatalf("want auto-narrowed to statement 2 (engine.Use(Logger(), Recovery())), got SubStmts %+v", got.SubStmts)
+	}
+}

@@ -220,7 +220,7 @@ func TestExplainInputNarrowsToSubField(t *testing.T) {
 	}
 	rr := checkRequirement(curReqs[0], items, nil, ix)
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
 	if !strings.Contains(in.OldCode, "RedirectTrailingSlash: true") || strings.Contains(in.OldCode, "ForwardedByClientIP") || strings.Contains(in.OldCode, "func New") {
 		t.Fatalf("old code should be only O-1's own field, got %q", in.OldCode)
 	}
@@ -313,7 +313,7 @@ func TestExplainInputIncludesFieldOverride(t *testing.T) {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
 	if !strings.Contains(in.OldCode, "engine.RedirectTrailingSlash = false") {
 		t.Fatalf("old code should include the override statement, got %q", in.OldCode)
 	}

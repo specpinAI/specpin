@@ -247,3 +247,119 @@ func TestFillDoesNotAutoNarrowWhenBothFieldsMatch(t *testing.T) {
 		t.Fatalf("want no auto-narrow (both fields match), got SubField %q", got.SubField)
 	}
 }
+
+// TestSplitCamelWordsSplitsAcronymRuns is the real gin case a field-
+// testing round found: "secureJSONPrefix" must split into "secure",
+// "json" and "prefix" -- not "secure" and "jsonprefix" (an ordinary
+// lower-to-upper-only splitter's result), a word no ordinary
+// requirement text ever contains.
+func TestSplitCamelWordsSplitsAcronymRuns(t *testing.T) {
+	got := splitCamelWords("secureJSONPrefix")
+	want := []string{"secure", "json", "prefix"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
+// TestBestMatchingNameAllowsPartialMatchAboveThreshold is the real
+// gin case: "HandleMethodNotAllowed" (4 words) with a requirement
+// naming "method" and "not allowed" but never "handle" -- 3 of 4
+// words is specific enough to count, under the two-thirds threshold
+// that replaced the old "every word must match" rule.
+func TestBestMatchingNameAllowsPartialMatchAboveThreshold(t *testing.T) {
+	name, ok := bestMatchingName([]string{"HandleMethodNotAllowed"}, "Disallowed methods respond with 405 method not allowed.")
+	if !ok || name != "HandleMethodNotAllowed" {
+		t.Fatalf("want a partial match on HandleMethodNotAllowed, got (%q, %v)", name, ok)
+	}
+}
+
+// TestBestMatchingNameAllowsFR5StyleMatch is the real gin case:
+// "UnescapePathValues" (3 words) with a requirement naming "unescape"
+// and "path" but never "values" -- 2 of 3 words clears the two-thirds
+// threshold.
+func TestBestMatchingNameAllowsFR5StyleMatch(t *testing.T) {
+	name, ok := bestMatchingName([]string{"UnescapePathValues"}, "Path segments are unescaped by default.")
+	if !ok || name != "UnescapePathValues" {
+		t.Fatalf("want a partial match (unescape, path present; values absent): got (%q, %v)", name, ok)
+	}
+}
+
+// TestBestMatchingNameRejectsPartialMatchBelowThreshold is the
+// control: only 1 of 3 words (path) is present, below the two-thirds
+// threshold -- the partial-match rule is not a free pass for any
+// overlap at all.
+func TestBestMatchingNameRejectsPartialMatchBelowThreshold(t *testing.T) {
+	_, ok := bestMatchingName([]string{"UnescapePathValues"}, "The server listens on a path.")
+	if ok {
+		t.Fatal("want no match: only 1 of 3 words (path) is present, below the two-thirds threshold")
+	}
+}
+
+// TestBestMatchingNamePicksTheUniqueHighestScoreOverAPartialOne
+// checks that a full (ratio 1.0) match wins over another candidate's
+// own merely-partial match, rather than either tripping an ambiguous
+// tie -- the two must be genuinely scored, not just both accepted or
+// rejected as a group.
+func TestBestMatchingNamePicksTheUniqueHighestScoreOverAPartialOne(t *testing.T) {
+	name, ok := bestMatchingName(
+		[]string{"HandleMethodNotAllowed", "RedirectTrailingSlash"},
+		"Disallowed methods respond with 405 method not allowed.",
+	)
+	if !ok || name != "HandleMethodNotAllowed" {
+		t.Fatalf("want HandleMethodNotAllowed's own partial match to win (RedirectTrailingSlash scores zero), got (%q, %v)", name, ok)
+	}
+}
+
+// subFieldAcronymIndex builds an index with a New func setting a
+// field whose own name is an acronym run (SecureJSONPrefix), the real
+// gin shape.
+func subFieldAcronymIndex(t *testing.T) *codeindex.Index {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"type Engine struct {\n\tSecureJSONPrefix string\n\tRedirectTrailingSlash bool\n}\n\n" +
+			"func New() *Engine {\n\treturn &Engine{\n\t\tSecureJSONPrefix: \"while(1);\",\n\t\tRedirectTrailingSlash: true,\n\t}\n}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ix
+}
+
+// TestFillAutoNarrowsSubFieldWithAcronymName is the real gin case
+// (FR-13) end to end through Fill: a requirement naming "the JSON
+// prefix" must narrow to SecureJSONPrefix, which the old
+// lower-to-upper-only splitter could never match at all.
+func TestFillAutoNarrowsSubFieldWithAcronymName(t *testing.T) {
+	ix := subFieldAcronymIndex(t)
+	items := []store.LinkItem{
+		{Req: "O-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.New", Role: store.Implements, SubStmts: &[2]int{1, 1}},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "The JSON prefix defaults to a secure value.", Quote: "The JSON prefix defaults to a secure value."},
+	}
+	filled, _ := Fill(items, reqs, ix)
+	got := filled[0].Symbols[0]
+	if got.SubField != "SecureJSONPrefix" {
+		t.Fatalf("want auto-narrowed to SecureJSONPrefix, got SubField %q", got.SubField)
+	}
+}

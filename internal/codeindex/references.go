@@ -42,6 +42,34 @@ import (
 // happening to have a same-named method) reports every one of them,
 // for the same reason.
 func (ix *Index) ReferencedSymbols(symbolID string) ([]Symbol, error) {
+	return ix.referencedSymbolsCore(symbolID, nil)
+}
+
+// ReferencedSymbolsFiltered is ReferencedSymbols, except
+// extendOneLevelDeeper's own depth-2 expansion never follows through
+// a level-1 bridge symbol whose ID is in exclude -- so a symbol some
+// OTHER requirement in the same doc already links directly is never
+// also duplicated two hops away from THIS one. A real field-testing
+// case: handleHTTPRequest calls redirectTrailingSlash and
+// redirectFixedPath (level 1), both of which call redirectRequest
+// (level 2) -- but redirectTrailingSlash is itself FR-1's own direct
+// link, so FR-2/FR-3/FR-5 (linked to handleHTTPRequest) following
+// depth-2 through it to redirectRequest just duplicated a change
+// FR-1 already correctly reports, on every redirect-related edit.
+// Excluding the bridge, not the depth-2 symbol itself, means a
+// genuinely different path to the same depth-2 symbol (through a
+// bridge nobody else owns) still counts.
+//
+// Only ever used by link.Fill and drift.Ack's own RefFingerprints
+// population, which have the whole doc's other links to build
+// exclude from; a presentation layer (WrapperTarget-adjacent checks,
+// the explain newly-referenced diff) has no such concept and keeps
+// using the plain, unfiltered ReferencedSymbols.
+func (ix *Index) ReferencedSymbolsFiltered(symbolID string, exclude map[string]bool) ([]Symbol, error) {
+	return ix.referencedSymbolsCore(symbolID, exclude)
+}
+
+func (ix *Index) referencedSymbolsCore(symbolID string, exclude map[string]bool) ([]Symbol, error) {
 	sym, ok := ix.byID[symbolID]
 	if !ok {
 		return nil, fmt.Errorf("no such symbol: %q", symbolID)
@@ -51,7 +79,7 @@ func (ix *Index) ReferencedSymbols(symbolID string) ([]Symbol, error) {
 		return nil, err
 	}
 	level1 := ix.referencedSymbolsIn(sym, symbolID, fd.Body, importedPackageNames(f))
-	extended := ix.extendOneLevelDeeper(symbolID, level1)
+	extended := ix.extendOneLevelDeeper(symbolID, level1, exclude)
 	if sym.Kind == KindFunc {
 		// FuncArgReferences' own reverse direction -- a same-package
 		// caller passing symbolID a named function as a value -- only
@@ -95,8 +123,11 @@ func mergeSymbolSets(rootID string, sets ...[]Symbol) []Symbol {
 // members' call graphs actually go. rootID is excluded from the
 // result even if a depth-2 path cycles back to it (B calling back
 // into A), the same self-reference exclusion referencedSymbolsIn
-// already makes for its own direct argument.
-func (ix *Index) extendOneLevelDeeper(rootID string, level1 []Symbol) []Symbol {
+// already makes for its own direct argument. A level-1 bridge whose
+// ID is in exclude (nil is fine -- a plain map lookup on it is just
+// always false) is never expanded through at all; the bridge symbol
+// itself is still included as an ordinary level-1 reference.
+func (ix *Index) extendOneLevelDeeper(rootID string, level1 []Symbol, exclude map[string]bool) []Symbol {
 	seen := map[string]bool{rootID: true}
 	var out []Symbol
 	add := func(s Symbol) {
@@ -110,6 +141,9 @@ func (ix *Index) extendOneLevelDeeper(rootID string, level1 []Symbol) []Symbol {
 	}
 	for _, s := range level1 {
 		if s.Kind != KindFunc && s.Kind != KindMethod {
+			continue
+		}
+		if exclude[s.ID] {
 			continue
 		}
 		_, f, fd, err := ix.parseSymbolFuncDecl(s.ID)
@@ -138,6 +172,17 @@ func (ix *Index) extendOneLevelDeeper(rootID string, level1 []Symbol) []Symbol {
 // narrowed to a statement or field that never touched it, defeating
 // the whole point of narrowing in the first place.
 func (ix *Index) ReferencedSymbolsInRange(symbolID string, stmtStart, stmtEnd int) ([]Symbol, error) {
+	return ix.referencedSymbolsInRangeCore(symbolID, stmtStart, stmtEnd, nil)
+}
+
+// ReferencedSymbolsInRangeFiltered is ReferencedSymbolsInRange with
+// ReferencedSymbolsFiltered's own bridge-exclusion for depth-2
+// expansion -- see its doc comment for why.
+func (ix *Index) ReferencedSymbolsInRangeFiltered(symbolID string, stmtStart, stmtEnd int, exclude map[string]bool) ([]Symbol, error) {
+	return ix.referencedSymbolsInRangeCore(symbolID, stmtStart, stmtEnd, exclude)
+}
+
+func (ix *Index) referencedSymbolsInRangeCore(symbolID string, stmtStart, stmtEnd int, exclude map[string]bool) ([]Symbol, error) {
 	sym, ok := ix.byID[symbolID]
 	if !ok {
 		return nil, fmt.Errorf("no such symbol: %q", symbolID)
@@ -148,7 +193,7 @@ func (ix *Index) ReferencedSymbolsInRange(symbolID string, stmtStart, stmtEnd in
 	}
 	all := append(append([]ast.Stmt{}, stmts...), overrideStmtsFor(fd, stmts)...)
 	level1 := ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: all}, importedPackageNames(f))
-	return ix.extendOneLevelDeeper(symbolID, level1), nil
+	return ix.extendOneLevelDeeper(symbolID, level1, exclude), nil
 }
 
 // ReferencedSymbolsInField is ReferencedSymbols scoped to field's own
@@ -157,6 +202,17 @@ func (ix *Index) ReferencedSymbolsInRange(symbolID string, stmtStart, stmtEnd in
 // places FingerprintField hashes together) -- the same reasoning as
 // ReferencedSymbolsInRange, for the narrower field anchor.
 func (ix *Index) ReferencedSymbolsInField(symbolID, field string) ([]Symbol, error) {
+	return ix.referencedSymbolsInFieldCore(symbolID, field, nil)
+}
+
+// ReferencedSymbolsInFieldFiltered is ReferencedSymbolsInField with
+// ReferencedSymbolsFiltered's own bridge-exclusion for depth-2
+// expansion -- see its doc comment for why.
+func (ix *Index) ReferencedSymbolsInFieldFiltered(symbolID, field string, exclude map[string]bool) ([]Symbol, error) {
+	return ix.referencedSymbolsInFieldCore(symbolID, field, exclude)
+}
+
+func (ix *Index) referencedSymbolsInFieldCore(symbolID, field string, exclude map[string]bool) ([]Symbol, error) {
 	sym, ok := ix.byID[symbolID]
 	if !ok {
 		return nil, fmt.Errorf("no such symbol: %q", symbolID)
@@ -175,7 +231,7 @@ func (ix *Index) ReferencedSymbolsInField(symbolID, field string) ([]Symbol, err
 		stmts[i] = &ast.ExprStmt{X: e}
 	}
 	level1 := ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: stmts}, importedPackageNames(f))
-	return ix.extendOneLevelDeeper(symbolID, level1), nil
+	return ix.extendOneLevelDeeper(symbolID, level1, exclude), nil
 }
 
 // referencedSymbolsIn is ReferencedSymbols' own matching logic,

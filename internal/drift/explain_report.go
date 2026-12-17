@@ -50,6 +50,21 @@ func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, a
 		if err != nil {
 			return err
 		}
+		// linkedDirectly is every symbol any requirement in this doc's
+		// approved link set directly implements -- the same bridge-
+		// exclusion set link.Fill/drift.Ack build, so explain's own
+		// "newly referenced" diff (G28) stays consistent with what
+		// RefFingerprints actually tracks: a bridge excluded there
+		// must not look "newly referenced" here just because it was
+		// deliberately left out, not genuinely new.
+		linkedDirectly := map[string]bool{}
+		for _, it := range items {
+			for _, s := range it.Symbols {
+				if s.Role == store.Implements {
+					linkedDirectly[s.ID] = true
+				}
+			}
+		}
 		var oldIx *codeindex.Index
 		var oldCodeUnavailable string
 		if ls != nil && ls.Commit != "" {
@@ -97,7 +112,7 @@ func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, a
 					req.Explanation = &Explanation{Verdict: Unsure, Why: why, By: agentName}
 					return
 				}
-				in, oldFP, newFP := buildExplainInput(*req, items[req.ID], oldIx, ix)
+				in, oldFP, newFP := buildExplainInput(*req, items[req.ID], oldIx, ix, linkedDirectly)
 				key := ExplainCacheKey(req.Text, req.Quote, oldFP, newFP)
 				exp, err := ExplainCached(st, key, in, respond, agentName, now)
 				if err != nil {
@@ -147,7 +162,7 @@ func linkItemsByReq(st *store.Store, slug string, ls *store.LinkSetMeta) (map[st
 // link item's originally-linked symbols (old code, via oldIx) and
 // req's current symbols (new code, via ix), plus a fingerprint summary
 // of each side for the cache key.
-func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.Index) (in ExplainInput, oldFingerprints, newFingerprints string) {
+func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.Index, linkedDirectly map[string]bool) (in ExplainInput, oldFingerprints, newFingerprints string) {
 	var oldParts, newParts, idents, oldFPs, newFPs, subjects []string
 	refsByID := map[string]store.SymbolRef{}
 	for _, ref := range item.Symbols {
@@ -275,7 +290,7 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 		// callee's own body or the const's own value, exactly the gap
 		// a field-testing round found ("explain can't see what verify
 		// catches").
-		if cur, err := referencedSymbolsFor(ix, sr.ID, origRef.SubField, origRef.SubStmts); err == nil {
+		if cur, err := referencedSymbolsFor(ix, sr.ID, origRef.SubField, origRef.SubStmts, linkedDirectly); err == nil {
 			for _, c := range cur {
 				if c.ID == sr.ID {
 					continue

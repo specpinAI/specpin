@@ -469,3 +469,55 @@ func TestReferencedSymbolsDepthTwoExcludesCycleBackToRoot(t *testing.T) {
 		t.Fatalf("want exactly [x.B], got %+v", refs)
 	}
 }
+
+// TestReferencedSymbolsFilteredExcludesOwnedBridge is the real gin
+// case an eighth field-test round found: handleHTTPRequest calls
+// redirectTrailingSlash (level 1), which calls redirectRequest
+// (level 2) -- but redirectTrailingSlash is itself FR-1's own direct
+// link, so every OTHER requirement linked to handleHTTPRequest
+// following depth-2 through it just duplicated a change FR-1 already
+// correctly reports, on every redirect-related edit. Excluding the
+// bridge (not the depth-2 symbol itself) means redirectTrailingSlash
+// still counts as an ordinary level-1 reference -- only expansion
+// through it stops.
+func TestReferencedSymbolsFilteredExcludesOwnedBridge(t *testing.T) {
+	src := "package x\n\n" +
+		"func redirectRequest() bool { return true }\n\n" +
+		"func redirectTrailingSlash() bool { return redirectRequest() }\n\n" +
+		"func handleHTTPRequest() bool { return redirectTrailingSlash() }\n"
+	ix, _ := buildOne(t, src, "x.handleHTTPRequest")
+
+	unfiltered, err := ix.ReferencedSymbols("x.handleHTTPRequest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundUnfiltered := false
+	for _, r := range unfiltered {
+		if r.ID == "x.redirectRequest" {
+			foundUnfiltered = true
+		}
+	}
+	if !foundUnfiltered {
+		t.Fatalf("want x.redirectRequest reachable without filtering, got %+v", unfiltered)
+	}
+
+	filtered, err := ix.ReferencedSymbolsFiltered("x.handleHTTPRequest", map[string]bool{"x.redirectTrailingSlash": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundBridge, foundDepth2 := false, false
+	for _, r := range filtered {
+		switch r.ID {
+		case "x.redirectTrailingSlash":
+			foundBridge = true
+		case "x.redirectRequest":
+			foundDepth2 = true
+		}
+	}
+	if !foundBridge {
+		t.Fatalf("want the excluded bridge still present as a level-1 reference, got %+v", filtered)
+	}
+	if foundDepth2 {
+		t.Fatalf("want redirectRequest excluded (only reachable through the excluded bridge), got %+v", filtered)
+	}
+}

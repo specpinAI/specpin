@@ -220,31 +220,42 @@ field-testing case found a field moved this way, same value, still
 flagged as changed.
 
 `sub_field` does not have to come from the agent at all: when a
-`sub_stmts` range sets more than one struct field and the
-requirement's own text unambiguously names exactly one of them (every
-one of that field's own camelCase words appears in the requirement's
-text or quote, and no other field in the same range also qualifies),
-`link.Fill` narrows to that field itself. A real field-testing find:
-several requirements all anchored to the very same struct-literal
-statement flagged on any field's own change, since `sub_stmts` alone
-cannot tell which field a requirement actually names. Never a guess:
-zero matches, or more than one, both leave the ref at its coarser
-`sub_stmts` anchor.
+`sub_stmts` range sets more than one struct field, `link.Fill` scores
+each field's own name against the requirement's text and quote
+(`bestMatchingName`) and narrows to whichever field scores highest,
+as long as that score clears a minimum and strictly beats every other
+field's own score -- never a guess among near-ties. A real field-
+testing find: several requirements all anchored to the very same
+struct-literal statement flagged on any field's own change, since
+`sub_stmts` alone cannot tell which field a requirement actually
+names.
+
+The score itself is the share of a name's own camelCase words
+(`splitCamelWords`, skipping common connector words like "by" or "of")
+that appear somewhere in the requirement's text, case-insensitive --
+not "every word must match": a requirement naming "method" and "not
+allowed" but never "handle" still specifically means
+`HandleMethodNotAllowed` (3 of 4 words), a real field-testing find;
+the minimum share is two thirds, so one word out of five is never
+enough on its own. An acronym run splits before its own last letter
+when a new, differently-cased word follows (`secureJSONPrefix` ->
+"secure" | "JSON" | "Prefix", not "secure" | "JSONPrefix" -- a word no
+ordinary requirement text would ever contain), another real field-
+testing find.
 
 `sub_stmts` does not have to come from the agent either, one level up:
 when NEITHER `sub_stmts` nor `sub_field` is given at all and the
-linked function's own body makes more than one call, and the
-requirement's own text unambiguously names exactly one of those calls
-by its own bare name (gin's own `Default`, calling both `New()` and
-`engine.Use(...)`; a "default middleware" requirement naming `Use`),
-`link.Fill` narrows the whole-symbol link down to that one statement.
-The same never-a-guess rule: a call name used by more than one
+linked function's own body makes more than one call, the same scoring
+narrows the whole-symbol link down to one statement -- by that
+statement's own call name (gin's own `Default`, calling both `New()`
+and `engine.Use(...)`), or by one of that call's own ARGUMENT names
+when the requirement names those instead (`engine.Use(Logger(),
+Recovery())`, a "default middleware" requirement naming `Logger`, not
+`Use` -- a real field-testing find). A name used by more than one
 statement in the same function is excluded as ambiguous before
-matching even starts, and zero or more than one textual match leaves
-the ref at the whole symbol, unchanged. A real field-testing find: a
-whole-function link on a constructor like `New` or `Default` flagged
-on any edit to it at all, not just the one statement the requirement
-actually concerns.
+scoring even starts. A real field-testing find: a whole-function link
+on a constructor like `New` or `Default` flagged on any edit to it at
+all, not just the one statement the requirement actually concerns.
 
 A linked function's own fingerprint mismatch can also mean something
 other than "changed": when its current body is exactly one statement
@@ -298,7 +309,18 @@ function a same-package caller passes it as a value
 (`FuncArgReferences` -- the reverse direction: the linked function's
 own body never names a function some caller merely hands it, so this
 follows the connection backwards from the callee to whoever supplies
-it). The cross-package case never resolves a method call through an
+it). That depth-2 expansion never follows through a level-1 bridge
+symbol some OTHER requirement in the same doc already links directly
+(`codeindex.Index.ReferencedSymbolsFiltered` and its `InRange`/
+`InField` counterparts; `link.Fill` and `drift.Ack` build the
+exclusion set from every symbol any item in the batch/doc directly
+implements) -- an eighth field-testing round's real case: a hub
+function (gin's own `handleHTTPRequest`) calling two helpers that
+both call a third, itself directly linked by a different requirement,
+duplicated that requirement's own change onto every OTHER requirement
+linked to the hub, on every edit to the third function. The bridge
+itself still counts as an ordinary level-1 reference; only expansion
+through it to depth 2 stops. The cross-package case never resolves a method call through an
 interface, only a direct `pkg.Name` var/const/func reference -- a
 fourth field-testing round's real case, an interface-typed var in a
 different package swapped for a different implementation, needed only

@@ -159,14 +159,20 @@ func Validate(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.In
 // constant referenced anywhere in New's body was flagging every
 // requirement linked to any field of New, including ones narrowed to
 // a field that never touched it.
-func referencedSymbolsFor(ix *codeindex.Index, ref store.SymbolRef) ([]codeindex.Symbol, error) {
+//
+// exclude (built once per Fill call, from every symbol directly
+// linked anywhere in this batch) is passed straight through to the
+// *Filtered variants, so depth-2 expansion never follows through a
+// bridge some other requirement already links directly -- see
+// codeindex.Index.ReferencedSymbolsFiltered's own doc comment.
+func referencedSymbolsFor(ix *codeindex.Index, ref store.SymbolRef, exclude map[string]bool) ([]codeindex.Symbol, error) {
 	switch {
 	case ref.SubField != "":
-		return ix.ReferencedSymbolsInField(ref.ID, ref.SubField)
+		return ix.ReferencedSymbolsInFieldFiltered(ref.ID, ref.SubField, exclude)
 	case ref.SubStmts != nil:
-		return ix.ReferencedSymbolsInRange(ref.ID, ref.SubStmts[0], ref.SubStmts[1])
+		return ix.ReferencedSymbolsInRangeFiltered(ref.ID, ref.SubStmts[0], ref.SubStmts[1], exclude)
 	default:
-		return ix.ReferencedSymbols(ref.ID)
+		return ix.ReferencedSymbolsFiltered(ref.ID, exclude)
 	}
 }
 
@@ -193,6 +199,23 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 	reqByID := map[string]store.Requirement{}
 	for _, r := range reqs {
 		reqByID[r.ID] = r
+	}
+
+	// linkedDirectly is every symbol any requirement in this batch
+	// directly implements -- the bridge-exclusion set
+	// referencedSymbolsFor passes through to the index's own
+	// *Filtered reference lookups, so a symbol some OTHER requirement
+	// already links is never also duplicated two hops away from a
+	// different one. Built across the WHOLE batch, not per
+	// requirement: a symbol this SAME requirement also links directly
+	// is just as redundant a bridge to expand through.
+	linkedDirectly := map[string]bool{}
+	for _, it := range items {
+		for _, s := range it.Symbols {
+			if s.Role == store.Implements {
+				linkedDirectly[s.ID] = true
+			}
+		}
 	}
 
 	out := make([]store.LinkItem, len(items))
@@ -296,7 +319,7 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 					}
 				}
 			}
-			if refs, err := referencedSymbolsFor(ix, ref); err == nil && len(refs) > 0 {
+			if refs, err := referencedSymbolsFor(ix, ref, linkedDirectly); err == nil && len(refs) > 0 {
 				// A const/var/type ref, or a func/method that references
 				// nothing, errors or returns none here -- both are the
 				// ordinary case, not a degraded one, so unlike a bad
@@ -330,7 +353,13 @@ var nameMatchStopwords = map[string]bool{
 // "trailing", "slash") -- the same boundary rule codeindex's own
 // tokenizer uses, duplicated here (unexported there) for link's own
 // narrow need: scoring a struct field's name against a requirement's
-// plain-English text, not indexing a whole symbol.
+// plain-English text, not indexing a whole symbol. An acronym run
+// (secureJSONPrefix) splits before its own last letter when a new,
+// differently-cased word follows ("JSON" | "Prefix"), not just at an
+// ordinary lower-to-upper boundary -- without this, "JSONPrefix" never
+// separated at all, so "secureJSONPrefix" produced ["secure",
+// "jsonprefix"], a word no ordinary requirement text ever contains, a
+// real field-testing find.
 func splitCamelWords(name string) []string {
 	var words []string
 	var cur []rune
@@ -346,6 +375,16 @@ func splitCamelWords(name string) []string {
 		case !unicode.IsLetter(r) && !unicode.IsDigit(r):
 			flush()
 		case i > 0 && unicode.IsUpper(r) && unicode.IsLower(runes[i-1]):
+			// An ordinary camelCase boundary: lowercase then uppercase
+			// ("secureJSON" -> "secure" | "JSON...").
+			flush()
+			cur = append(cur, r)
+		case i > 0 && i+1 < len(runes) && unicode.IsUpper(r) && unicode.IsUpper(runes[i-1]) && unicode.IsLower(runes[i+1]):
+			// The end of an acronym run, immediately followed by a new
+			// capitalized word ("JSONPrefix" -> "JSON" | "Prefix...") --
+			// the boundary falls before this run's own LAST letter, the
+			// one that actually starts the next word, not before the
+			// run as a whole.
 			flush()
 			cur = append(cur, r)
 		default:
@@ -356,36 +395,58 @@ func splitCamelWords(name string) []string {
 	return words
 }
 
-// bestMatchingName returns the one name in names every one of whose
-// own camelCase words (skipping nameMatchStopwords) appears somewhere
-// in text, case-insensitive -- but only when EXACTLY ONE name
-// qualifies. Zero matches, or more than one, both report ok=false:
-// narrowing to the wrong name (a struct field, or a statement's own
-// call name) would silently stop tracking the real one, a false
-// negative, so this only ever acts when there is one unambiguous
-// answer, never a guess among several.
+// nameMatchMinRatio is the smallest share of a candidate name's own
+// (non-stopword) camelCase words that must appear, case-insensitive,
+// somewhere in the requirement's text for that name to qualify at
+// all. Not 1.0 (every word): a real field-testing round found
+// "HandleMethodNotAllowed" naming a requirement whose own text said
+// "not allowed" and "method" but never "handle" -- three of four
+// words is specific enough to mean this name, not a coincidence,
+// without opening the door to a one-word-out-of-five match that could
+// just as easily be about something else.
+const nameMatchMinRatio = 2.0 / 3.0
+
+// bestMatchingName returns the name in names whose own camelCase
+// words (skipping nameMatchStopwords) have the single HIGHEST share
+// appearing somewhere in text, case-insensitive -- but only when that
+// share is at least nameMatchMinRatio, and strictly higher than every
+// other candidate's own share. A name with no non-stopword words at
+// all never qualifies. Ties for the top share, or nothing clearing
+// the minimum, both report ok=false: narrowing to the wrong name (a
+// struct field, or a statement's own call name) would silently stop
+// tracking the real one, a false negative, so this only ever acts
+// when there is one unambiguous answer, never a guess among several.
 func bestMatchingName(names []string, text string) (name string, ok bool) {
 	lower := strings.ToLower(text)
-	count := 0
+	bestRatio := -1.0
+	tie := false
 	for _, f := range names {
 		words := splitCamelWords(f)
-		matched := false
+		total, matched := 0, 0
 		for _, w := range words {
 			if nameMatchStopwords[w] {
 				continue
 			}
-			matched = true
-			if !strings.Contains(lower, w) {
-				matched = false
-				break
+			total++
+			if strings.Contains(lower, w) {
+				matched++
 			}
 		}
-		if matched {
-			name = f
-			count++
+		if total == 0 {
+			continue
+		}
+		ratio := float64(matched) / float64(total)
+		if ratio < nameMatchMinRatio {
+			continue
+		}
+		switch {
+		case ratio > bestRatio:
+			bestRatio, name, tie = ratio, f, false
+		case ratio == bestRatio:
+			tie = true
 		}
 	}
-	if count != 1 {
+	if bestRatio < 0 || tie {
 		return "", false
 	}
 	return name, true

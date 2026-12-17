@@ -389,7 +389,7 @@ func TestExplainInputIncludesSwappedImplementationMethods(t *testing.T) {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
 	if !strings.Contains(in.NewCode, "func (looseBinding) Bind() bool { return false }") {
 		t.Fatalf("new code should include the new implementation's own Bind method, got %q", in.NewCode)
 	}
@@ -430,6 +430,48 @@ func TestCheckSymbolFlagsChangedDepthTwoReference(t *testing.T) {
 	}
 	if got := req.Symbols[0].ChangedRefs; len(got) != 1 || got[0] != "x.validate" {
 		t.Fatalf("got ChangedRefs %+v, want [x.validate]", got)
+	}
+}
+
+// TestCheckSymbolDoesNotDuplicateChangeThroughOwnedBridge is the real
+// gin case an eighth field-test round found: handleHTTPRequest calls
+// redirectTrailingSlash (level 1), which calls redirectRequest
+// (level 2) -- but redirectTrailingSlash is itself FR-1's own direct
+// link. A change to redirectRequest must flag FR-1 (which genuinely
+// reaches it, one level down from its own direct link) but not FR-2
+// (whose only path to it is a depth-2 hop through a bridge FR-1
+// already owns) -- before this fix, every requirement linked to a
+// hub function duplicated every requirement's own change reachable
+// through any bridge, on any edit to that hub's own callees.
+func TestCheckSymbolDoesNotDuplicateChangeThroughOwnedBridge(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "FR-1", Kind: "outcome", Text: "redirectTrailingSlash redirects trailing-slash requests.", Quote: "redirectTrailingSlash redirects trailing-slash requests."},
+		{ID: "FR-2", Kind: "outcome", Text: "handleHTTPRequest routes incoming requests.", Quote: "handleHTTPRequest routes incoming requests."},
+	}
+	reply := `{"items":[
+		{"req":"FR-1","status":"implemented","how":"x","symbols":[{"id":"x.redirectTrailingSlash","role":"implements"}]},
+		{"req":"FR-2","status":"implemented","how":"y","symbols":[{"id":"x.handleHTTPRequest","role":"implements"}]}
+	]}`
+	src := "package x\n\n" +
+		"func redirectRequest() bool { return true }\n\n" +
+		"func redirectTrailingSlash() bool { return redirectRequest() }\n\n" +
+		"func handleHTTPRequest() bool { return redirectTrailingSlash() }\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func redirectRequest() bool { return false }\n\n"+ // the real change
+		"func redirectTrailingSlash() bool { return redirectRequest() }\n\n"+
+		"func handleHTTPRequest() bool { return redirectTrailingSlash() }\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "FR-1").State; got != ReqChanged {
+		t.Fatalf("FR-1 directly links redirectTrailingSlash, which itself calls redirectRequest one level down: got %v, want changed", got)
+	}
+	if got := reqByID(t, rep, "FR-2").State; got != ReqOK {
+		t.Fatalf("FR-2's only path to redirectRequest is a depth-2 hop through FR-1's own bridge; want ok (no duplicate alarm), got %v", got)
 	}
 }
 
@@ -579,7 +621,7 @@ func TestExplainInputIncludesInitOverride(t *testing.T) {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
 	if !strings.Contains(in.OldCode, `NotFoundBody = []byte("rewritten")`) {
 		t.Fatalf("old code should include the init() override statement, got %q", in.OldCode)
 	}
@@ -637,7 +679,7 @@ func TestExplainInputIncludesNewlyReferencedSymbol(t *testing.T) {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
 	if !strings.Contains(in.NewCode, "func Helper") {
 		t.Fatalf("new code should include the newly-referenced callee's own body, got %q", in.NewCode)
 	}

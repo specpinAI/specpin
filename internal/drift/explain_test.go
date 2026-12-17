@@ -466,7 +466,7 @@ func TestBuildExplainInputDedupesCommitSubjects(t *testing.T) {
 	if len(rr.Symbols) != 2 {
 		t.Fatalf("want both Login and Helper in O-1's symbols, got %+v", rr.Symbols)
 	}
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix)
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
 	if len(in.CommitSubjects) != 1 || in.CommitSubjects[0] != "bump Helper" {
 		t.Fatalf("want the commit's subject exactly once, got %v", in.CommitSubjects)
 	}

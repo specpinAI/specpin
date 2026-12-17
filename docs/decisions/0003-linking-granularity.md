@@ -1767,3 +1767,98 @@ reading as "drifted" on any edit, whether or not the edit touches the
 actual gap the agent flagged), and the two items held at the user's
 own direction (the NG-1 relink hint's noise; full build-constraint
 evaluation).
+
+## Round 19: the two biggest false-alarm sources, fixed for good (G39-G40)
+
+An eighth gin round found every prior fix held, but surfaced 105
+false alarms across every link style -- the report's own analysis
+named two causes responsible for roughly 80 of them, and asked for
+those fixed first, "for good."
+
+**G39. Depth-2 refs (G34) duplicated every requirement linked to a
+hub function's own change.** `handleHTTPRequest` calls
+`redirectTrailingSlash` and `redirectFixedPath` (level 1), both of
+which call `redirectRequest` (level 2) -- but `redirectTrailingSlash`
+is itself FR-1's own direct link. Every OTHER requirement linked to
+`handleHTTPRequest` (FR-2, FR-3, FR-5) following depth-2 through that
+bridge just duplicated a change FR-1 already correctly reported, on
+every redirect-related edit. The same shape hit `Abort`/`abortIndex`
+(FR-7/FR-8 duplicating FR-6's own report) and `Logger`/
+`validateHeader` (FR-9 duplicating FR-11's).
+
+**Work.** `codeindex.Index.extendOneLevelDeeper` gained an `exclude
+map[string]bool` parameter: a level-1 bridge symbol whose ID is in
+`exclude` is still included as an ordinary level-1 reference, but
+depth-2 expansion never follows through it. Exposed via a parallel
+`ReferencedSymbolsFiltered` (and `InRange`/`InField` counterparts)
+alongside the existing, unfiltered `ReferencedSymbols` -- only two
+real call sites in the whole codebase needed to switch (both named
+`referencedSymbolsFor`, in `link/validate.go` and `drift/ack.go`),
+so the public, unfiltered API stayed untouched for every other
+caller. `link.Fill` builds the exclusion set from every symbol any
+item in the current batch directly implements; `drift.Ack` builds it
+from the whole approved link set (it already has every item, not
+just one batch's); `drift.ExplainReport` builds the same set once per
+doc and threads it into `buildExplainInput`'s own "newly referenced
+symbol" diff (G28), so that diff never treats an excluded bridge's
+own depth-2 symbol as newly referenced just because it was
+deliberately left out of `RefFingerprints`, not genuinely new.
+
+**Tests.** `TestReferencedSymbolsFilteredExcludesOwnedBridge`
+(`codeindex`); `TestCheckSymbolDoesNotDuplicateChangeThroughOwnedBridge`
+(`drift`, end to end, two requirements, confirming FR-1-shaped still
+flags while FR-2-shaped does not) -- confirmed, via a temporary
+revert, that the whole package fails to even compile without it (the
+explain-input signature change ripples through every test calling
+`buildExplainInput`).
+
+**G40. Coarse-anchor auto-narrowing (G35, G38) missed most of its own
+targets.** `bestMatchingName`'s "every word must match" rule, and
+`splitCamelWords`'s lower-to-upper-only boundary, failed on five of
+gin's own links: `secureJSONPrefix` split into `["secure",
+"jsonprefix"]` (an acronym run never separated at all);
+`HandleMethodNotAllowed` and `UnescapePathValues` each had one word
+missing from otherwise-clear requirement text; `Default`'s own
+"install the middleware" requirement named `Logger` and `Recovery`,
+arguments to the `Use(...)` call, not `Use` itself.
+
+**Work.** `splitCamelWords` now also splits before an acronym run's
+own LAST letter when a new, differently-cased word follows
+(`"JSONPrefix"` -> `"JSON"` | `"Prefix"`) -- detected as: current
+rune upper, previous rune ALSO upper (so we are inside a run), next
+rune lower (so a new word starts here). `bestMatchingName` was
+rewritten from "exactly one name has every word present" to "the
+name with the single highest share of its own words present, as
+long as that share clears two thirds and strictly beats every other
+candidate's own share" -- a tie for the top share, or nothing
+clearing the minimum, both still report no match, the same never-
+a-guess rule as before, just scored rather than binary.
+`codeindex.Index.StatementCallNames` (G38) now also collects, for
+each call statement, any of that call's own arguments that are
+themselves a bare identifier or a nested call -- `Logger` and
+`Recovery` become candidate names for the SAME statement `Use`
+already is, not just `Use` itself.
+
+**Tests.** `TestSplitCamelWordsSplitsAcronymRuns`,
+`TestBestMatchingNameAllowsPartialMatchAboveThreshold`,
+`TestBestMatchingNameAllowsFR5StyleMatch`,
+`TestBestMatchingNameRejectsPartialMatchBelowThreshold` (the
+control), `TestBestMatchingNamePicksTheUniqueHighestScoreOverAPartialOne`,
+`TestFillAutoNarrowsSubFieldWithAcronymName` (end to end) (`link`);
+`TestStatementCallNamesIncludesCallArgumentNames`,
+`TestStatementCallNamesIncludesBareIdentifierArguments` (`codeindex`);
+`TestFillAutoNarrowsWholeSymbolLinkByCallArgumentName` (`link`, end
+to end) -- confirmed, via a temporary revert (and, for the
+`codeindex` half, a full delete), that the suite fails without it.
+
+G39-G40 verified against the full suite, `-race` included, zero
+regressions. **Consequences.** The report's own estimate was that
+these two causes accounted for roughly 80 of 105 false alarms;
+neither fully eliminates every one on its own (the report's own
+"smaller noise" items -- O-2's own `Handlers`-field narrowing, needing
+either a literal-value match against quoted text or a link-prompt
+change; a parse error marking every requirement in the broken file
+changed rather than "unknown"; a pure rename with no wrapper (`H4`)
+still flagging `FR-1`; the relink hint's own noise -- remain open,
+not attempted here). Full writeup covers only the two causes the
+user asked to fix first.
