@@ -1,6 +1,7 @@
 package drift
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -199,16 +200,16 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 		switch {
 		case ref.SubField != "":
 			if s, err := oldIx.FieldOverrideSource(ref.ID, ref.SubField); err == nil && s != "" {
-				oldParts = append(oldParts, s)
+				oldParts = append(oldParts, labelOverride(ref.ID, s))
 			}
 		case ref.SubStmts != nil:
 			if s, err := oldIx.RangeOverrideSource(ref.ID, ref.SubStmts[0], ref.SubStmts[1]); err == nil && s != "" {
-				oldParts = append(oldParts, s)
+				oldParts = append(oldParts, labelOverride(ref.ID, s))
 			}
 		}
 		if oldSym, ok := oldIx.Lookup(ref.ID); ok && oldSym.Kind == codeindex.KindVar {
 			if s, err := oldIx.InitOverrideSource(ref.ID); err == nil && s != "" {
-				oldParts = append(oldParts, s)
+				oldParts = append(oldParts, labelOverride(ref.ID, s))
 			}
 		}
 		includeValueTypeMethods(oldIx, ref.ID, &oldParts, &idents)
@@ -240,17 +241,17 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 				switch {
 				case origRef.SubField != "":
 					if s, err := ix.FieldOverrideSource(sr.ID, origRef.SubField); err == nil && s != "" {
-						newParts = append(newParts, s)
+						newParts = append(newParts, labelOverride(sr.ID, s))
 					}
 				case origRef.SubStmts != nil:
 					if s, err := ix.RangeOverrideSource(sr.ID, origRef.SubStmts[0], origRef.SubStmts[1]); err == nil && s != "" {
-						newParts = append(newParts, s)
+						newParts = append(newParts, labelOverride(sr.ID, s))
 					}
 				}
 			}
 			if sym.Kind == codeindex.KindVar {
 				if s, err := ix.InitOverrideSource(sr.ID); err == nil && s != "" {
-					newParts = append(newParts, s)
+					newParts = append(newParts, labelOverride(sr.ID, s))
 				}
 			}
 			includeValueTypeMethods(ix, sr.ID, &newParts, &idents)
@@ -265,7 +266,12 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 		// itself, and two different reference-only changes would share
 		// an explain cache key (oldFPs/newFPs below unchanged between
 		// them), returning a stale cached explanation for the second.
+		// renderedRefIDs tracks which ones, so the loop below (every
+		// OTHER reference sr's own current text makes reachable) knows
+		// which are already fully shown here and must not repeat them.
+		renderedRefIDs := map[string]bool{}
 		for _, refID := range sr.ChangedRefs {
+			renderedRefIDs[refID] = true
 			oldFPs = append(oldFPs, origRef.RefFingerprints[refID])
 			if src, err := oldIx.Source(refID); err == nil {
 				oldParts = append(oldParts, src)
@@ -292,11 +298,27 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 		// catches").
 		if cur, err := referencedSymbolsFor(ix, sr.ID, origRef.SubField, origRef.SubStmts, linkedDirectly); err == nil {
 			for _, c := range cur {
-				if c.ID == sr.ID {
-					continue
+				if c.ID == sr.ID || renderedRefIDs[c.ID] {
+					continue // already fully shown above, old and new
 				}
 				if _, known := origRef.RefFingerprints[c.ID]; known {
-					continue // already covered above if it changed, unchanged otherwise
+					// Known at link/ack time but not itself in
+					// ChangedRefs: unchanged text, but still real
+					// context for the call chain between sr and
+					// whatever reference actually changed -- a real
+					// field-testing miss (H2b/G47): the middle
+					// function in a two-step call chain was silently
+					// dropped from BOTH OldCode and NewCode, visible
+					// nowhere, even though it is exactly the
+					// connective tissue that makes the actual change
+					// comprehensible. Shown once, current side only
+					// (unchanged means old and new are identical, so
+					// a second copy adds nothing).
+					if src, err := ix.Source(c.ID); err == nil {
+						newParts = append(newParts, labelContext(c.ID, src))
+					}
+					idents = append(idents, symbolBareName(c.ID))
+					continue
 				}
 				newFPs = append(newFPs, c.Fingerprint)
 				if src, err := ix.Source(c.ID); err == nil {
@@ -307,6 +329,21 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 			}
 		}
 	}
+	// A symbol whose own current value is a composite literal
+	// constructing the same type as another already-included symbol
+	// (includeValueTypeMethods, called independently once per such
+	// symbol) adds that type's own methods again -- a real
+	// field-testing miss (X4/G47): the same method's source shown
+	// twice to the agent, with nothing connecting the two copies.
+	// Deduped by exact text, not by ID, since several different
+	// append sites above never tracked which symbol produced which
+	// part; two genuinely different symbols that happen to share
+	// identical source text is the same false-positive-over-false-
+	// negative tradeoff this project already accepts elsewhere
+	// (fingerprinting, G26's own duplicate-ID case).
+	oldParts = dedupeStrings(oldParts)
+	newParts = dedupeStrings(newParts)
+	idents = dedupeStrings(idents)
 	in = ExplainInput{
 		ReqText:        req.Text,
 		Quote:          req.Quote,
@@ -354,4 +391,43 @@ func symbolBareName(id string) string {
 		return id[dot+1:]
 	}
 	return id
+}
+
+// labelOverride prefixes src (a bare "x.field = value" statement, not
+// a whole function/method body) with id -- a real field-testing find
+// (X17/G47): an override statement, unlike a full function body
+// (self-describing via its own "func ..." line), is just a single
+// floating line with nothing around it naming which symbol it
+// belongs to.
+func labelOverride(id, src string) string {
+	return fmt.Sprintf("// %s (overridden elsewhere in the same function):\n%s", id, src)
+}
+
+// labelContext prefixes src (a whole, unchanged function/method body
+// shown only as call-chain context, never itself flagged as changed)
+// with id and a short note explaining why it is here at all -- the
+// report's own "show the call path" ask (G47), for the one case where
+// an unchanged symbol is deliberately included anyway.
+func labelContext(id, src string) string {
+	return fmt.Sprintf("// %s (unchanged, shown for context -- part of the call chain):\n%s", id, src)
+}
+
+// dedupeStrings returns ss with every exact repeat of an earlier
+// entry removed, order preserved -- several independent append sites
+// in buildExplainInput can discover and add the same symbol's source
+// (or the same bare identifier) more than once (X4/G47: two linked
+// symbols whose values construct the same type each triggered their
+// own call to includeValueTypeMethods, showing that type's methods
+// twice with nothing connecting the copies).
+func dedupeStrings(ss []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range ss {
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
 }

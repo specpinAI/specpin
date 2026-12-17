@@ -320,6 +320,17 @@ func TestExplainInputIncludesFieldOverride(t *testing.T) {
 	if !strings.Contains(in.NewCode, "engine.RedirectTrailingSlash = true") {
 		t.Fatalf("new code should include the override statement, got %q", in.NewCode)
 	}
+	// X17/G47: an override statement is just one floating line with
+	// nothing around it naming which symbol it belongs to -- unlike a
+	// whole function body, which is self-describing via its own
+	// "func ..." line. Labeled with the symbol's own ID so the agent
+	// (or a person reading the prompt) is not left guessing.
+	if !strings.Contains(in.OldCode, "x.New (overridden elsewhere in the same function):") {
+		t.Fatalf("old code's override statement should be labeled with its own symbol ID, got %q", in.OldCode)
+	}
+	if !strings.Contains(in.NewCode, "x.New (overridden elsewhere in the same function):") {
+		t.Fatalf("new code's override statement should be labeled with its own symbol ID, got %q", in.NewCode)
+	}
 }
 
 // TestFillBlameIncludesFieldOverrideCommit is "list the commits that

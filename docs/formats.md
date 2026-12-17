@@ -529,6 +529,26 @@ an interface-typed var's new one-line construction
 it actually does, leaving `--explain` unable to judge whether the new
 implementation behaves differently.
 
+(G47) A reference known at link/ack time but not itself in a
+`changed_refs` entry -- the unchanged middle function in a two-step
+call chain, say -- is still included once in `NewCode`, labeled
+`(unchanged, shown for context -- part of the call chain)`, rather
+than silently dropped from both sides: before this, the agent saw the
+linked symbol's own code and whatever actually changed two calls
+below it, but never the connective call in between. An override
+statement (`FieldOverrideSource`/`RangeOverrideSource`/
+`InitOverrideSource`'s own source -- a bare `x.field = value` line,
+not a whole function body) is labeled with its own symbol ID too
+(`(overridden elsewhere in the same function)`), since unlike a
+function body it has no `func ...` line of its own to say which
+symbol it belongs to. Every block in `OldCode`/`NewCode`, and every
+entry in `identifiers`, is deduplicated by exact text before joining
+-- two linked symbols whose current values construct the same
+concrete type each independently discover and fold in that type's own
+methods (`ValueTypeMethods`, above), which otherwise showed the same
+method's source to the agent twice with nothing connecting the
+copies.
+
 `explanation` is only present for a `changed` or `moved` requirement,
 and only when `specpin verify --explain` was used -- a plain `verify`
 never adds it. `verdict` is `still_matches`, `drifted`, or `unsure`

@@ -433,6 +433,115 @@ func TestCheckSymbolFlagsChangedDepthTwoReference(t *testing.T) {
 	}
 }
 
+// TestBuildExplainInputIncludesUnchangedMiddleFunctionAsContext is
+// H2b's own explain-side gap (G47): decodeJSON, the middle function
+// between the linked Bind and the depth-2 reference (validate) that
+// actually changed, is known in RefFingerprints (it is itself a
+// depth-1 reference, tracked the same way) but was never itself in
+// ChangedRefs (its own text is unchanged) -- the old skip condition
+// treated "known" as "already shown," silently dropping decodeJSON
+// from both OldCode and NewCode entirely, even though it is exactly
+// the connective tissue that makes Bind-calls-decodeJSON-calls-
+// validate comprehensible.
+func TestBuildExplainInputIncludesUnchangedMiddleFunctionAsContext(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A request body binds to JSON.", Quote: "A request body binds to JSON."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.Bind","role":"implements"}]}]}`
+	src := "package x\n\n" +
+		"func validate() bool { return true }\n\n" +
+		"func decodeJSON() bool { return validate() }\n\n" +
+		"func Bind() bool { return decodeJSON() }\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func validate() bool { return false }\n\n"+
+		"func decodeJSON() bool { return validate() }\n\n"+
+		"func Bind() bool { return decodeJSON() }\n")
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix := buildIndex(t, r.Dir)
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := d.Baseline()
+	curReqs, err := st.Requirements("doc", baseline.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := checkRequirement(curReqs[0], items, nil, ix)
+	if rr.State != ReqChanged {
+		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
+	}
+
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	if !strings.Contains(in.NewCode, "func decodeJSON() bool { return validate() }") {
+		t.Fatalf("decodeJSON (the unchanged middle function) should still be shown as call-chain context, got %q", in.NewCode)
+	}
+	if !strings.Contains(in.NewCode, "func validate() bool { return false }") {
+		t.Fatalf("validate (the actual depth-2 change) should still be shown, got %q", in.NewCode)
+	}
+}
+
+// TestBuildExplainInputDedupesRepeatedValueTypeMethodSource is X4's
+// own case (G47): two linked symbols whose current values both
+// construct the same concrete type each independently discover and
+// append that type's own methods (includeValueTypeMethods, called
+// once per symbol) -- without dedup, the same method's source is
+// shown to the agent twice, with nothing distinguishing the copies.
+func TestBuildExplainInputDedupesRepeatedValueTypeMethodSource(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A and B both bind requests.", Quote: "A and B both bind requests."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[
+		{"id":"x.A","role":"implements"},
+		{"id":"x.B","role":"implements"}
+	]}]}`
+	src := "package x\n\n" +
+		"type Binding interface{ Bind() bool }\n\n" +
+		"type impl struct{}\n\n" +
+		"func (impl) Bind() bool { return true }\n\n" +
+		"var A Binding = impl{}\n\n" +
+		"var B Binding = impl{}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := d.Baseline()
+	curReqs, err := st.Requirements("doc", baseline.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix := buildIndex(t, r.Dir)
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := checkRequirement(curReqs[0], items, nil, ix)
+
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	want := "func (impl) Bind() bool { return true }"
+	if n := strings.Count(in.OldCode, want); n != 1 {
+		t.Fatalf("want impl.Bind's source exactly once (A and B both construct it), got %d times in %q", n, in.OldCode)
+	}
+}
+
 // TestCheckSymbolDoesNotDuplicateChangeThroughOwnedBridge is the real
 // gin case an eighth field-test round found: handleHTTPRequest calls
 // redirectTrailingSlash (level 1), which calls redirectRequest

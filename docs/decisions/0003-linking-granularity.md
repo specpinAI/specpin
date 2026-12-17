@@ -2092,10 +2092,78 @@ gap's own text now hints) (`drift`); `TestRelinkHintSuggestsRelinkNotOnlyChanged
 revert, that the two new tests fail with the exact old symptom
 (hinted when it shouldn't, didn't hint when it should).
 
-G44-G46 all verified against the full suite, `-race` included, zero
-regressions. **Consequences.** Four of the six non-false-alarm
-findings from the ninth gin round are now closed (H9, the exit-code
-gap, both relink-hint directions). What remains: explain-prompt noise
-(duplicate blocks, unlabeled single-line excerpts, a skipped middle
-function in a call chain) -- presentation-only, not a correctness
-finding, next.
+**G47. Explain-prompt noise: duplicate blocks, unlabeled single
+lines, and a middle function dropped from a call chain entirely.**
+The last three findings, all in `buildExplainInput`'s own
+`OldCode`/`NewCode` assembly, none of them wrong verdicts (the
+report's own words: "verdicts were still right") but all three making
+a longer chain harder for the agent, or a person reading the prompt,
+to follow correctly.
+
+X4: two linked symbols whose current values both construct the same
+concrete type (`jsonBinding`, gin's own case) each independently
+triggered `includeValueTypeMethods`, which has no memory of what any
+other call already added -- the same method's source shown to the
+agent twice, with nothing distinguishing the two copies.
+
+X17: an override statement
+(`FieldOverrideSource`/`RangeOverrideSource`/`InitOverrideSource`'s
+own source -- a bare `x.field = value` line) was appended as-is.
+Unlike a whole function body, which is self-describing via its own
+`func ...` line, a bare statement floating among full function bodies
+has nothing saying which symbol it belongs to.
+
+H2b: `buildExplainInput`'s own reference loop treated "known in
+`RefFingerprints`" as synonymous with "already shown" -- true for an
+entry also in `ChangedRefs` (rendered explicitly, old and new), false
+for one that is merely unchanged. An unchanged middle function in a
+two-step call chain (`Bind` calls `decodeJSON` calls `validate`;
+`validate` is the depth-2 reference that actually changed) is known
+but never in `ChangedRefs`, so the old code silently dropped it from
+both `OldCode` and `NewCode` -- the agent saw `Bind`'s own code and
+`validate`'s new code, but never `decodeJSON`, the connective call
+that makes the chain comprehensible at all.
+
+**Work.** `buildExplainInput`'s `ChangedRefs` loop now records every
+ID it renders in a new `renderedRefIDs` set. The later reference loop
+(over `referencedSymbolsFor`'s result) skips an ID only if it is in
+that set; an ID that is merely *known* (in `RefFingerprints` but not
+rendered) is now shown once, current side only, via a new
+`labelContext` wrapper naming it `"<id> (unchanged, shown for
+context -- part of the call chain)"` -- the H2b fix. A new
+`labelOverride` wrapper (`"<id> (overridden elsewhere in the same
+function)"`) is applied at all six override-append sites (old/new
+sides of `SubField`, `SubStmts`, and `init()` overrides) -- the X17
+fix. `oldParts`, `newParts` and `idents` are each run through a new
+`dedupeStrings` (exact-text, order-preserving) right before the final
+join -- the X4 fix, general enough to catch any future duplicate
+path, not just the `ValueTypeMethods` one that motivated it.
+
+Deliberately deduped by exact text, not by symbol ID: several append
+sites above never tracked which symbol produced which block, so
+retrofitting per-block ID tracking everywhere would have been a much
+larger change for the same result -- two genuinely different symbols
+that happen to share byte-identical source is the same
+false-positive-over-false-negative tradeoff this project already
+accepts elsewhere (fingerprint collisions, G26's own duplicate-ID
+case).
+
+**Tests.** `TestBuildExplainInputIncludesUnchangedMiddleFunctionAsContext`,
+`TestBuildExplainInputDedupesRepeatedValueTypeMethodSource`
+(`references_test.go`, new); `TestExplainInputIncludesFieldOverride`
+(`subfield_test.go`, existing test, two new assertions for the label)
+-- confirmed, via a temporary revert, that all three fail with the
+exact old symptom (middle function missing entirely, a method's
+source counted twice, no label present).
+
+G44-G47 all verified against the full suite, `-race` included, zero
+regressions. **Consequences.** All six non-false-alarm findings from
+the ninth gin round are now closed. G46's own relevance-scoring also
+resolves the long-held NG-1 relink-hint item (Round 7's "smaller,
+related observation" -- "scoped to any sibling's linked file
+changed, not relevance-scored," held at the user's own direction ever
+since): that is exactly what G46 added, so it moves from held to
+closed. What remains open: the pre-existing `partial`-reads-as-
+drifted design question (Round 13); O-2's own field-absence narrowing
+(Round 20); full build-constraint evaluation (still held at the
+user's own direction -- a separate, larger feature).
