@@ -24,6 +24,18 @@ example.com/app/otp_test.TestExpiry
 
 Built by `internal/codeindex` (L1).
 
+Two declarations can produce the identical ID: build-tag-gated files
+meant to be mutually exclusive at compile time (gin's own
+`binding.JSON`, once in `binding.go` with `//go:build !nomsgpack` and
+again in `binding_nomsgpack.go` with `//go:build nomsgpack`) -- build
+constraints are never evaluated, so both get parsed. Only one is kept;
+which one is deterministic (sorted by file path, so which copy wins
+never depends on what else is in the repository -- a real
+determinism violation found by field-testing before this), but not
+necessarily the one that would actually compile under any given
+build. The losing copy's own edits are invisible to drift. Real
+build-constraint evaluation would fix this properly; not attempted.
+
 ## Fingerprint
 
 `sha256` (hex) of the declaration printed with `go/printer`, after:

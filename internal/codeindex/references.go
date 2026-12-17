@@ -44,24 +44,28 @@ func (ix *Index) ReferencedSymbols(symbolID string) ([]Symbol, error) {
 
 // ReferencedSymbolsInRange is ReferencedSymbols scoped to just
 // symbolID's stmtStart..stmtEnd'th statements (the same range
-// sub_stmts addresses) instead of the whole function body -- so two
-// requirements linked to different statements of the same function
-// never share a reference that neither one's own statements actually
-// name. Found necessary by a real field-testing round: a package-
-// level constant referenced anywhere in a function's body was being
-// attached to every requirement linked to any part of that function,
-// including ones narrowed to a statement or field that never touched
-// it, defeating the whole point of narrowing in the first place.
+// sub_stmts addresses), plus any later plain assignment elsewhere in
+// the function to a field the selected statements themselves set
+// (the same two places FingerprintRange hashes together), instead of
+// the whole function body -- so two requirements linked to different
+// statements of the same function never share a reference that
+// neither one's own statements actually name. Found necessary by a
+// real field-testing round: a package-level constant referenced
+// anywhere in a function's body was being attached to every
+// requirement linked to any part of that function, including ones
+// narrowed to a statement or field that never touched it, defeating
+// the whole point of narrowing in the first place.
 func (ix *Index) ReferencedSymbolsInRange(symbolID string, stmtStart, stmtEnd int) ([]Symbol, error) {
 	sym, ok := ix.byID[symbolID]
 	if !ok {
 		return nil, fmt.Errorf("no such symbol: %q", symbolID)
 	}
-	_, f, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
+	_, f, fd, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
 	if err != nil {
 		return nil, err
 	}
-	return ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: stmts}, importedPackageNames(f)), nil
+	all := append(append([]ast.Stmt{}, stmts...), overrideStmtsFor(fd, stmts)...)
+	return ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: all}, importedPackageNames(f)), nil
 }
 
 // ReferencedSymbolsInField is ReferencedSymbols scoped to field's own

@@ -140,8 +140,41 @@ func newIndex() *Index {
 }
 
 func (ix *Index) finalize(symbols []Symbol, errs []string, src map[string]string) {
-	sort.Slice(symbols, func(i, j int) bool { return symbols[i].ID < symbols[j].ID })
+	sort.Slice(symbols, func(i, j int) bool {
+		if symbols[i].ID != symbols[j].ID {
+			return symbols[i].ID < symbols[j].ID
+		}
+		// Two symbols sharing the same ID is a real case, not a
+		// bug: mutually-exclusive build-tag-gated files declaring
+		// the same name (gin's own binding.JSON, present in both
+		// binding.go, //go:build !nomsgpack, and
+		// binding_nomsgpack.go, //go:build nomsgpack) -- this
+		// project never evaluates build constraints, so both get
+		// parsed. Breaking the tie by file path alone means which
+		// copy wins is always the same regardless of what else is
+		// in the index: before this, plain sort.Slice gave no
+		// tiebreak at all, so Go's own unstable sort let an
+		// unrelated file added elsewhere flip the winner -- a real
+		// determinism violation (two runs over *unchanged* code
+		// reporting different fingerprints) found by field-testing.
+		return symbols[i].File < symbols[j].File
+	})
 	sort.Strings(errs)
+
+	// Keep only the first (lowest file path) of any duplicate ID --
+	// deduplicated here, once, rather than carrying two symbols
+	// under the identical ID through byID/byFP/Outline/etc, each of
+	// which would otherwise need its own "which one did I mean"
+	// answer.
+	deduped := symbols[:0]
+	for i, s := range symbols {
+		if i > 0 && s.ID == symbols[i-1].ID {
+			continue
+		}
+		deduped = append(deduped, s)
+	}
+	symbols = deduped
+
 	ix.Symbols, ix.Errors, ix.src = symbols, errs, src
 	df := map[string]int{}
 	for i := range ix.Symbols {

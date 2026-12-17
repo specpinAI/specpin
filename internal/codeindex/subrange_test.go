@@ -202,3 +202,41 @@ func TestFingerprintRangeStableRegardlessOfPosition(t *testing.T) {
 		t.Fatalf("the same statement index should hash the same regardless of the symbol's absolute position: %s vs %s", base, fp2)
 	}
 }
+
+// TestFingerprintRangeCatchesLaterReassignment is the real gin case a
+// fifth field-test round found: a sub_stmts range selecting the
+// statement that builds a struct literal, later overridden by a
+// statement *outside* the selected range -- the selected statement's
+// own text never changes, but the field's effective value does, and
+// FingerprintRange must notice (the same fix FingerprintField already
+// has for sub_field, now also applied to sub_stmts).
+func TestFingerprintRangeCatchesLaterReassignment(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"\tengine.SecureJSONPrefix = \"something-else\"\n" +
+		"\treturn engine\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.New")
+	base, err := ix.FingerprintRange("x.New", 1, 1) // just the struct-literal statement
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changed := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"\tengine.SecureJSONPrefix = \"yet-another-value\"\n" +
+		"\treturn engine\n" +
+		"}\n"
+	ix2, _ := buildOne(t, changed, "x.New")
+	fp2, err := ix2.FingerprintRange("x.New", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base == fp2 {
+		t.Fatal("changing the later (out-of-range) reassignment's value should change the fingerprint even though the selected statement's own text did not")
+	}
+}

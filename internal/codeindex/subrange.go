@@ -57,42 +57,103 @@ func (ix *Index) parseSymbolFuncDecl(symbolID string) (*token.FileSet, *ast.File
 // Errors (never a guess): symbolID is not a func/method; the range is
 // invalid (start < 1, or end < start); the range is beyond the body's
 // own statement count.
-func (ix *Index) selectStmts(symbolID string, stmtStart, stmtEnd int) (*token.FileSet, *ast.File, []ast.Stmt, error) {
+func (ix *Index) selectStmts(symbolID string, stmtStart, stmtEnd int) (*token.FileSet, *ast.File, *ast.FuncDecl, []ast.Stmt, error) {
 	if stmtStart < 1 || stmtEnd < stmtStart {
-		return nil, nil, nil, fmt.Errorf("%s: invalid statement range %d-%d (1-indexed, start <= end)", symbolID, stmtStart, stmtEnd)
+		return nil, nil, nil, nil, fmt.Errorf("%s: invalid statement range %d-%d (1-indexed, start <= end)", symbolID, stmtStart, stmtEnd)
 	}
 	fset, f, fd, err := ix.parseSymbolFuncDecl(symbolID)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	n := len(fd.Body.List)
 	if stmtEnd > n {
-		return nil, nil, nil, fmt.Errorf("%s: statement range %d-%d is beyond this symbol's own %d statements", symbolID, stmtStart, stmtEnd, n)
+		return nil, nil, nil, nil, fmt.Errorf("%s: statement range %d-%d is beyond this symbol's own %d statements", symbolID, stmtStart, stmtEnd, n)
 	}
-	return fset, f, fd.Body.List[stmtStart-1 : stmtEnd], nil
+	return fset, f, fd, fd.Body.List[stmtStart-1 : stmtEnd], nil
 }
 
 // FingerprintRange returns a fingerprint for symbolID's stmtStart..
 // stmtEnd'th top-level statements, using the same position/comment-
 // stripped hashing as a whole symbol's fingerprint, so a reformat or a
 // comment edit anywhere in the function does not change the result.
+// Also folds in every later plain assignment, anywhere else in the
+// function, to any struct field the selected statements themselves
+// set (fieldOverrideExprs, the same folding FingerprintField already
+// does for its own one named field) -- a real gap field-testing
+// found: a sub_stmts range selecting a struct literal construction,
+// later overridden by a statement *outside* the selected range, was
+// invisible, since the selected statements' own text never changed.
 func (ix *Index) FingerprintRange(symbolID string, stmtStart, stmtEnd int) (string, error) {
-	_, _, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
+	_, _, fd, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
 	if err != nil {
 		return "", err
 	}
-	return fingerprint(&ast.BlockStmt{List: stmts}), nil
+	return fingerprint(&ast.BlockStmt{List: append(append([]ast.Stmt{}, stmts...), overrideStmtsFor(fd, stmts)...)}), nil
 }
 
 // SubRangeLines returns the current absolute file lines spanned by
 // symbolID's stmtStart..stmtEnd'th statements -- for a presentation
 // layer to show a person real file:line, not a statement index.
 func (ix *Index) SubRangeLines(symbolID string, stmtStart, stmtEnd int) ([2]int, error) {
-	fset, _, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
+	fset, _, _, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
 	if err != nil {
 		return [2]int{}, err
 	}
 	return [2]int{fset.Position(stmts[0].Pos()).Line, fset.Position(stmts[len(stmts)-1].End()).Line}, nil
+}
+
+// overrideStmtsFor returns, as synthetic *ast.ExprStmt nodes, every
+// later plain assignment (anywhere in fd, duplicates from within
+// stmts itself included -- harmless, just redundant hashing) to any
+// struct field stmts itself sets, either as a composite literal's own
+// key:value entry or as a direct x.Field = value assignment
+// (fieldOverrideExprs, keyed by each such field's own name).
+func overrideStmtsFor(fd *ast.FuncDecl, stmts []ast.Stmt) []ast.Stmt {
+	var extra []ast.Stmt
+	for _, name := range fieldNamesSetIn(stmts) {
+		for _, e := range fieldOverrideExprs(fd, name) {
+			extra = append(extra, &ast.ExprStmt{X: e})
+		}
+	}
+	return extra
+}
+
+// fieldNamesSetIn returns, deduplicated, in source order, the name of
+// every struct field stmts itself sets -- either as a composite
+// literal's own key:value entry, or as a direct x.Field = value
+// assignment.
+func fieldNamesSetIn(stmts []ast.Stmt) []string {
+	seen := map[string]bool{}
+	var names []string
+	add := func(name string) {
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	ast.Inspect(&ast.BlockStmt{List: stmts}, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.CompositeLit:
+			if !isStructLitType(node.Type) {
+				return true
+			}
+			for _, elt := range node.Elts {
+				if kv, ok := elt.(*ast.KeyValueExpr); ok {
+					if id, ok := kv.Key.(*ast.Ident); ok {
+						add(id.Name)
+					}
+				}
+			}
+		case *ast.AssignStmt:
+			for _, lhs := range node.Lhs {
+				if sel, ok := lhs.(*ast.SelectorExpr); ok {
+					add(sel.Sel.Name)
+				}
+			}
+		}
+		return true
+	})
+	return names
 }
 
 // SourceLines returns the exact text of file's lines from..to

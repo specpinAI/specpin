@@ -939,3 +939,54 @@ func FuzzParseGoMod(f *testing.F) {
 		_, _ = parseModulePath(strings.NewReader(s))
 	})
 }
+
+// TestDuplicateSymbolIDResolvesDeterministically is a real gin field-
+// test case: mutually-exclusive build-tag-gated files (this project
+// never evaluates build constraints, so both are parsed) declaring
+// the same name -- gin's own binding.JSON, in both binding.go
+// (//go:build !nomsgpack) and binding_nomsgpack.go (//go:build
+// nomsgpack). Before a deterministic tiebreak, which copy won
+// depended on Go's own unstable sort, which depended on what else
+// was in the index -- adding an unrelated file could flip the
+// winner, a real determinism violation this test guards against.
+func TestDuplicateSymbolIDResolvesDeterministically(t *testing.T) {
+	base := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"a.go":   "package x\n\nfunc Dup() int { return 1 }\n",
+		"b.go":   "package x\n\nfunc Dup() int { return 2 }\n",
+	}
+	root := writeModule(t, base)
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, s := range ix.Symbols {
+		if s.ID == "x.Dup" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("want exactly one x.Dup symbol (deduplicated), got %d", count)
+	}
+	sym, ok := ix.Lookup("x.Dup")
+	if !ok || sym.File != "a.go" {
+		t.Fatalf("want the alphabetically-first file (a.go) to win, got %+v", sym)
+	}
+
+	// Add an unrelated file and confirm the winner does not flip.
+	withExtra := map[string]string{}
+	for k, v := range base {
+		withExtra[k] = v
+	}
+	withExtra["z_unrelated.go"] = "package x\n\nfunc Unrelated() {}\n"
+	root2 := writeModule(t, withExtra)
+	ix2, err := Build(root2, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sym2, ok := ix2.Lookup("x.Dup")
+	if !ok || sym2.File != "a.go" {
+		t.Fatalf("an unrelated file being added should not flip which copy wins, got %+v", sym2)
+	}
+}

@@ -222,3 +222,40 @@ func TestExplainInputNarrowsToSubRange(t *testing.T) {
 		t.Fatalf("new code should be only O-1's own line, got %q", in.NewCode)
 	}
 }
+
+// TestSubStmtsCatchesLaterReassignment is the real gin case a fifth
+// field-test round found, end to end: New's sub_stmts anchor selects
+// the statement building the struct literal; a later statement
+// outside that range reassigns one of its fields. The selected
+// statement's own text never changes, but the field's effective
+// value does, and a requirement linked via sub_stmts must still flag
+// -- the same fix sub_field already had (G23), now also for
+// sub_stmts.
+func TestSubStmtsCatchesLaterReassignment(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "Trailing-slash redirect defaults on.", Quote: "Trailing-slash redirect defaults on."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_stmts":[1,1]}]}]}`
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"\tengine.SecureJSONPrefix = \"override\"\n" +
+		"\treturn engine\n}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct{ SecureJSONPrefix string }\n\n"+
+		"func New() *Engine {\n"+
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n"+
+		"\tengine.SecureJSONPrefix = \"changed-override\"\n"+
+		"\treturn engine\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqChanged {
+		t.Fatalf("the out-of-range override's own value changed even though the selected statement's did not: got %v, want changed", got)
+	}
+}

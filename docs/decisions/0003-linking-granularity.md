@@ -1201,3 +1201,101 @@ real, separate question -- these fixes extend *what counts as a
 reference*, not *what `--explain`'s own prompt shows about one*), a
 `partial` requirement reading as "drifted" on any edit, the NG-1
 relink hint's noise (held), and the omitted-list grouping suggestion.
+
+## Round 14: a fifth gin round finds X2 is only half-fixed, and a real determinism bug
+
+A fifth "harder scenarios" round against gin, run with G22-G24 already
+in place, confirmed all three: X1 and X4 now caught with the real
+links gin's own agent would produce; X2 caught with `sub_field` links.
+It also found two more real issues -- one a residual half of X2 itself
+(G23 only ever touched `sub_field`, and the *corrected* link set in
+gin's own test anchors `New` by `sub_stmts` instead), the other a
+genuinely new, more serious finding: a determinism violation.
+
+### G25: `sub_stmts`' own fingerprint didn't fold in a later reassignment either
+
+G23 fixed `FingerprintField`/`ReferencedSymbolsInField` to fold in a
+later plain assignment to the same field elsewhere in the function.
+`FingerprintRange`/`ReferencedSymbolsInRange` (`sub_stmts`) never got
+the equivalent treatment, so a link set anchoring `New` by statement
+range instead of by field name (gin's own "corrected" link set in this
+round's test, which narrows to the statement building the struct
+literal rather than to one of its fields) still missed X2 entirely.
+
+**Work.** A shared `overrideStmtsFor(fd, stmts)` finds every struct
+field `stmts` itself sets (a composite literal's own key:value entry,
+or a direct `x.Field = value` assignment -- `fieldNamesSetIn`), then
+reuses G23's own `fieldOverrideExprs` to fold in every later
+assignment to each of those field names, anywhere else in the
+function. Both `FingerprintRange` and `ReferencedSymbolsInRange` now
+include these, the same way their `*InField` counterparts already do.
+
+**Tests.** `TestFingerprintRangeCatchesLaterReassignment` (`codeindex`);
+`TestSubStmtsCatchesLaterReassignment` (`drift`, end to end, the exact
+gin scenario: `New` anchored by `sub_stmts` to the struct-literal
+statement, with a later out-of-range reassignment).
+
+### G26: a duplicate symbol ID resolved non-deterministically
+
+The genuinely new finding, and more serious than any single missed
+drift: gin declares `binding.JSON` twice, once in `binding.go`
+(`//go:build !nomsgpack`) and once in `binding_nomsgpack.go`
+(`//go:build nomsgpack`) -- mutually exclusive at compile time, but
+this project never evaluates build constraints at all, so both get
+parsed and both produce the identical symbol ID. `Index.finalize`
+sorted by ID alone (`sort.Slice`, not stable) and let whichever copy
+came last in iteration order overwrite `byID` -- and because the sort
+gave no tiebreak for symbols comparing equal, *which* copy ended up
+last depended on Go's own unstable sort's internal behavior, which
+depended on the rest of the slice: adding one unrelated file anywhere
+in the repository could flip which implementation `binding.JSON`
+resolved to, with no code change to `binding.go` or
+`binding_nomsgpack.go` themselves. Confirmed directly: three of the
+round's own new false alarms (and three more in an older test set)
+were exactly this -- an unrelated new file (an `init()`, a new method,
+a new var) flipping the winner, making `FingerprintInitOverrides`/
+`ReferencedSymbols` (G22's own new cross-package lookup) see a
+"changed" `binding.JSON` with no real edit behind it at all. This is a
+direct violation of this project's own explicit rule (CLAUDE.md:
+"Deterministic output... two runs on the same input give byte-
+identical results") -- and a structural one: gin alone has 35 such
+duplicate non-test IDs, and the same build-tag-variant pattern (most
+commonly per-platform files, `_linux.go`/`_windows.go`, both declaring
+the same name) is common across real Go codebases generally, not a
+gin-specific corner case.
+
+**Work, deliberately scoped to the determinism violation, not full
+build-constraint evaluation**: `finalize`'s sort gained a tiebreak --
+symbols sharing an ID now sort by file path, so which one wins is
+always the same regardless of what else is in the index. The losing
+copy is dropped entirely from `ix.Symbols` (not just from `byID`), so
+nothing downstream ever sees two entries under one ID. This fixes the
+*instability*; it does not make the choice *semantically correct*
+(actually evaluating which copy the target build would really
+include needs parsing and evaluating `//go:build` boolean expressions,
+a real, meaningfully bigger feature -- not attempted here, and not
+even sufficient alone for gin's own case, where *both* copies carry a
+constraint, so "prefer the unconstrained file" would not have broken
+the tie either). The losing copy's own edits remain invisible to
+drift, same as always, but now predictably so, not at random.
+
+**Tests.** `TestDuplicateSymbolIDResolvesDeterministically` --
+confirmed to fail (two `x.Dup` symbols, not deduplicated at all)
+without the fix, and to hold steady (the same file wins) after adding
+an unrelated file, with it.
+
+Both G25 and G26 verified against the full suite, `-race` included,
+zero regressions.
+
+**Consequences.** X2 is now caught by both link-anchoring styles.
+Real build-constraint evaluation (so a losing copy's own edits are
+never silently invisible at all, not just predictably so) remains a
+genuinely bigger, separate feature, not attempted. Everything else
+open from Round 13 is unchanged: the explain-prompt gap now also
+covers G23/G24/G25's own new fingerprint sources specifically (duet's
+own report: "G23 and G24 add what they fingerprint, but explain's NEW
+CODE block and commit list don't include it," the same shape of gap
+X14/X17 already named for references, now confirmed for sub_field/
+sub_stmts overrides and init overrides too), a `partial` requirement
+reading as "drifted" on any edit, the NG-1 relink hint's noise (held),
+and the omitted-list grouping suggestion.
