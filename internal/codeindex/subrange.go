@@ -174,6 +174,40 @@ func (ix *Index) FieldNamesInRange(symbolID string, stmtStart, stmtEnd int) ([]s
 	return fieldNamesSetIn(stmts), nil
 }
 
+// LiteralFieldStatement returns the 1-indexed position of the ONE
+// top-level statement in symbolID's own body that sets any struct
+// field at all (fieldNamesSetIn, the same qualifying shape
+// FieldNamesInRange already requires) -- for link validation's own
+// whole-symbol auto-narrow (G50) when the function makes no calls
+// worth narrowing by at all. Gin's own `New` is the real shape: its
+// only top-level call is an irrelevant debug print
+// (StatementCallNames finds nothing else to narrow by), but its one
+// assignment statement sets a dozen `Engine` fields in a single
+// composite literal -- a real anchor to try field-matching against,
+// once StatementCallNames' own call-based narrow has nothing to
+// offer. Errors when zero or more than one top-level statement
+// qualifies -- never guessed among several.
+func (ix *Index) LiteralFieldStatement(symbolID string) (int, error) {
+	_, _, fd, err := ix.parseSymbolFuncDecl(symbolID)
+	if err != nil {
+		return 0, err
+	}
+	pos := 0
+	for i, stmt := range fd.Body.List {
+		if len(fieldNamesSetIn([]ast.Stmt{stmt})) == 0 {
+			continue
+		}
+		if pos != 0 {
+			return 0, fmt.Errorf("%s: more than one statement sets a struct-literal field (ambiguous)", symbolID)
+		}
+		pos = i + 1
+	}
+	if pos == 0 {
+		return 0, fmt.Errorf("%s: no statement sets a struct-literal field", symbolID)
+	}
+	return pos, nil
+}
+
 // overrideStmtsFor returns, as synthetic *ast.ExprStmt nodes, every
 // later plain assignment (anywhere in fd, duplicates from within
 // stmts itself included -- harmless, just redundant hashing) to any

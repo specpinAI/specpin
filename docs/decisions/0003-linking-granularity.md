@@ -2305,3 +2305,94 @@ item (Round 20): it needs either a link-prompt change or a
 field-absence mechanism this round does not attempt, since forcing a
 narrow onto `New()` via an unrelated statement would be exactly the
 kind of guess this project's own narrowing rules are built to avoid.
+
+## Round 24: FR-5's own narrowing, traced and fixed (G50)
+
+The user asked directly to fix "FR-5's two-thirds-floor edge case,"
+the report's own guess at why FR-5 stayed whole-symbol-linked to
+`New` under corrected links ("UnescapePathValues matches 2 of 3
+words, exactly at the two-thirds floor"). Checked the arithmetic
+first: `float64(2)/float64(3)` and the constant `2.0/3.0` are
+bit-identical in Go (both IEEE-754 correctly-rounded), and the guard
+is `ratio < nameMatchMinRatio` (strict less-than) -- a ratio sitting
+exactly AT the floor already passes. The floor itself was never the
+cause; the report's own diagnosis here, like several of its others,
+was an inference, not a traced root cause.
+
+**Root cause, traced.** Real gin's `New` (`debugPrintWARNINGNew();
+engine := &Engine{ ... a dozen fields ... }; engine.RouterGroup.engine
+= engine; engine.pool.New = func() {...}; return engine`) makes
+exactly ONE call anywhere in its body (`debugPrintWARNINGNew`) --
+building a struct literal is a `CompositeLit`, not a `CallExpr`, so
+`StatementCallNames` never counts it. With only one candidate name,
+`len(names) > 1` never holds, so `bestMatchingStatement` (G49) never
+even attempts a match. Since nothing ever gives `New` a `sub_stmts`
+anchor at all (neither the agent nor the call-name path), `sub_field`'s
+OWN auto-narrow (G35, gated on `s.SubStmts != nil`) never gets a
+chance to run either -- it is textually AFTER the call-name block and
+only fires on a `sub_stmts` that already exists. FR-5 stayed a true
+whole-symbol link with no narrowing attempted at any level, flagging
+on every edit to `New` at all (every field in X2/X5/X6/X7), not
+specifically "stuck at a ratio boundary."
+
+**Work.** A new `codeindex.Index.LiteralFieldStatement(symbolID)`
+returns the ONE top-level statement that sets any struct-literal
+field (reusing `fieldNamesSetIn`, the same qualifying shape
+`FieldNamesInRange`/`selectField` already require) -- erroring when
+zero or more than one statement qualifies, never guessed among
+several. `Fill`'s own auto-narrowing block was restructured: the
+call-name path (G38/G40/G49) and this new literal-statement path are
+now tried together, BEFORE the sub_stmts/sub_field fingerprinting
+logic runs, in that order -- call names first (unchanged priority),
+the literal statement only as a fallback when the call-name path has
+nothing to offer. The literal-statement path commits NOTHING (not
+even `sub_stmts` alone) unless the requirement's own text ALSO
+resolves to one specific field within it, via a new shared
+`narrowToUnambiguousField` (extracted from the `bestMatchingName`-
+then-`bestMatchingFieldByValue` two-step both auto-narrow paths
+already used, now written once). A bare literal-statement position,
+with nothing in the text naming any of its own fields, is not itself
+grounds to narrow -- unlike the call-name path, which is already
+text-grounded by construction; this is exactly why O-2 ("no
+middleware attached," naming no field at all) still correctly stays
+whole-symbol under this same mechanism. The old, now-redundant
+standalone call-name block (previously positioned AFTER the
+sub_field logic, where its own result could never feed back into it)
+was deleted entirely -- its result now flows through the same
+fingerprinting/field-matching code every other path already uses,
+instead of duplicating it.
+
+A real interaction worth naming: G48's own idf-specificity floor
+applies here too (`narrowToUnambiguousField` calls `bestMatchingName`
+under the hood), and struct field names are NOT part of any
+func/var's own idf-corpus tokens -- but they ARE part of their own
+*type's* corpus tokens, since `typeSignature` prints the whole struct
+body (field names included) as the type's own "signature" text.
+`UnescapePathValues`'s own words score a real, non-floor idf purely
+from `Engine`'s own type declaration, not from `New` at all. Verified
+directly (not assumed) before relying on it.
+
+**Tests.** `TestLiteralFieldStatementFindsTheSoleLiteralStatement`,
+`TestLiteralFieldStatementErrorsWhenNoStatementQualifies`,
+`TestLiteralFieldStatementErrorsWhenTwoStatementsQualify`
+(`codeindex`, direct); `TestFillAutoNarrowsWholeSymbolLinkToFieldViaSoleLiteralStatement`
+(the real FR-5 shape), `TestFillDoesNotNarrowWholeSymbolLinkWhenNoLiteralFieldMatches`
+(the O-2 control -- no field named, stays whole) (`link`, end to end)
+-- confirmed, via a temporary revert, that the positive end-to-end
+test fails with the exact reported symptom (`SubField ""`,
+`SubStmts <nil>`) without the fix.
+
+Full suite and `-race` green, zero regressions, including every
+existing `bestMatchingName`/G35/G38/G40/G48/G49 test (the idf-corpus
+interaction above was the one real risk, verified rather than
+assumed).
+
+**Consequences.** FR-5 is fixed. Per [[feedback-real-world-field-
+testing]]'s own standing rule, this was checked against gin's real
+shape directly (`New`'s own real body, reasoned through field by
+field) rather than only against a synthetic fixture, since gin is the
+standing regression baseline. What remains open: O-2's own narrowing
+(unaffected by this fix, confirmed by its own control test); the
+standing `partial`-reads-as-drifted design question; the X14 rename's
+explain cost; the duplicate `redirectRequest` block in X17/X18
+explain output; full build-constraint evaluation (held).

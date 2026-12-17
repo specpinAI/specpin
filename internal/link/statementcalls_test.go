@@ -205,6 +205,99 @@ func TestFillAutoNarrowsWholeSymbolLinkWhenTwoArgumentNamesShareOneStatement(t *
 	}
 }
 
+// newWithUnescapePathValuesIndex builds an index mimicking gin's real
+// New: its only top-level call is an irrelevant debug print
+// (StatementCallNames finds nothing worth narrowing by), but its one
+// assignment statement sets several Engine fields in a single
+// composite literal -- the real shape behind the FR-5 regression
+// (G50): sub_stmts/sub_field auto-narrowing never even got a chance
+// to run, because nothing ever gave New() a sub_stmts anchor in the
+// first place.
+func newWithUnescapePathValuesIndex(t *testing.T) *codeindex.Index {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"type Engine struct {\n" +
+			"\tRedirectTrailingSlash bool\n" +
+			"\tUnescapePathValues bool\n" +
+			"\tRemoveExtraSlash bool\n" +
+			"}\n\n" +
+			"func debugPrintWARNINGNew() {}\n\n" +
+			"func New() *Engine {\n" +
+			"\tdebugPrintWARNINGNew()\n" +
+			"\tengine := &Engine{\n" +
+			"\t\tRedirectTrailingSlash: true,\n" +
+			"\t\tUnescapePathValues:    true,\n" +
+			"\t\tRemoveExtraSlash:      false,\n" +
+			"\t}\n" +
+			"\treturn engine\n" +
+			"}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ix
+}
+
+// TestFillAutoNarrowsWholeSymbolLinkToFieldViaSoleLiteralStatement is
+// the real gin case (FR-5, G50): a whole-symbol link on New, which
+// makes no call worth narrowing by at all (StatementCallNames finds
+// only the irrelevant debugPrintWARNINGNew), must still narrow all
+// the way to UnescapePathValues when the requirement's own text
+// unambiguously names it -- via the function's own sole struct-
+// literal statement, not a call name.
+func TestFillAutoNarrowsWholeSymbolLinkToFieldViaSoleLiteralStatement(t *testing.T) {
+	ix := newWithUnescapePathValuesIndex(t)
+	items := []store.LinkItem{
+		{Req: "FR-5", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.New", Role: store.Implements},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "FR-5", Kind: "outcome", Text: "Path segments are unescaped by default.", Quote: "Path segments are unescaped by default."},
+	}
+	filled, notes := Fill(items, reqs, ix)
+	if len(notes) != 0 {
+		t.Fatalf("auto-narrowing should not itself produce a note: %v", notes)
+	}
+	got := filled[0].Symbols[0]
+	if got.SubField != "UnescapePathValues" {
+		t.Fatalf("want auto-narrowed to UnescapePathValues, got SubField %q, SubStmts %+v", got.SubField, got.SubStmts)
+	}
+	if got.SubStmts == nil || *got.SubStmts != [2]int{2, 2} {
+		t.Fatalf("want SubStmts anchored to statement 2 (the struct literal), got %+v", got.SubStmts)
+	}
+}
+
+// TestFillDoesNotNarrowWholeSymbolLinkWhenNoLiteralFieldMatches is the
+// control: a requirement naming none of New's own fields must stay a
+// whole-symbol link, not guess.
+func TestFillDoesNotNarrowWholeSymbolLinkWhenNoLiteralFieldMatches(t *testing.T) {
+	ix := newWithUnescapePathValuesIndex(t)
+	items := []store.LinkItem{
+		{Req: "O-2", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.New", Role: store.Implements},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "O-2", Kind: "outcome", Text: "No middleware is attached by default.", Quote: "No middleware is attached by default."},
+	}
+	filled, _ := Fill(items, reqs, ix)
+	got := filled[0].Symbols[0]
+	if got.SubStmts != nil || got.SubField != "" {
+		t.Fatalf("want no auto-narrow (nothing in the text names a field), got SubStmts %+v, SubField %q", got.SubStmts, got.SubField)
+	}
+}
+
 // handleRequestFixture builds an index mimicking the real gin shape
 // behind the G48 regression (HARDER6): one function (handleRequest)
 // with three behaviorally distinct statements, plus two unrelated

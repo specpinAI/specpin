@@ -229,6 +229,50 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 				ref.File = sym.File
 				ref.Lines = [2]int{sym.StartLine, sym.EndLine}
 				ref.Fingerprint = sym.Fingerprint
+				if s.SubStmts == nil && s.SubField == "" {
+					// Auto-narrow a whole-symbol link before anything
+					// else runs, two ways, tried in order: first by a
+					// statement's own call name (StatementCallNames/
+					// bestMatchingStatement, G38/G40/G49 -- gin's own
+					// Default, naming the one engine.Use(...) call or
+					// argument it actually means), then, only if that
+					// has nothing to offer, by the function's own SOLE
+					// struct-literal statement (LiteralFieldStatement,
+					// G50 -- gin's own New, which makes no call worth
+					// narrowing by at all, but whose one composite
+					// literal sets a dozen fields). The literal path
+					// commits nothing -- not even sub_stmts alone --
+					// unless the requirement's own text also resolves
+					// to one specific field: a bare literal-statement
+					// position, with nothing in the text actually
+					// naming one of its own fields, is not itself a
+					// reason to narrow, unlike the call-name path,
+					// which is already grounded in a text match by
+					// construction. A real field-testing find: gin's
+					// own "default middleware" requirement names BOTH
+					// Logger and Recovery (handled by
+					// bestMatchingStatement), while its own "no
+					// middleware" shape (New, nothing but a struct
+					// literal) needed this second path entirely, since
+					// New makes no call worth narrowing by at all.
+					if req, ok := reqByID[item.Req]; ok {
+						if names, err := ix.StatementCallNames(s.ID); err == nil && len(names) > 1 {
+							if pos, ok := bestMatchingStatement(ix, names, req.Text+" "+req.Quote); ok {
+								s.SubStmts = &[2]int{pos, pos}
+							}
+						}
+						if s.SubStmts == nil {
+							if pos, err := ix.LiteralFieldStatement(s.ID); err == nil {
+								if names, err := ix.FieldNamesInRange(s.ID, pos, pos); err == nil && len(names) > 0 {
+									if field, ok := narrowToUnambiguousField(ix, s.ID, names, req); ok {
+										s.SubStmts = &[2]int{pos, pos}
+										s.SubField = field
+									}
+								}
+							}
+						}
+					}
+				}
 				if s.SubStmts != nil {
 					if fp, err := ix.FingerprintRange(s.ID, s.SubStmts[0], s.SubStmts[1]); err != nil {
 						notes = append(notes, fmt.Sprintf("%s: %s's sub-range could not be used (%s); linked to the whole symbol instead", item.Req, s.ID, err))
@@ -253,20 +297,7 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 						if s.SubField == "" {
 							if names, err := ix.FieldNamesInRange(s.ID, s.SubStmts[0], s.SubStmts[1]); err == nil && len(names) > 1 {
 								if req, ok := reqByID[item.Req]; ok {
-									text := req.Text + " " + req.Quote
-									field, ok := bestMatchingName(ix, names, text)
-									if !ok {
-										// A requirement can quote a
-										// field's own current VALUE
-										// (gin's own "while(1);") without
-										// ever naming the field itself --
-										// a second, independent way to
-										// find which field is meant, only
-										// tried once the name-based match
-										// itself is not unambiguous.
-										field, ok = bestMatchingFieldByValue(ix, s.ID, names, text)
-									}
-									if ok {
+									if field, ok := narrowToUnambiguousField(ix, s.ID, names, req); ok {
 										s.SubField = field // falls through to the SubField block below, as if the agent had given it
 									}
 								}
@@ -285,33 +316,6 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 						ref.SubFingerprint = fp
 						if lines, err := ix.FieldLines(s.ID, s.SubField); err == nil {
 							ref.SubLines = &lines
-						}
-					}
-				}
-				if s.SubStmts == nil && s.SubField == "" {
-					// Auto-narrow a whole-symbol link to one statement
-					// when the requirement's own text unambiguously
-					// names exactly one call this symbol's own body
-					// makes -- the same unambiguous-match-only rule as
-					// sub_stmts' own auto-narrow to sub_field just
-					// above, one anchor level coarser. A real field-
-					// testing find: a whole-function link on a
-					// constructor like New or Default (gin's own
-					// "default middleware" requirement, naming the one
-					// engine.Use(...) call it actually means) flagged
-					// on any edit to that function at all, not just the
-					// one statement the requirement actually concerns.
-					if names, err := ix.StatementCallNames(s.ID); err == nil && len(names) > 1 {
-						if req, ok := reqByID[item.Req]; ok {
-							if pos, ok := bestMatchingStatement(ix, names, req.Text+" "+req.Quote); ok {
-								if fp, err := ix.FingerprintRange(s.ID, pos, pos); err == nil {
-									ref.SubStmts = &[2]int{pos, pos}
-									ref.SubFingerprint = fp
-									if lines, err := ix.SubRangeLines(s.ID, pos, pos); err == nil {
-										ref.SubLines = &lines
-									}
-								}
-							}
 						}
 					}
 				}
@@ -587,6 +591,20 @@ func bestMatchingFieldByValue(ix *codeindex.Index, symbolID string, fields []str
 		return "", false
 	}
 	return field, true
+}
+
+// narrowToUnambiguousField tries bestMatchingName against candidates,
+// falling back to bestMatchingFieldByValue (a field's own quoted
+// VALUE, not its name) only when the name-based match itself is not
+// unambiguous -- the single two-step matching rule shared by every
+// sub_field auto-narrow path (the agent-or-call-narrowed sub_stmts
+// case, G35, and the whole-symbol-via-struct-literal case, G50).
+func narrowToUnambiguousField(ix *codeindex.Index, symbolID string, candidates []string, req store.Requirement) (field string, ok bool) {
+	text := req.Text + " " + req.Quote
+	if field, ok := bestMatchingName(ix, candidates, text); ok {
+		return field, true
+	}
+	return bestMatchingFieldByValue(ix, symbolID, candidates, text)
 }
 
 func symbolBaseName(id string) string {

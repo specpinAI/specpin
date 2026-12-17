@@ -323,3 +323,61 @@ func TestRangeOverrideSourceAndLinesFindTheReassignment(t *testing.T) {
 		t.Fatalf("want empty, no error when the range sets no field, got %q, %v", got2, err)
 	}
 }
+
+// TestLiteralFieldStatementFindsTheSoleLiteralStatement is the real
+// gin shape (G50): New's only top-level call is an irrelevant debug
+// print, so StatementCallNames finds nothing to narrow by, but its
+// one assignment sets a dozen Engine fields in a single composite
+// literal -- the statement this is built to find.
+func TestLiteralFieldStatementFindsTheSoleLiteralStatement(t *testing.T) {
+	ix, _ := buildOne(t, "package x\n\n"+
+		"type Engine struct {\n\tUnescapePathValues bool\n\tRemoveExtraSlash bool\n}\n\n"+
+		"func debugPrint() {}\n\n"+
+		"func New() *Engine {\n"+
+		"\tdebugPrint()\n"+
+		"\tengine := &Engine{\n\t\tUnescapePathValues: true,\n\t\tRemoveExtraSlash: false,\n\t}\n"+
+		"\treturn engine\n"+
+		"}\n", "x.New")
+	pos, err := ix.LiteralFieldStatement("x.New")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pos != 2 {
+		t.Fatalf("want statement 2 (the composite literal assignment), got %d", pos)
+	}
+}
+
+// TestLiteralFieldStatementErrorsWhenNoStatementQualifies is the
+// control: a function with no struct-literal field at all (Default's
+// own shape, a plain call chain) must error, not guess at a position.
+func TestLiteralFieldStatementErrorsWhenNoStatementQualifies(t *testing.T) {
+	ix, _ := buildOne(t, "package x\n\n"+
+		"type Engine struct{}\n"+
+		"func (*Engine) Use() {}\n\n"+
+		"func New() *Engine { return &Engine{} }\n\n"+
+		"func Default() *Engine {\n"+
+		"\tengine := New()\n"+
+		"\tengine.Use()\n"+
+		"\treturn engine\n"+
+		"}\n", "x.Default")
+	if _, err := ix.LiteralFieldStatement("x.Default"); err == nil {
+		t.Fatal("want an error: Default sets no struct-literal field at all")
+	}
+}
+
+// TestLiteralFieldStatementErrorsWhenTwoStatementsQualify is the
+// other control: two different statements each setting their own
+// struct-literal field is a genuine ambiguity, never guessed at.
+func TestLiteralFieldStatementErrorsWhenTwoStatementsQualify(t *testing.T) {
+	ix, _ := buildOne(t, "package x\n\n"+
+		"type A struct{ X bool }\n"+
+		"type B struct{ Y bool }\n\n"+
+		"func F() (*A, *B) {\n"+
+		"\ta := &A{X: true}\n"+
+		"\tb := &B{Y: true}\n"+
+		"\treturn a, b\n"+
+		"}\n", "x.F")
+	if _, err := ix.LiteralFieldStatement("x.F"); err == nil {
+		t.Fatal("want an error: two statements each set a struct-literal field")
+	}
+}

@@ -290,6 +290,27 @@ flagging on any edit at all). `bestMatchingStatement` takes the best
 score among however many of a position's own names qualify, and only
 rejects when two DIFFERENT positions genuinely tie.
 
+(G50) When the function makes no call worth narrowing by at all --
+`StatementCallNames` finds at most one name, so `bestMatchingStatement`
+never even attempts a match -- a second, independent path tries
+`codeindex.Index.LiteralFieldStatement`: the ONE top-level statement
+that sets any struct-literal field, erroring (never narrowed) if zero
+or more than one statement qualifies. Gin's own `New` is the real
+shape: its only call is an irrelevant debug print, but its one
+assignment statement sets a dozen `Engine` fields in a single
+composite literal. Finding that one statement is not itself enough to
+narrow, though -- unlike the call-name path, which is already grounded
+in a text match, a bare literal-statement position says nothing about
+which requirement it concerns. `sub_stmts` and `sub_field` are
+committed together, only once the requirement's own text also
+resolves to one specific field within it (the exact same
+`bestMatchingName`/`bestMatchingFieldByValue` rule `sub_field`'s own
+auto-narrow already uses) -- a field-name match this way, or nothing
+narrows at all. A real field-testing miss: gin's own `New` had no
+narrow-worthy call, so a requirement naming one of its own fields
+(`UnescapePathValues`) never even got a chance to auto-narrow, the
+whole-symbol link flagging on any edit to `New` at all.
+
 A linked function's own fingerprint mismatch can also mean something
 other than "changed": when its current body is exactly one statement
 that calls another function, and that other function's *current*
