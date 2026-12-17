@@ -254,7 +254,7 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 							if names, err := ix.FieldNamesInRange(s.ID, s.SubStmts[0], s.SubStmts[1]); err == nil && len(names) > 1 {
 								if req, ok := reqByID[item.Req]; ok {
 									text := req.Text + " " + req.Quote
-									field, ok := bestMatchingName(names, text)
+									field, ok := bestMatchingName(ix, names, text)
 									if !ok {
 										// A requirement can quote a
 										// field's own current VALUE
@@ -307,7 +307,7 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 							for name := range names {
 								callNames = append(callNames, name)
 							}
-							if name, ok := bestMatchingName(callNames, req.Text+" "+req.Quote); ok {
+							if name, ok := bestMatchingName(ix, callNames, req.Text+" "+req.Quote); ok {
 								pos := names[name]
 								if fp, err := ix.FingerprintRange(s.ID, pos, pos); err == nil {
 									ref.SubStmts = &[2]int{pos, pos}
@@ -422,23 +422,44 @@ func splitCamelWords(name string) []string {
 // just as easily be about something else.
 const nameMatchMinRatio = 2.0 / 3.0
 
+// nameMatchMinWordIDF is the least idf weight (ix.IDF) any SINGLE
+// matched word must clear for a candidate name to qualify at all, on
+// top of nameMatchMinRatio's own word-count bar. idf's own
+// mathematical floor (1) means a word appears in at least half of
+// this repository's own symbols -- carrying almost no information
+// about which candidate name is actually meant. A real field-testing
+// miss (G48): three different requirements (FR-2, FR-3, FR-5) all
+// narrowed to the exact same statement in gin's handleHTTPRequest,
+// because the only word any of them shared with a candidate call name
+// was "http" (from http.StatusNotFound) -- generic enough to satisfy
+// the word-count ratio on its own one-word name while saying nothing
+// specific about it. Requiring at least one matched word rarer than
+// idf's own floor forces the match to come from the requirement's own
+// real key terms ("405," "unescape," "slash," "prefix"), not whatever
+// word happens to be common to both sides.
+const nameMatchMinWordIDF = 1
+
 // bestMatchingName returns the name in names whose own camelCase
 // words (skipping nameMatchStopwords) have the single HIGHEST share
 // appearing somewhere in text, case-insensitive -- but only when that
-// share is at least nameMatchMinRatio, and strictly higher than every
-// other candidate's own share. A name with no non-stopword words at
-// all never qualifies. Ties for the top share, or nothing clearing
-// the minimum, both report ok=false: narrowing to the wrong name (a
-// struct field, or a statement's own call name) would silently stop
-// tracking the real one, a false negative, so this only ever acts
-// when there is one unambiguous answer, never a guess among several.
-func bestMatchingName(names []string, text string) (name string, ok bool) {
+// share is at least nameMatchMinRatio, at least one matched word
+// clears nameMatchMinWordIDF (ix, G48), and the share is strictly
+// higher than every other candidate's own share. A name with no
+// non-stopword words at all, or whose only matched words are all at
+// idf's own floor, never qualifies. Ties for the top share, or
+// nothing clearing the minimum, both report ok=false: narrowing to
+// the wrong name (a struct field, or a statement's own call name)
+// would silently stop tracking the real one, a false negative, so
+// this only ever acts when there is one unambiguous answer, never a
+// guess among several.
+func bestMatchingName(ix *codeindex.Index, names []string, text string) (name string, ok bool) {
 	lower := strings.ToLower(text)
 	bestRatio := -1.0
 	tie := false
 	for _, f := range names {
 		words := splitCamelWords(f)
 		total, matched := 0, 0
+		specific := false
 		for _, w := range words {
 			if nameMatchStopwords[w] {
 				continue
@@ -446,9 +467,12 @@ func bestMatchingName(names []string, text string) (name string, ok bool) {
 			total++
 			if strings.Contains(lower, w) {
 				matched++
+				if ix.IDF(w) > nameMatchMinWordIDF {
+					specific = true
+				}
 			}
 		}
-		if total == 0 {
+		if total == 0 || !specific {
 			continue
 		}
 		ratio := float64(matched) / float64(total)

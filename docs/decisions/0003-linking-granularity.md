@@ -2167,3 +2167,85 @@ closed. What remains open: the pre-existing `partial`-reads-as-
 drifted design question (Round 13); O-2's own field-absence narrowing
 (Round 20); full build-constraint evaluation (still held at the
 user's own direction -- a separate, larger feature).
+
+## Round 22: a regression -- G40's own narrowing fix now hides real drift (G48)
+
+A re-run against gin (HARDER6) found G38/G40's own statement-narrowing
+had gotten LOOSE enough to actively hide real drift: five of six
+probe drifts, and one item from the old 20-case set (H1, the 405
+body text), went from caught (HARDER5) to missed. The report ranked
+this first, above every false-alarm count in the same run, calling it
+out explicitly: "the fix now hides real drift." Asked which of two
+fix strategies to use (tighten the match's own specificity, or
+restrict narrowing to if/switch conditions only); the user chose the
+former.
+
+**Root cause.** `bestMatchingName`'s own word-count ratio
+(`nameMatchMinRatio`, G35/G40) has no notion of how SPECIFIC a word
+is -- a one-word candidate name whose entire word set is a single
+generic term satisfies "two-thirds of this name's own words appear in
+the text" (ratio 1.0) just as completely as a five-word name sharing
+four genuinely specific ones. In gin's `handleHTTPRequest`, the
+`http` in `http.StatusNotFound` (collected as a candidate name by
+G40's own argument-name matching) is common enough to appear in
+nearly every requirement's own text and nearly every HTTP-handling
+symbol's own name -- so FR-2, FR-3 and FR-5, three requirements about
+three different statements, all matched it and all narrowed to the
+exact same wrong statement (the function's own catch-all 404 call),
+silently dropping the 405 block, the 404 path, and the unescape
+logic each one actually needed watched.
+
+**Work.** A new `codeindex.Index.IDF(w)` exposes the same per-word
+idf weight `scoreSymbol`/`SymbolRelevance` (G44) already sum across a
+whole symbol's words, for one word on its own. `bestMatchingName`
+gained a second requirement, on top of `nameMatchMinRatio`: at least
+one matched word must clear a new `nameMatchMinWordIDF` (1 -- idf's
+own mathematical floor, meaning the word appears in at least half of
+the repository's own symbols). A candidate whose only matched words
+all sit at that floor no longer qualifies at all, regardless of its
+own ratio. `bestMatchingName` itself now takes `*codeindex.Index` (it
+needed none before); both call sites in `Fill` already had one in
+scope.
+
+Chosen over the report's other proposed fix (restricting G38/G40
+narrowing to if/switch conditions only) because it is additive to the
+existing scoring rather than replacing it, keeps every narrow that is
+genuinely specific (including gin's own `FR-3`, a plain call
+statement, which the if/switch-only alternative would have stopped
+narrowing at all), and reuses the same idf infrastructure G44/G46
+already rely on rather than introducing a second, differently-shaped
+rule.
+
+**Tests.** `TestBestMatchingNameRejectsGenericWordOnlyMatch`
+(`link`, direct) -- a one-word candidate whose only word sits at
+idf's own floor no longer matches. `TestFillDoesNotNarrowToAGenericSharedWordAcrossStatements`,
+`TestFillStillNarrowsToASpecificStatementAmongTheSameCandidates`
+(`link`, end to end via `Fill`) -- reproduce the exact gin shape (one
+function, three statements, a generic shared word padded to idf's own
+floor across several unrelated symbols) and confirm the generic-only
+requirement no longer narrows while the genuinely specific one still
+does. The four existing direct `bestMatchingName` unit tests were
+updated to build and pass a small fixture `*codeindex.Index` (the
+function's own signature changed); all four still pass unmodified in
+substance. Confirmed, via a temporary bypass of just the new idf
+check (not the whole diff), that the regression tests fail with the
+exact old symptom (narrowed when they should not) before the fix and
+pass after.
+
+Full suite and `-race` green, zero regressions, including every
+existing G35/G38/G40 narrowing test. **Consequences.** The regression
+is closed. Note on the HARDER6 report itself: it was built against
+`23a73e5` (G41-G43), BEFORE G44-G47 existed -- its own "H9 unchanged,"
+"exit code unchanged," "relink hint noise unchanged" findings predate
+those fixes entirely and say nothing about whether G44-G47 actually
+addressed them; they are not a re-confirmation one way or the other.
+Still open, not attempted this round: O-1/O-2 still whole-function-
+linked against gin (G40's own argument-name matching was expected to
+narrow `O-1` to `Use(Logger(), Recovery())` and did not, per the
+report; root cause untraced); FR-5's own two-thirds-floor edge case
+with corrected links; the X14 rename still costing one explain call;
+the duplicate `redirectRequest` block in explain output for X17/X18 (a
+different duplicate than G47's own `ValueTypeMethods` case, not yet
+deduped). A fresh gin run against this fix (and against G44-G47) would
+settle what, if anything, of the report's "unchanged" list is still
+actually open.

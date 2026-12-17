@@ -266,13 +266,46 @@ func TestSplitCamelWordsSplitsAcronymRuns(t *testing.T) {
 	}
 }
 
+// nameMatchFixture builds an index with several distinct symbols so
+// idf has real variance across them (nameMatchMinWordIDF, G48) --
+// most individual words below are unique to one symbol's own name,
+// giving them idf well above the floor a single-symbol index would
+// otherwise force on every word.
+func nameMatchFixture(t *testing.T) *codeindex.Index {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"func HandleMethodNotAllowed() {}\n\n" +
+			"func UnescapePathValues() {}\n\n" +
+			"func RedirectTrailingSlash() {}\n\n" +
+			"func Unrelated() {}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ix
+}
+
 // TestBestMatchingNameAllowsPartialMatchAboveThreshold is the real
 // gin case: "HandleMethodNotAllowed" (4 words) with a requirement
 // naming "method" and "not allowed" but never "handle" -- 3 of 4
 // words is specific enough to count, under the two-thirds threshold
 // that replaced the old "every word must match" rule.
 func TestBestMatchingNameAllowsPartialMatchAboveThreshold(t *testing.T) {
-	name, ok := bestMatchingName([]string{"HandleMethodNotAllowed"}, "Disallowed methods respond with 405 method not allowed.")
+	ix := nameMatchFixture(t)
+	name, ok := bestMatchingName(ix, []string{"HandleMethodNotAllowed"}, "Disallowed methods respond with 405 method not allowed.")
 	if !ok || name != "HandleMethodNotAllowed" {
 		t.Fatalf("want a partial match on HandleMethodNotAllowed, got (%q, %v)", name, ok)
 	}
@@ -283,7 +316,8 @@ func TestBestMatchingNameAllowsPartialMatchAboveThreshold(t *testing.T) {
 // and "path" but never "values" -- 2 of 3 words clears the two-thirds
 // threshold.
 func TestBestMatchingNameAllowsFR5StyleMatch(t *testing.T) {
-	name, ok := bestMatchingName([]string{"UnescapePathValues"}, "Path segments are unescaped by default.")
+	ix := nameMatchFixture(t)
+	name, ok := bestMatchingName(ix, []string{"UnescapePathValues"}, "Path segments are unescaped by default.")
 	if !ok || name != "UnescapePathValues" {
 		t.Fatalf("want a partial match (unescape, path present; values absent): got (%q, %v)", name, ok)
 	}
@@ -294,7 +328,8 @@ func TestBestMatchingNameAllowsFR5StyleMatch(t *testing.T) {
 // threshold -- the partial-match rule is not a free pass for any
 // overlap at all.
 func TestBestMatchingNameRejectsPartialMatchBelowThreshold(t *testing.T) {
-	_, ok := bestMatchingName([]string{"UnescapePathValues"}, "The server listens on a path.")
+	ix := nameMatchFixture(t)
+	_, ok := bestMatchingName(ix, []string{"UnescapePathValues"}, "The server listens on a path.")
 	if ok {
 		t.Fatal("want no match: only 1 of 3 words (path) is present, below the two-thirds threshold")
 	}
@@ -306,12 +341,50 @@ func TestBestMatchingNameRejectsPartialMatchBelowThreshold(t *testing.T) {
 // tie -- the two must be genuinely scored, not just both accepted or
 // rejected as a group.
 func TestBestMatchingNamePicksTheUniqueHighestScoreOverAPartialOne(t *testing.T) {
+	ix := nameMatchFixture(t)
 	name, ok := bestMatchingName(
+		ix,
 		[]string{"HandleMethodNotAllowed", "RedirectTrailingSlash"},
 		"Disallowed methods respond with 405 method not allowed.",
 	)
 	if !ok || name != "HandleMethodNotAllowed" {
 		t.Fatalf("want HandleMethodNotAllowed's own partial match to win (RedirectTrailingSlash scores zero), got (%q, %v)", name, ok)
+	}
+}
+
+// TestBestMatchingNameRejectsGenericWordOnlyMatch is G48's own
+// motivating case: a one-word candidate name whose only word is
+// generic enough to appear in at least half the repository's own
+// symbols (idf at its own floor) must not qualify just because it is
+// the name's ENTIRE word set (ratio 1.0) -- the real gin bug, where
+// "http" alone (from http.StatusNotFound) let three unrelated
+// requirements all narrow to the same wrong statement.
+func TestBestMatchingNameRejectsGenericWordOnlyMatch(t *testing.T) {
+	root := t.TempDir()
+	// "http" appears in every symbol's own signature-ish text here (by
+	// construction, each function's doc repeats it), so it sits at
+	// idf's own floor -- indistinguishable from "appears everywhere."
+	files := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"// http request one.\nfunc http1() {}\n\n" +
+			"// http request two.\nfunc http2() {}\n\n" +
+			"// http request three.\nfunc http3() {}\n\n" +
+			"// http request four.\nfunc http4() {}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ok := bestMatchingName(ix, []string{"http"}, "Requests are served over http.")
+	if ok {
+		t.Fatal("want no match: \"http\" alone is generic (idf at its own floor), not a real key term")
 	}
 }
 

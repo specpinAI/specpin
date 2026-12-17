@@ -179,3 +179,97 @@ func TestFillAutoNarrowsWholeSymbolLinkByCallArgumentName(t *testing.T) {
 		t.Fatalf("want auto-narrowed to statement 2 (engine.Use(Logger(), Recovery())), got SubStmts %+v", got.SubStmts)
 	}
 }
+
+// handleRequestFixture builds an index mimicking the real gin shape
+// behind the G48 regression (HARDER6): one function (handleRequest)
+// with three behaviorally distinct statements, plus two unrelated
+// symbols whose own doc comments repeat "status," "not" and "found"
+// generically -- padding those three words' document frequency so
+// they sit at idf's own floor, exactly like "http" did in gin's real
+// repository (appearing in nearly every requirement's own text and
+// nearly every HTTP-handling symbol's own name).
+func handleRequestFixture(t *testing.T) *codeindex.Index {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"// unescapePath is not found to change request status here.\n" +
+			"func unescapePath(s string) string { return s }\n\n" +
+			"// checkMethod reports a status that is not found elsewhere.\n" +
+			"func checkMethod() bool { return true }\n\n" +
+			"// serveError reports a status that is not found elsewhere.\n" +
+			"func serveError(code int) {}\n\n" +
+			"var StatusNotFound = 404\n\n" +
+			"func handleRequest() {\n" +
+			"\tunescapePath(\"x\")\n" +
+			"\tcheckMethod()\n" +
+			"\tserveError(StatusNotFound)\n" +
+			"}\n",
+		"other.go": "package x\n\n" +
+			"// Status reports whether the request is not yet found.\n" +
+			"func unrelated1() {}\n\n" +
+			"// The status was not found here either.\n" +
+			"func unrelated2() {}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ix
+}
+
+// TestFillDoesNotNarrowToAGenericSharedWordAcrossStatements is G48's
+// own end-to-end regression case (HARDER6): a requirement whose only
+// overlap with any of handleRequest's own call/argument names is the
+// generic "status"/"not"/"found" (from the StatusNotFound argument to
+// serveError, itself a catch-all error path) must stay whole, not
+// narrow to serveError's own statement -- the real gin bug, where
+// three unrelated requirements (FR-2, FR-3, FR-5) all narrowed to the
+// exact same wrong statement this way, silently dropping the real
+// behavior (the 405 block, the unescape logic) each one actually
+// concerned.
+func TestFillDoesNotNarrowToAGenericSharedWordAcrossStatements(t *testing.T) {
+	ix := handleRequestFixture(t)
+	items := []store.LinkItem{
+		{Req: "FR-2", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.handleRequest", Role: store.Implements},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "FR-2", Kind: "outcome", Text: "The status is not found for an unmatched route.", Quote: "The status is not found for an unmatched route."},
+	}
+	filled, _ := Fill(items, reqs, ix)
+	got := filled[0].Symbols[0]
+	if got.SubStmts != nil {
+		t.Fatalf("want no auto-narrow (the only shared word, \"status\"/\"not\"/\"found,\" is generic), got SubStmts %+v", got.SubStmts)
+	}
+}
+
+// TestFillStillNarrowsToASpecificStatementAmongTheSameCandidates is
+// the positive control for the same fixture: a requirement naming the
+// real, specific behavior (unescaping a path) must still narrow
+// correctly -- the idf floor only excludes a GENERIC match, not every
+// match.
+func TestFillStillNarrowsToASpecificStatementAmongTheSameCandidates(t *testing.T) {
+	ix := handleRequestFixture(t)
+	items := []store.LinkItem{
+		{Req: "FR-5", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.handleRequest", Role: store.Implements},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "FR-5", Kind: "outcome", Text: "Path segments are unescaped before matching.", Quote: "Path segments are unescaped before matching."},
+	}
+	filled, _ := Fill(items, reqs, ix)
+	got := filled[0].Symbols[0]
+	if got.SubStmts == nil || *got.SubStmts != [2]int{1, 1} {
+		t.Fatalf("want auto-narrowed to statement 1 (unescapePath), got SubStmts %+v", got.SubStmts)
+	}
+}

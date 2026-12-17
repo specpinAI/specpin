@@ -308,6 +308,20 @@ func SymbolRelevance(ix *Index, sym Symbol, text string) int {
 	return scoreSymbol(sym, wantWords([]string{text}), ix.idf)
 }
 
+// IDF returns ix's own idf weight (case-insensitive) for a single
+// word -- the same per-word rarity weight scoreSymbol/SymbolRelevance
+// already sum across a whole symbol's words, exposed per-word for a
+// caller (link's own name-matching, G48) that needs to judge how
+// specific ONE word is by itself, not score a whole symbol or piece
+// of text against another. 0 means w never appears anywhere in this
+// Index at all -- not idf's own mathematical floor of 1, which means
+// w appears in at least half of every symbol here (bits.Len(total/d)
+// is 1 whenever d is at least total/2), the least specific a word
+// that exists at all can be.
+func (ix *Index) IDF(w string) int {
+	return ix.idf[strings.ToLower(w)]
+}
+
 // rankForBudget sorts a copy of symbols by relevance to want (idf-
 // weighted word overlap, descending), then non-test before test, then
 // by ID -- so the result is fully deterministic even when every score

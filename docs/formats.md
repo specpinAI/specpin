@@ -246,7 +246,17 @@ not "every word must match": a requirement naming "method" and "not
 allowed" but never "handle" still specifically means
 `HandleMethodNotAllowed` (3 of 4 words), a real field-testing find;
 the minimum share is two thirds, so one word out of five is never
-enough on its own. An acronym run splits before its own last letter
+enough on its own. (G48) At least one matched word must also be
+rarer than `codeindex.Index.IDF`'s own mathematical floor (meaning it
+appears in at least half of the whole repository's own symbols) --
+otherwise a one-word name whose only word happens to be generic
+("http," from an `http.StatusNotFound`-style argument) could satisfy
+the two-thirds share entirely on its own, with no real specificity at
+all. A real field-testing regression: three unrelated requirements
+all narrowed to the exact same wrong statement in a real repository's
+request handler this way, each silently losing the real behavior (a
+status-code branch, a path-unescaping call) it actually concerned.
+An acronym run splits before its own last letter
 when a new, differently-cased word follows (`secureJSONPrefix` ->
 "secure" | "JSON" | "Prefix", not "secure" | "JSONPrefix" -- a word no
 ordinary requirement text would ever contain), another real field-
