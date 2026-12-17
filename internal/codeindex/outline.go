@@ -308,6 +308,35 @@ func SymbolRelevance(ix *Index, sym Symbol, text string) int {
 	return scoreSymbol(sym, wantWords([]string{text}), ix.idf)
 }
 
+// symbolRelevanceMinWordIDF mirrors link's own nameMatchMinWordIDF
+// (G48): a shared word at idf's own mathematical floor (1) means the
+// word appears in at least half of every symbol in this repository --
+// carrying almost no information that THIS symbol, rather than any
+// other, is actually relevant to text. A real field-testing miss
+// (G57, gin round 7): drift's own relink-hint mechanism fired on any
+// single shared word at all, however generic ("Engine," "New,"
+// "default"), the exact specificity gap G48 already closed for link's
+// own name-matching.
+const symbolRelevanceMinWordIDF = 1
+
+// SymbolRelevanceSpecific is SymbolRelevance's own word overlap, but
+// additionally requires at least one shared word to clear
+// symbolRelevanceMinWordIDF -- the same specificity bar
+// nameMatchScore (link, G48/G53) already applies, exposed here for
+// drift's own relink-hint mechanism (relinkHintFromChangedSiblingSymbol,
+// relinkHintFromOmittedSymbol), which otherwise only required
+// SymbolRelevance > 0: true on any shared word at all, however
+// generic.
+func SymbolRelevanceSpecific(ix *Index, sym Symbol, text string) bool {
+	want := wantWords([]string{text})
+	for _, w := range sym.tokens {
+		if want[w] && ix.idf[w] > symbolRelevanceMinWordIDF {
+			return true
+		}
+	}
+	return false
+}
+
 // IDF returns ix's own idf weight (case-insensitive) for a single
 // word -- the same per-word rarity weight scoreSymbol/SymbolRelevance
 // already sum across a whole symbol's words, exposed per-word for a

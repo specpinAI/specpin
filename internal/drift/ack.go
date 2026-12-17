@@ -118,7 +118,7 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 	var changes []store.FingerprintChange
 	anyChanged := false
 	for i, ref := range item.Symbols {
-		sr := checkSymbol(ref, ix)
+		sr := checkSymbol(ref, ix, linkedDirectly)
 		oldFPs = append(oldFPs, ref.Fingerprint)
 		switch sr.State {
 		case SymMissing:
@@ -176,6 +176,16 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 				// recomputed against wherever the symbol is now.
 				if fp, err := ix.FingerprintInitOverrides(sr.ID); err == nil {
 					newRef.InitFingerprint = fp
+				}
+			}
+			if newRef.SubStmts != nil || newRef.SubField != "" {
+				// Same reasoning as SubStmts/SubField above (G55):
+				// refresh the whole function's own current statement
+				// count too, so acking does not immediately read as
+				// "new code outside the anchor" against a count that
+				// was never updated.
+				if n, err := ix.TopLevelCallStatementCount(sr.ID); err == nil {
+					newRef.AnchorStmtCount = n
 				}
 			}
 			if refs, err := referencedSymbolsFor(ix, sr.ID, newRef.SubField, newRef.SubStmts, linkedDirectly); err == nil && len(refs) > 0 {

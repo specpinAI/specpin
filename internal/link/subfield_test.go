@@ -506,3 +506,68 @@ func TestFillAutoNarrowsSubFieldByQuotedValue(t *testing.T) {
 		t.Fatalf("want auto-narrowed to SecureJSONPrefix by its own quoted value, got SubField %q", got.SubField)
 	}
 }
+
+// rawPathFixtureG53 builds an index mimicking the real gin case
+// behind the FR-5 regression (G53, HARDER7): UseRawPath and
+// UnescapePathValues both score an identical 2/3 ratio against the
+// same requirement under whole-word matching ("raw"/"path" vs.
+// "unescape"/"path") -- a genuine ratio tie, resolved only by the
+// SUM of each match's own idf. "raw" is padded common (two other
+// symbols' own doc comments mention it, lowering its idf to the
+// floor) while "unescape" stays rare, so UnescapePathValues' own
+// idf-sum comes out higher, matching gin's own real numbers.
+func rawPathFixtureG53(t *testing.T) *codeindex.Index {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"type Engine struct {\n" +
+			"\tUseRawPath bool\n" +
+			"\tUnescapePathValues bool\n" +
+			"}\n\n" +
+			"// rawInput handles a raw byte buffer.\n" +
+			"func rawInput() {}\n\n" +
+			"// rawOutput writes a raw byte buffer too.\n" +
+			"func rawOutput() {}\n\n" +
+			"func New() *Engine {\n" +
+			"\treturn &Engine{\n" +
+			"\t\tUseRawPath:         false,\n" +
+			"\t\tUnescapePathValues: true,\n" +
+			"\t}\n}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ix
+}
+
+// TestFillBreaksAPartialRatioTieByIDFSum is the real gin case (G53,
+// FR-5, HARDER7): UseRawPath and UnescapePathValues both score 2/3
+// under whole-word matching -- a genuine partial-ratio tie that only
+// the SUM of each match's own idf resolves, in favor of
+// UnescapePathValues ("unescape" is rarer than the padded-common
+// "raw").
+func TestFillBreaksAPartialRatioTieByIDFSum(t *testing.T) {
+	ix := rawPathFixtureG53(t)
+	items := []store.LinkItem{
+		{Req: "FR-5", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.New", Role: store.Implements, SubStmts: &[2]int{1, 1}},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "FR-5", Kind: "outcome", Text: "By default, a raw path is unescaped before matching routes.", Quote: "By default, a raw path is unescaped before matching routes."},
+	}
+	filled, _ := Fill(items, reqs, ix)
+	got := filled[0].Symbols[0]
+	if got.SubField != "UnescapePathValues" {
+		t.Fatalf("want the partial-ratio tie broken toward UnescapePathValues (higher idf-sum), got SubField %q", got.SubField)
+	}
+}

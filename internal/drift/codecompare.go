@@ -58,6 +58,17 @@ func BuildCodeComparison(st *store.Store, root, slug, reqID string) (*CodeCompar
 	if !ok {
 		return nil, fmt.Errorf("%s's approved link set has no requirement %q", slug, reqID)
 	}
+	// Built from the WHOLE doc's own approved link set (items already
+	// has every requirement, not just reqID's own), the same G54
+	// exclusion checkDoc/Ack already build.
+	linkedDirectly := map[string]bool{}
+	for _, it := range items {
+		for _, s := range it.Symbols {
+			if s.Role == store.Implements {
+				linkedDirectly[s.ID] = true
+			}
+		}
+	}
 
 	if ls.Commit == "" {
 		return nil, fmt.Errorf("%s's link set has no commit to compare against (it was approved with --dirty on a repo with no history)", slug)
@@ -83,7 +94,7 @@ func BuildCodeComparison(st *store.Store, root, slug, reqID string) (*CodeCompar
 			oldParts = append(oldParts, src)
 		}
 
-		sr := checkSymbol(ref, ix)
+		sr := checkSymbol(ref, ix, linkedDirectly)
 		if sr.State == SymMissing {
 			continue
 		}

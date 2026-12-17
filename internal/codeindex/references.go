@@ -69,6 +69,25 @@ func (ix *Index) ReferencedSymbolsFiltered(symbolID string, exclude map[string]b
 	return ix.referencedSymbolsCore(symbolID, exclude)
 }
 
+// DirectReferences returns ONLY symbolID's own depth-1 references
+// (referencedSymbolsIn's own raw result) -- no depth-2 extension, no
+// FuncArgReferences. For a caller (drift's own check-time bridge
+// exclusion, G54) that needs to know which of a bridge's OWN
+// references would already be covered by whoever directly implements
+// that bridge, without pulling in that bridge's own depth-2 (which
+// would over-reach past what the bridge's own owner actually tracks).
+func (ix *Index) DirectReferences(symbolID string) ([]Symbol, error) {
+	sym, ok := ix.byID[symbolID]
+	if !ok {
+		return nil, fmt.Errorf("no such symbol: %q", symbolID)
+	}
+	_, f, fd, err := ix.parseSymbolFuncDecl(symbolID)
+	if err != nil {
+		return nil, err
+	}
+	return ix.referencedSymbolsIn(sym, symbolID, fd.Body, importedPackageNames(f)), nil
+}
+
 func (ix *Index) referencedSymbolsCore(symbolID string, exclude map[string]bool) ([]Symbol, error) {
 	sym, ok := ix.byID[symbolID]
 	if !ok {

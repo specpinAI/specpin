@@ -43,26 +43,39 @@ func (ix *Index) StatementCallNames(symbolID string) (map[string]int, error) {
 	return names, nil
 }
 
-// namesIn returns every name relevant to stmt's own call -- a bare
-// `Name(...)` or `recv.Name(...)` as the whole statement, as a
-// function's return value, or as a plain assignment's right-hand
-// side -- plus, for each of that call's own arguments, a nested
-// call's own bare callee name or a bare identifier argument's own
-// name. nil for anything else (not a call at all).
-func namesIn(stmt ast.Stmt) []string {
-	var call *ast.CallExpr
+// callIn returns stmt's own call -- a bare `Name(...)` or
+// `recv.Name(...)` as the whole statement, as a function's return
+// value, or as a plain assignment's right-hand side -- nil for
+// anything else (not a call at all). Shared by namesIn (which also
+// digs into the call's own arguments) and TopLevelCallStatementCount's
+// own "is this a call at all" check (G55), so both agree on exactly
+// the same shape.
+func callIn(stmt ast.Stmt) *ast.CallExpr {
 	switch s := stmt.(type) {
 	case *ast.ExprStmt:
-		call, _ = s.X.(*ast.CallExpr)
+		call, _ := s.X.(*ast.CallExpr)
+		return call
 	case *ast.ReturnStmt:
 		if len(s.Results) == 1 {
-			call, _ = s.Results[0].(*ast.CallExpr)
+			call, _ := s.Results[0].(*ast.CallExpr)
+			return call
 		}
 	case *ast.AssignStmt:
 		if len(s.Rhs) == 1 {
-			call, _ = s.Rhs[0].(*ast.CallExpr)
+			call, _ := s.Rhs[0].(*ast.CallExpr)
+			return call
 		}
 	}
+	return nil
+}
+
+// namesIn returns every name relevant to stmt's own call (callIn) --
+// its own bare callee name, plus, for each of that call's own
+// arguments, a nested call's own bare callee name or a bare
+// identifier argument's own name. nil for anything else (not a call
+// at all).
+func namesIn(stmt ast.Stmt) []string {
+	call := callIn(stmt)
 	if call == nil {
 		return nil
 	}

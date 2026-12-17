@@ -187,6 +187,29 @@ method) is not rejected: it is simply dropped, falling back to linking
 the whole symbol, so one bad range on one symbol never costs the rest
 of a reply.
 
+(G55) Whenever `sub_stmts` or `sub_field` resolves, `anchor_stmt_count`
+also records the WHOLE symbol's own top-level call-statement count
+(`codeindex.Index.TopLevelCallStatementCount`) at fill/ack time -- 0
+when neither resolves, or for a link set from before this field
+existed; both read as "not tracked," never as "zero statements," so
+an old link set degrades to its prior (whole-symbol) behavior rather
+than falsely reporting new code on its first check after upgrading.
+Lets `specpin verify` notice a brand-new top-level statement added to
+the symbol's own body OUTSIDE the narrowed anchor: once a whole-symbol
+link auto-narrows to one statement (gin's own `Default`, narrowed to
+its `Use(Logger(), Recovery())` line), the narrowed statement itself
+never changing left a later, unrelated statement added anywhere else
+in the same function (an unrequested admin route wired in afterward)
+completely unwatched, since nothing outside the narrowed anchor was
+being compared at all. Counts only CALL-shaped statements (an
+`ExprStmt`, `ReturnStmt` or `AssignStmt` whose own right side is a
+call), excluding a plain field-override assignment regardless of its
+own right side -- a bare statement count was tried first and rejected:
+splitting one statement into several (`return &Engine{...}` into
+`engine := &Engine{...}; engine.Field = x; return engine`) raised the
+count even though nothing about the function actually changed, a real
+false positive on an otherwise benign refactor.
+
 `sub_field` is optional too, also only meaningful on a `func` or
 `method` symbol, and narrows the link to one named field of a struct
 literal anywhere in the symbol's own body -- matched by its exact key,
@@ -562,6 +585,19 @@ reference's own current location, not the unchanged linked symbol's --
 blaming the linked symbol's own lines here would show stale, unrelated
 history.
 
+(G55) A symbol's `new_code_outside_anchor` is `true` when its own
+`sub_stmts`/`sub_field` anchor is itself unchanged, but the WHOLE
+function now has MORE top-level call statements
+(`codeindex.Index.TopLevelCallStatementCount`) than its stored
+`anchor_stmt_count` recorded -- see `anchor_stmt_count`'s own doc
+comment above for the real gin case this closes (an admin route wired
+into `Default` after its already-narrowed `Use(...)` line). Set only
+when it is the actual reason `state` reports `changed`, the same rule
+`changed_refs` already follows; a DECREASE in statement count (code
+removed elsewhere) is not itself new, unreviewed behavior, so only an
+increase counts. Never set when `anchor_stmt_count` was never tracked
+(0 -- no anchor at all, or a link set from before this field existed).
+
 A symbol's `override_lines`, when present, names every extra
 location -- beyond its own `lines`/`sub_lines` -- that its own
 fingerprint folds in: a later plain reassignment to a field it sets
@@ -597,7 +633,23 @@ call chain, say -- is still included once in `NewCode`, labeled
 `(unchanged, shown for context -- part of the call chain)`, rather
 than silently dropped from both sides: before this, the agent saw the
 linked symbol's own code and whatever actually changed two calls
-below it, but never the connective call in between. An override
+below it, but never the connective call in between.
+
+(G56) This "context" inclusion is bounded three ways, found necessary
+by a real field-testing round that watched the prompt grow without
+limit on a symbol with many references: (1) only a reference that
+itself directly leads to something that actually changed qualifies --
+`onPathToChange` checks the candidate's own direct references for a
+`changed_refs` entry, so an unrelated, unchanged reference that leads
+nowhere (a logging helper called alongside the real call chain) is
+dropped, not shown as if it were connective tissue; (2) a reference
+living in a `_test.go` file is never shown at all, as context or as a
+newly-referenced symbol -- never real production behavior, so never
+real signal for judging drift; (3) at most `maxContextBlocks` (3) such
+context blocks are added across one explanation's whole prompt --
+when more would qualify, the excess is noted
+(`// (N further unchanged reference(s) omitted for brevity)`), not
+silently dropped. An override
 statement (`FieldOverrideSource`/`RangeOverrideSource`/
 `InitOverrideSource`'s own source -- a bare `x.field = value` line,
 not a whole function body) is labeled with its own symbol ID too
@@ -656,9 +708,10 @@ the link as made and can go stale the moment the code changes again.
 
 `relink_hint` is `true` only for a `not_implemented` requirement, when
 either (a) a sibling requirement's own linked symbol, in a file that
-changed since the doc's link set was approved, shares a real word
-(idf-weighted, `codeindex.SymbolRelevance`) with this requirement's
-own text, or (b) a new, uncovered symbol (`omitted`, same doc) does.
+changed since the doc's link set was approved, shares a real,
+SPECIFIC word (idf-weighted, `codeindex.SymbolRelevanceSpecific`) with
+this requirement's own text, or (b) a new, uncovered symbol
+(`omitted`, same doc) does.
 A `not_implemented` requirement has no symbols of its own to notice
 drift with (that is the whole reason it needs a human to relink it in
 the first place), so nothing flags it on its own the moment the gap
@@ -677,6 +730,16 @@ not_implemented requirement -- a real field test found this fired on
 and (b) did not exist at all, so a gap closed entirely by brand-new
 code nothing had ever linked to (an `init()` rewriting a 404 body)
 got no hint whatsoever.
+
+(G57) `SymbolRelevanceSpecific` tightened "shares a word" (the bare
+`SymbolRelevance > 0` both (a) and (b) used before) to "shares a
+SPECIFIC word" -- the same idf-floor specificity bar `link`'s own
+name-matching (`nameMatchMinWordIDF`, G48) already applies: a shared
+word sitting AT idf's own mathematical floor (meaning it appears in
+at least half of every symbol in the repository) carries almost no
+information that this particular symbol is actually relevant. A real
+field-testing miss (gin round 7): the hint fired on any single shared
+word at all, however generic.
 
 A doc's `blame_unavailable`, when present, means its approved link
 set's commit is not reachable in this repository's history at all --
@@ -721,18 +784,33 @@ text changed.
 
 `partial` and `not_implemented` count toward `NeedsAttention` (a
 non-zero `specpin verify` exit code, and a blocking pre-push hook)
-exactly like `changed`/`moved`/`missing`/`stale` do: both are a
-linking agent's own on-record admission of a gap, not a clean match.
-An earlier version checked a `partial` link exactly like
-`implemented` (so an unchanged partial symbol silently read as `ok`)
-and folded `not_implemented` into `unlinked` -- both let a known,
-approved gap pass `verify` clean indefinitely, as long as nobody
-touched that code again. Found by running this against a real repo,
-not by a unit test.
+exactly like `changed`/`missing`/`stale` do: both are a linking
+agent's own on-record admission of a gap, not a clean match. An
+earlier version checked a `partial` link exactly like `implemented`
+(so an unchanged partial symbol silently read as `ok`) and folded
+`not_implemented` into `unlinked` -- both let a known, approved gap
+pass `verify` clean indefinitely, as long as nobody touched that code
+again. Found by running this against a real repo, not by a unit test.
+
+(G58) `moved` does NOT count toward `NeedsAttention`, unlike every
+other non-`ok` state: `checkSymbol` only ever reports `moved` when
+the current body's own fingerprint already equals the ref's own
+baseline one exactly (a pure rename, or a rename behind a thin
+wrapper), so by construction it is never a behavior change -- a
+non-zero exit code (and a blocking pre-push hook) over it is noise a
+person can do nothing about beyond acking the rename. Still fully
+reported (`summary.moved`, each requirement's own `state`) for
+traceability; only whether it trips `NeedsAttention` changes. It
+still counts toward `Summary.DriftOnly` below -- a rename genuinely
+did happen since linking, which is the narrower question `DriftOnly`
+answers; `NeedsAttention` answers "is this worth a non-zero exit
+code," which a behavior-identical rename is not.
 
 `specpin verify --fail-on changed` (G45) exits non-zero only for
 `Summary.DriftOnly`'s own narrower bar: `changed`/`moved`/`missing`/
-`stale`/omitted, never a bare `partial` or `not_implemented` with
+`stale`/omitted (unlike `NeedsAttention`, `DriftOnly` still counts
+`moved` -- see G58 above), never a bare `partial` or `not_implemented`
+with
 nothing new since linking. A real field-testing find: a baseline that
 already carries a partial or not_implemented requirement (common --
 most repos have a few) otherwise makes the default `NeedsAttention`

@@ -109,6 +109,69 @@ func (ix *Index) SubRangeLines(symbolID string, stmtStart, stmtEnd int) ([2]int,
 	return [2]int{fset.Position(stmts[0].Pos()).Line, fset.Position(stmts[len(stmts)-1].End()).Line}, nil
 }
 
+// TopLevelCallStatementCount returns the current number of symbolID's
+// own top-level statements that are themselves a call (callIn's own
+// shape: a bare `Name(...)` or `recv.Name(...)`, as the whole
+// statement, a return value, or a plain assignment's right-hand
+// side) -- deliberately NOT a count of every top-level statement.
+// Two exclusions, both needed to avoid a known-safe refactor reading
+// as brand-new code:
+//
+//   - a plain, non-call statement (a composite-literal assignment, a
+//     bare-identifier return, a local var declaration) never counts
+//     at all -- only a CALL represents new, potentially meaningful
+//     behavior the way gin's own H10 (an admin route wired in via a
+//     new method call) does; counting every statement meant that
+//     splitting one existing statement into several equivalent ones
+//     (a `return &Engine{...}` refactored into `engine := &Engine{...};
+//     return engine`) looked like new code purely from the split.
+//   - a plain field-override assignment ("x.field = value"), even
+//     one whose own right-hand side happens to be a call, never
+//     counts either: that shape is already its own separately-
+//     tracked category (fieldOverrideAssigns, the same one
+//     FingerprintField/FingerprintRange already fold into their own
+//     effective-value comparison for whichever field a ref actually
+//     names) -- a field refactored out of its struct literal into a
+//     plain assignment, same effective value, must not look like new
+//     code just because moving it added a statement.
+//
+// For a caller (link's own whole-symbol auto-narrow, G55) that needs
+// to notice a brand-new CALL added OUTSIDE a narrowed sub_stmts
+// anchor later: gin's own Default, narrowed to its own Use(...)
+// line, never watched a new admin-route statement wired in
+// afterward, since nothing outside the narrowed range was being
+// compared at all.
+func (ix *Index) TopLevelCallStatementCount(symbolID string) (int, error) {
+	_, _, fd, err := ix.parseSymbolFuncDecl(symbolID)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, stmt := range fd.Body.List {
+		if callIn(stmt) != nil && !isFieldOverrideAssign(stmt) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// isFieldOverrideAssign reports whether stmt is a plain "x.field =
+// value" assignment to ANY field name -- fieldOverrideAssigns' own
+// shape, generalized here (no single field name to match against)
+// for TopLevelCallStatementCount's own exception above.
+func isFieldOverrideAssign(stmt ast.Stmt) bool {
+	as, ok := stmt.(*ast.AssignStmt)
+	if !ok {
+		return false
+	}
+	for _, lhs := range as.Lhs {
+		if _, ok := lhs.(*ast.SelectorExpr); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // RangeOverrideSource returns the exact current source text of every
 // later plain assignment FingerprintRange folds in -- every field
 // stmts itself sets (fieldNamesSetIn), overridden anywhere else in fd

@@ -381,3 +381,51 @@ func TestLiteralFieldStatementErrorsWhenTwoStatementsQualify(t *testing.T) {
 		t.Fatal("want an error: two statements each set a struct-literal field")
 	}
 }
+
+// TestTopLevelCallStatementCountCountsOnlyCallStatements is G55's own
+// direct check: a plain, non-call statement (an if/for block, an
+// increment, a bare-identifier return, a composite-literal
+// assignment) never counts at all -- only a top-level CALL does.
+func TestTopLevelCallStatementCountCountsOnlyCallStatements(t *testing.T) {
+	ix, _ := buildOne(t, "package x\n\n"+
+		"func logIt() {}\n\n"+
+		"func F(n int) int {\n"+
+		"\tif n > 0 {\n"+ // a plain if, never counts on its own
+		"\t\treturn n\n"+
+		"\t}\n"+
+		"\tn++\n"+ // a plain increment, never counts
+		"\tlogIt()\n"+ // a real call: counts
+		"\treturn n\n"+ // a bare-identifier return, never counts
+		"}\n", "x.F")
+	n, err := ix.TopLevelCallStatementCount("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("want 1 (only logIt()), got %d", n)
+	}
+}
+
+// TestTopLevelCallStatementCountExcludesFieldOverrideAssignments is
+// the real gin case (X7) G55 must not regress: a field refactored out
+// of its struct literal into a plain assignment, same effective
+// value, must not read as new code just because moving it added a
+// statement -- a field-override assignment never counts, even if its
+// own right-hand side happens to be a call.
+func TestTopLevelCallStatementCountExcludesFieldOverrideAssignments(t *testing.T) {
+	ix, _ := buildOne(t, "package x\n\n"+
+		"type Engine struct{ Timeout int }\n\n"+
+		"func defaultTimeout() int { return 5 }\n\n"+
+		"func New() *Engine {\n"+
+		"\tengine := &Engine{}\n"+
+		"\tengine.Timeout = defaultTimeout()\n"+ // a field override, even though its RHS is a call
+		"\treturn engine\n"+
+		"}\n", "x.New")
+	n, err := ix.TopLevelCallStatementCount("x.New")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("want 0 (the field-override assignment never counts, regardless of its own right-hand side), got %d", n)
+	}
+}

@@ -15,6 +15,13 @@ import (
 // will ever make, regardless of what parallel is passed (D10).
 const MaxExplainParallel = 4
 
+// maxContextBlocks is the most unchanged "connective tissue" reference
+// blocks buildExplainInput will ever add to one explanation's prompt
+// (G56) -- a small number on purpose: context is there to make the
+// actual change comprehensible, not to exhaustively document every
+// known, unchanged reference a linked symbol happens to have.
+const maxContextBlocks = 3
+
 // ExplainReport fills in Explanation for every changed or moved
 // requirement in rep, comparing each symbol's code at its doc's
 // approved link set commit against the current code at root. progress,
@@ -186,6 +193,15 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 	for _, ref := range item.Symbols {
 		refsByID[ref.ID] = ref
 	}
+	// contextShown/contextOmitted cap maxContextBlocks (G56): an
+	// unchanged "connective tissue" reference is only real context, not
+	// bounded in count by anything else here, and a symbol with a long
+	// reference chain could otherwise grow the prompt without limit --
+	// a real field-testing find (gin round 7). Scoped to the whole call,
+	// not per-symbol, since the growth is across req.Symbols as a
+	// whole.
+	contextShown := 0
+	contextOmitted := 0
 	// seenCommits dedupes subjects by SHA, not by text: two linked
 	// symbols changed in the very same commit otherwise contributed
 	// the identical subject line twice (a real field-testing find --
@@ -315,22 +331,37 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 		// catches").
 		if cur, err := referencedSymbolsFor(ix, sr.ID, origRef.SubField, origRef.SubStmts, linkedDirectly); err == nil {
 			for _, c := range cur {
-				if c.ID == sr.ID || renderedRefIDs[c.ID] {
-					continue // already fully shown above, old and new
+				if c.ID == sr.ID || renderedRefIDs[c.ID] || c.IsTest {
+					// A _test.go symbol is never real production
+					// behavior -- a real field-testing find (gin
+					// round 7): a table-driven test helper reachable
+					// from a linked symbol showed up as "context" or
+					// "a newly referenced symbol," noise an agent has
+					// no use judging drift against.
+					continue
 				}
 				if _, known := origRef.RefFingerprints[c.ID]; known {
 					// Known at link/ack time but not itself in
-					// ChangedRefs: unchanged text, but still real
-					// context for the call chain between sr and
-					// whatever reference actually changed -- a real
-					// field-testing miss (H2b/G47): the middle
-					// function in a two-step call chain was silently
-					// dropped from BOTH OldCode and NewCode, visible
-					// nowhere, even though it is exactly the
-					// connective tissue that makes the actual change
-					// comprehensible. Shown once, current side only
-					// (unchanged means old and new are identical, so
-					// a second copy adds nothing).
+					// ChangedRefs: unchanged text. Only real context
+					// for the call chain if it actually sits ON that
+					// chain -- it itself directly references
+					// something that changed (onPathToChange) -- a
+					// real field-testing find (gin round 7): showing
+					// EVERY known-but-unchanged reference, not just
+					// the ones connecting sr to the actual change,
+					// grew the prompt without bound on a symbol with
+					// many unrelated references. The two-step-chain
+					// case this still must catch (H2b/G47, the middle
+					// function silently dropped) is exactly what
+					// onPathToChange keeps.
+					if !onPathToChange(ix, c.ID, renderedRefIDs) {
+						continue
+					}
+					if contextShown >= maxContextBlocks {
+						contextOmitted++
+						continue
+					}
+					contextShown++
 					if src, err := ix.Source(c.ID); err == nil {
 						newParts = append(newParts, labelContext(c.ID, src))
 					}
@@ -345,6 +376,12 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 				includeValueTypeMethods(ix, c.ID, &newParts, &idents)
 			}
 		}
+	}
+	if contextOmitted > 0 {
+		// Noted, not silently dropped (G56) -- a person reading the
+		// agent's own explanation should be able to tell the context
+		// shown was capped, not exhaustive.
+		newParts = append(newParts, fmt.Sprintf("// (%d further unchanged reference(s) omitted for brevity)", contextOmitted))
 	}
 	// A symbol whose own current value is a composite literal
 	// constructing the same type as another already-included symbol
@@ -371,6 +408,29 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 		Identifiers:    idents,
 	}
 	return in, strings.Join(oldFPs, ","), strings.Join(newFPs, ",")
+}
+
+// onPathToChange reports whether candidateID sits between a linked
+// symbol and something that actually changed: it is itself unchanged
+// (the caller already knows this), but one of its own direct
+// references is in changed -- the exact "middle function in a
+// two-step call chain" shape H2b/G47 found necessary to keep, without
+// also keeping every OTHER unchanged reference that leads nowhere
+// (G56). A lookup failure reads as "not on the path," never as "show
+// it anyway" -- the false-positive-over-false-negative tradeoff this
+// project takes everywhere else: dropping real but unprovable context
+// is far cheaper than growing the prompt without bound.
+func onPathToChange(ix *codeindex.Index, candidateID string, changed map[string]bool) bool {
+	direct, err := ix.DirectReferences(candidateID)
+	if err != nil {
+		return false
+	}
+	for _, d := range direct {
+		if changed[d.ID] {
+			return true
+		}
+	}
+	return false
 }
 
 // includeValueTypeMethods appends, to parts and idents, the source of

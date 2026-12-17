@@ -256,9 +256,12 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 					// literal) needed this second path entirely, since
 					// New makes no call worth narrowing by at all.
 					if req, ok := reqByID[item.Req]; ok {
-						if names, err := ix.StatementCallNames(s.ID); err == nil && len(names) > 1 {
-							if pos, ok := bestMatchingStatement(ix, names, req.Text+" "+req.Quote); ok {
-								s.SubStmts = &[2]int{pos, pos}
+						if names, err := ix.StatementCallNames(s.ID); err == nil {
+							names = dropOwnNameOnlyCandidates(ix, s.ID, names)
+							if len(names) > 1 {
+								if pos, ok := bestMatchingStatement(ix, names, req.Text+" "+req.Quote); ok {
+									s.SubStmts = &[2]int{pos, pos}
+								}
 							}
 						}
 						if s.SubStmts == nil {
@@ -328,6 +331,22 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 					// never worth a note.
 					if fp, err := ix.FingerprintInitOverrides(s.ID); err == nil {
 						ref.InitFingerprint = fp
+					}
+				}
+				if ref.SubStmts != nil || ref.SubField != "" {
+					// Recorded whenever EITHER narrower anchor resolved
+					// (G55): a brand-new top-level statement added
+					// anywhere else in the same function later -- gin's
+					// own H10, an admin route wired into Default() after
+					// its own narrowed Use(...) line -- would otherwise
+					// go completely unwatched once a whole-symbol link
+					// narrows to just one statement or field. Errors
+					// (should not happen; SubStmts/SubField already
+					// resolved against the same symbol just above) leave
+					// it at its zero value, read as "not tracked," never
+					// a false "0 statements."
+					if n, err := ix.TopLevelCallStatementCount(s.ID); err == nil {
+						ref.AnchorStmtCount = n
 					}
 				}
 			}
@@ -438,40 +457,116 @@ const nameMatchMinRatio = 2.0 / 3.0
 // word happens to be common to both sides.
 const nameMatchMinWordIDF = 1
 
+// nameMatchMinWordLen is the shortest word nameMatchScore will ever
+// count as one of a candidate's own words at all -- skipped the same
+// way a stopword is, not merely disqualified from the idf check. A
+// receiver or parameter name (gin's own `c *Context`, `w
+// http.ResponseWriter`) is one or two letters, carries no real
+// signal, and is all but guaranteed to appear SOMEWHERE in ordinary
+// English prose by pure coincidence -- a real field-testing miss
+// (G53): G48's own idf floor did not stop "c" or "w," since a short,
+// rare-in-the-corpus receiver name can still score an artificially
+// high idf despite matching almost any text.
+const nameMatchMinWordLen = 3
+
+// wordPrefixMinLen is the shortest word that may ALSO match as the
+// START of a longer word in the requirement's own text, not only as
+// a whole word on its own -- "unescape" inside "unescaped," since a
+// requirement's prose is ordinarily inflected where an identifier's
+// own word is not. Below this length, only an exact whole-word match
+// counts: a short prefix ("use" inside "used," "raw" inside
+// "drawn") is far likelier to start some unrelated word by
+// coincidence, the same risk nameMatchMinWordLen guards against
+// entirely for anything shorter still.
+const wordPrefixMinLen = 4
+
+// textWords splits text into its own whole words (letters and
+// digits only, case-folded) -- nameMatchScore's own view of what
+// "appears in the text" means. Replaces a naive substring search
+// (G53): `strings.Contains(lower, "c")` matches almost any English
+// sentence ("matches," "accepts," "code"...) regardless of word
+// boundaries, which is exactly how a bare receiver name like "c"
+// used to satisfy the word-count ratio on its own one-word candidate
+// names.
+func textWords(text string) []string {
+	var words []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, strings.ToLower(string(cur)))
+			cur = nil
+		}
+	}
+	for _, r := range text {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			cur = append(cur, r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return words
+}
+
+// wordMatchesText reports whether w appears in words as a whole
+// word, or, when w is at least wordPrefixMinLen long, as the START
+// of a longer one.
+func wordMatchesText(w string, words []string) bool {
+	for _, t := range words {
+		if t == w {
+			return true
+		}
+		if len(w) >= wordPrefixMinLen && strings.HasPrefix(t, w) {
+			return true
+		}
+	}
+	return false
+}
+
 // nameMatchScore scores name against text the way bestMatchingName's
-// own loop does -- the share of name's own non-stopword camelCase
-// words present somewhere in text, case-insensitive -- and reports
-// whether name qualifies at all: ratio at least nameMatchMinRatio,
-// and at least one matched word clearing nameMatchMinWordIDF (G48).
-// ok=false means ratio is meaningless and must not be compared.
-// Shared by bestMatchingName (unique-NAME winner) and
+// own loop does -- the share of name's own non-stopword, non-too-
+// short camelCase words present (as a whole word, or a long-enough
+// prefix) somewhere in text -- and reports whether name qualifies at
+// all: ratio at least nameMatchMinRatio, and at least one matched
+// word clearing nameMatchMinWordIDF (G48). ok=false means ratio and
+// idfSum are both meaningless and must not be compared. idfSum, the
+// summed idf of every MATCHED word, is a second-order tie-break
+// (G53) for callers comparing two candidates with the identical
+// ratio: gin's own `UseRawPath` and `UnescapePathValues` both score
+// 2/3 against a real FR-5-shaped requirement ("raw"/"path" vs.
+// "unescape"/"path"), a genuine ratio tie that the SUM of each
+// match's own specificity still resolves in favor of the more
+// specific one ("unescape" is far rarer than "raw" across a typical
+// repository). Shared by bestMatchingName (unique-NAME winner) and
 // bestMatchingStatement (unique-POSITION winner, G49) so both apply
 // the exact same per-name rule without duplicating it.
-func nameMatchScore(ix *codeindex.Index, name, text string) (ratio float64, ok bool) {
-	lower := strings.ToLower(text)
+func nameMatchScore(ix *codeindex.Index, name, text string) (ratio float64, idfSum int, ok bool) {
+	textTokens := textWords(text)
 	words := splitCamelWords(name)
 	total, matched := 0, 0
 	specific := false
 	for _, w := range words {
-		if nameMatchStopwords[w] {
+		if nameMatchStopwords[w] || len(w) < nameMatchMinWordLen {
 			continue
 		}
 		total++
-		if strings.Contains(lower, w) {
+		if wordMatchesText(w, textTokens) {
 			matched++
-			if ix.IDF(w) > nameMatchMinWordIDF {
+			wIDF := ix.IDF(w)
+			idfSum += wIDF
+			if wIDF > nameMatchMinWordIDF {
 				specific = true
 			}
 		}
 	}
 	if total == 0 || !specific {
-		return 0, false
+		return 0, 0, false
 	}
 	ratio = float64(matched) / float64(total)
 	if ratio < nameMatchMinRatio {
-		return 0, false
+		return 0, 0, false
 	}
-	return ratio, true
+	return ratio, idfSum, true
 }
 
 // bestMatchingName returns the name in names whose own camelCase
@@ -479,25 +574,40 @@ func nameMatchScore(ix *codeindex.Index, name, text string) (ratio float64, ok b
 // appearing somewhere in text, case-insensitive -- but only when that
 // share is at least nameMatchMinRatio, at least one matched word
 // clears nameMatchMinWordIDF (ix, G48), and the share is strictly
-// higher than every other candidate's own share. A name with no
-// non-stopword words at all, or whose only matched words are all at
-// idf's own floor, never qualifies. Ties for the top share, or
-// nothing clearing the minimum, both report ok=false: narrowing to
-// the wrong name (a struct field) would silently stop tracking the
-// real one, a false negative, so this only ever acts when there is
-// one unambiguous answer, never a guess among several.
+// higher than every other candidate's own share, OR (G53) ties with
+// another candidate's own share, NEITHER side a full (every-word,
+// ratio 1.0) match, but has a strictly higher SUM of matched words'
+// own idf -- "UseRawPath" and "UnescapePathValues" can both score
+// 2/3 against the same requirement, a genuine PARTIAL-match ratio
+// tie real field-testing found, resolved in favor of whichever match
+// is made of rarer, more specific words overall. A ratio-1.0 tie
+// (two candidates BOTH fully named by the text) is never broken by
+// idf-sum: a requirement genuinely, completely naming two different
+// fields in the same breath -- "trailing-slash redirect AND client
+// IP forwarded both default on" -- is a real dual-concern case, not
+// a coincidental partial overlap idf can resolve; picking one over
+// the other there would stop watching whichever one it did not pick.
+// A name with no non-stopword words at all, or whose only matched
+// words are all at idf's own floor, never qualifies. Nothing clearing
+// the minimum, or a tie neither rule above resolves, reports
+// ok=false: narrowing to the wrong name (a struct field) would
+// silently stop tracking the real one, a false negative, so this
+// only ever acts when there is one unambiguous answer, never a guess
+// among several.
 func bestMatchingName(ix *codeindex.Index, names []string, text string) (name string, ok bool) {
-	bestRatio := -1.0
+	bestRatio, bestIDF := -1.0, -1
 	tie := false
 	for _, f := range names {
-		ratio, qualifies := nameMatchScore(ix, f, text)
+		ratio, idfSum, qualifies := nameMatchScore(ix, f, text)
 		if !qualifies {
 			continue
 		}
 		switch {
 		case ratio > bestRatio:
-			bestRatio, name, tie = ratio, f, false
-		case ratio == bestRatio:
+			bestRatio, bestIDF, name, tie = ratio, idfSum, f, false
+		case ratio == bestRatio && ratio < 1.0 && idfSum > bestIDF:
+			bestIDF, name, tie = idfSum, f, false
+		case ratio == bestRatio && (ratio == 1.0 || idfSum == bestIDF):
 			tie = true
 		}
 	}
@@ -523,28 +633,40 @@ func bestMatchingName(ix *codeindex.Index, names []string, text string) (name st
 //
 // Each name is scored the same way bestMatchingName's own loop does
 // (nameMatchScore); a position's own score is the BEST among however
-// many of its own names qualify. The single highest-scoring position
-// wins, as long as it is strictly ahead of every OTHER position's own
-// best score -- two genuinely different statements tying is still
-// never guessed at.
+// many of its own names qualify (ratio first, then idf-sum when
+// neither side is a full ratio-1.0 match, the same G53 tie-break
+// bestMatchingName uses). The single highest-scoring position wins,
+// as long as it is strictly ahead of every OTHER position's own best
+// score -- two genuinely different positions tying is still never
+// guessed at.
 func bestMatchingStatement(ix *codeindex.Index, names map[string]int, text string) (pos int, ok bool) {
-	bestByPos := map[int]float64{}
+	type posScore struct {
+		ratio float64
+		idf   int
+	}
+	bestByPos := map[int]posScore{}
 	for name, p := range names {
-		ratio, qualifies := nameMatchScore(ix, name, text)
+		ratio, idfSum, qualifies := nameMatchScore(ix, name, text)
 		if !qualifies {
 			continue
 		}
-		if ratio > bestByPos[p] {
-			bestByPos[p] = ratio
+		cur, seen := bestByPos[p]
+		switch {
+		case !seen || ratio > cur.ratio:
+			bestByPos[p] = posScore{ratio, idfSum}
+		case ratio == cur.ratio && ratio < 1.0 && idfSum > cur.idf:
+			bestByPos[p] = posScore{ratio, idfSum}
 		}
 	}
-	bestRatio := -1.0
+	bestRatio, bestIDF := -1.0, -1
 	tie := false
-	for p, ratio := range bestByPos {
+	for p, sc := range bestByPos {
 		switch {
-		case ratio > bestRatio:
-			bestRatio, pos, tie = ratio, p, false
-		case ratio == bestRatio:
+		case sc.ratio > bestRatio:
+			bestRatio, bestIDF, pos, tie = sc.ratio, sc.idf, p, false
+		case sc.ratio == bestRatio && sc.ratio < 1.0 && sc.idf > bestIDF:
+			bestIDF, pos, tie = sc.idf, p, false
+		case sc.ratio == bestRatio && (sc.ratio == 1.0 || sc.idf == bestIDF):
 			tie = true
 		}
 	}
@@ -552,6 +674,61 @@ func bestMatchingStatement(ix *codeindex.Index, names map[string]int, text strin
 		return 0, false
 	}
 	return pos, true
+}
+
+// ownNameWords returns symbolID's own enclosing name's camelCase
+// words -- a method's own name AND its receiver type's own name
+// ("Redirect.Render" -> {"redirect","render"}), or a func's own name
+// alone. Resolved via ix.Lookup's own Package field so an import
+// path containing its own dots (a domain name) is stripped exactly,
+// never guessed at by scanning for the first dot in the whole ID.
+func ownNameWords(ix *codeindex.Index, symbolID string) map[string]bool {
+	words := map[string]bool{}
+	sym, ok := ix.Lookup(symbolID)
+	if !ok {
+		return words
+	}
+	tail := strings.TrimPrefix(symbolID, sym.Package+".")
+	for _, part := range strings.Split(tail, ".") {
+		for _, w := range splitCamelWords(part) {
+			words[w] = true
+		}
+	}
+	return words
+}
+
+// isOwnNameOnly reports whether name's own (non-empty) camelCase word
+// set is entirely a subset of own's words.
+func isOwnNameOnly(name string, own map[string]bool) bool {
+	words := splitCamelWords(name)
+	if len(words) == 0 {
+		return false
+	}
+	for _, w := range words {
+		if !own[w] {
+			return false
+		}
+	}
+	return true
+}
+
+// dropOwnNameOnlyCandidates removes every candidate name from names
+// whose own words are made of nothing but the symbol's own enclosing
+// name (G53): a method named Render on a type named Redirect will
+// have "Redirect" appear in nearly every requirement describing it,
+// just by being the type's own name, not because any ONE statement
+// specifically concerns it -- a real field-testing miss (gin's own
+// FR-12, "Redirect accepts only 3xx and 201," narrowed to the wrong
+// statement purely because a candidate call name was "Redirect").
+func dropOwnNameOnlyCandidates(ix *codeindex.Index, symbolID string, names map[string]int) map[string]int {
+	own := ownNameWords(ix, symbolID)
+	out := map[string]int{}
+	for n, pos := range names {
+		if !isOwnNameOnly(n, own) {
+			out[n] = pos
+		}
+	}
+	return out
 }
 
 // fieldValueMatchMinLen is the shortest value bestMatchingFieldByValue

@@ -578,13 +578,20 @@ func TestVerifyGoldenChanged(t *testing.T) {
 	checkGolden(t, "verify_changed", out)
 }
 
+// TestVerifyGoldenMoved also covers G58: a pure rename (or a rename
+// behind a thin wrapper) is, by construction, never a behavior
+// change (checkSymbol only ever reports moved when the current body's
+// own fingerprint already matches the baseline one exactly), so it
+// must not trip the non-zero exit code a real behavior drift does --
+// still visible in the report itself (checkGolden below), just not
+// attention-worthy on its own.
 func TestVerifyGoldenMoved(t *testing.T) {
 	repo := setupVerifiedDoc(t)
 	repo.Write("otp/expiry.go", "package otp\n\nfunc VerifyCode(code string) bool {\n\treturn len(code) == 6\n}\n")
 	repo.Commit("rename Verify to VerifyCode")
 	out, err := runVerify(t)
-	if !errors.Is(err, errNeedsAttention) {
-		t.Fatalf("got %v", err)
+	if err != nil {
+		t.Fatalf("a pure rename should not need attention, got %v", err)
 	}
 	checkGolden(t, "verify_moved", out)
 }

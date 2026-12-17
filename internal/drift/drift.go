@@ -121,6 +121,20 @@ type SymbolReport struct {
 	// since the anchored lines never change when one of these is what
 	// actually drifted.
 	OverrideLines []codeindex.OverrideLocation `json:"override_lines,omitempty"`
+	// NewCodeOutsideAnchor is true when this symbol's own anchor
+	// (SubStmts or SubField) is unchanged, but the WHOLE function now
+	// has MORE top-level statements than it did when this ref was
+	// last filled or acked -- the actual reason State reports
+	// SymChanged, when it is the reason (G55). A real field-testing
+	// miss: once a whole-symbol link auto-narrows to one statement
+	// (gin's own O-1, narrowed to Default's own Use(...) line), a
+	// brand-new statement added anywhere ELSE in the same function
+	// (an unrequested admin route wired in afterward) went completely
+	// unwatched, since nothing outside the narrowed anchor was being
+	// compared at all. Never set when store.SymbolRef.AnchorStmtCount
+	// was never tracked (0, a link set from before this field existed,
+	// or a bare whole-symbol link with no anchor at all).
+	NewCodeOutsideAnchor bool `json:"new_code_outside_anchor,omitempty"`
 }
 
 // ReqReport is one requirement's drift state. Explanation is left nil
@@ -230,18 +244,27 @@ type Summary struct {
 }
 
 // NeedsAttention reports whether anything in s is worth a non-zero
-// exit code: a changed, moved, missing or stale requirement, a
-// partial or not_implemented one -- both of those are a linking
-// agent's own on-record admission that a requirement is not fully
-// carried, which is exactly the kind of thing a non-zero exit (and a
-// blocking pre-push hook) exists to surface, not something a clean
-// `specpin verify` should silently let through -- or an omitted
-// symbol (new code nothing in the whole spec acknowledges). Unlinked
-// and not_applicable requirements do not count -- an unlinked
-// requirement is the normal state of something not yet linked, not a
-// sign that something agreed-upon broke.
+// exit code: a changed, missing or stale requirement, a partial or
+// not_implemented one -- both of those are a linking agent's own
+// on-record admission that a requirement is not fully carried, which
+// is exactly the kind of thing a non-zero exit (and a blocking
+// pre-push hook) exists to surface, not something a clean `specpin
+// verify` should silently let through -- or an omitted symbol (new
+// code nothing in the whole spec acknowledges). Unlinked and
+// not_applicable requirements do not count -- an unlinked requirement
+// is the normal state of something not yet linked, not a sign that
+// something agreed-upon broke. Moved does not count either (G58): it
+// only ever fires when the current body's own fingerprint already
+// matches the ref's own baseline one exactly (checkSymbol, G37/G51) --
+// a pure rename or a rename behind a thin wrapper, by construction
+// never a behavior change -- so flagging it for attention (and
+// failing a pre-push hook over it) is noise a person can do nothing
+// about beyond acking the rename. Still reported in Moved itself and
+// in a requirement's own State, for traceability -- only the
+// attention-worthiness judgment changes, not whether moved code is
+// visible at all.
 func (s Summary) NeedsAttention() bool {
-	return s.Changed+s.Moved+s.Missing+s.Stale+s.Partial+s.NotImplemented+s.Omitted > 0
+	return s.Changed+s.Missing+s.Stale+s.Partial+s.NotImplemented+s.Omitted > 0
 }
 
 // DriftOnly reports whether anything in s represents a change since
@@ -415,12 +438,17 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 
 // relinkHintFromChangedSiblingSymbol reports whether any OTHER
 // requirement's own linked symbol, in a file that changed since this
-// doc's link set was approved, shares a real (idf-weighted) word
-// (codeindex.SymbolRelevance) with reqText -- the narrower replacement
-// (G46) for the old "any linked file in the doc changed" blanket
-// check, which fired the hint on every not_implemented requirement at
-// once regardless of whether the changed code had anything to do with
-// any one of them, 13 of 18 scenarios in a real field test.
+// doc's link set was approved, shares a real, specific (idf-weighted)
+// word (codeindex.SymbolRelevanceSpecific) with reqText -- the
+// narrower replacement (G46) for the old "any linked file in the doc
+// changed" blanket check, which fired the hint on every
+// not_implemented requirement at once regardless of whether the
+// changed code had anything to do with any one of them, 13 of 18
+// scenarios in a real field test. G57 tightened "shares a word" to
+// "shares a SPECIFIC word" (SymbolRelevanceSpecific, not the bare
+// SymbolRelevance > 0 this used before): a real field-testing miss
+// (gin round 7) found the old bar fired on any single shared word at
+// all, however generic.
 func relinkHintFromChangedSiblingSymbol(ix *codeindex.Index, reqText string, siblings []ReqReport, changed map[string]bool) bool {
 	for _, sib := range siblings {
 		for _, sym := range sib.Symbols {
@@ -431,7 +459,7 @@ func relinkHintFromChangedSiblingSymbol(ix *codeindex.Index, reqText string, sib
 			if !ok {
 				continue
 			}
-			if codeindex.SymbolRelevance(ix, cur, reqText) > 0 {
+			if codeindex.SymbolRelevanceSpecific(ix, cur, reqText) {
 				return true
 			}
 		}
@@ -440,19 +468,20 @@ func relinkHintFromChangedSiblingSymbol(ix *codeindex.Index, reqText string, sib
 }
 
 // relinkHintFromOmittedSymbol reports whether any new, uncovered
-// symbol (DocReport.Omitted) shares a real word with reqText -- the
-// other half of a real field-testing miss (G46): a not_implemented
-// requirement's gap closed by brand-new code that nothing links to at
-// all (a new init() rewriting a 404 body) got no hint, since the old
-// check only ever looked at files a sibling requirement had already
-// linked to.
+// symbol (DocReport.Omitted) shares a real, specific word with reqText
+// (G57, see relinkHintFromChangedSiblingSymbol's own doc comment) --
+// the other half of a real field-testing miss (G46): a
+// not_implemented requirement's gap closed by brand-new code that
+// nothing links to at all (a new init() rewriting a 404 body) got no
+// hint, since the old check only ever looked at files a sibling
+// requirement had already linked to.
 func relinkHintFromOmittedSymbol(ix *codeindex.Index, reqText string, omitted []OmittedSymbol) bool {
 	for _, o := range omitted {
 		sym, ok := ix.Lookup(o.ID)
 		if !ok {
 			continue
 		}
-		if codeindex.SymbolRelevance(ix, sym, reqText) > 0 {
+		if codeindex.SymbolRelevanceSpecific(ix, sym, reqText) {
 			return true
 		}
 	}
@@ -672,6 +701,7 @@ func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codein
 	approvedLS := d.ApprovedLinkSet()
 	items := map[string]store.LinkItem{}
 	staleIDs := map[string]bool{}
+	linkedDirectly := map[string]bool{}
 	if approvedLS != nil {
 		dr.LinkSet = approvedLS.K
 		all, err := st.LinkItems(d.Slug, approvedLS.K)
@@ -680,6 +710,17 @@ func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codein
 		}
 		for _, it := range all {
 			items[it.Req] = it
+			// Built from the WHOLE doc's own approved link set, not
+			// one requirement at a time (G54) -- the same bridge-
+			// exclusion set link.Fill/drift.Ack already build, here
+			// immune to how link time happened to batch requirements
+			// across calls (M7's own batching can split two
+			// requirements that should share one exclusion set).
+			for _, s := range it.Symbols {
+				if s.Role == store.Implements {
+					linkedDirectly[s.ID] = true
+				}
+			}
 		}
 		if approvedLS.DocVersion != baseline.N {
 			oldReqs, err := st.Requirements(d.Slug, approvedLS.DocVersion)
@@ -699,7 +740,7 @@ func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codein
 	}
 
 	for _, req := range curReqs {
-		dr.Requirements = append(dr.Requirements, checkRequirement(req, items, staleIDs, ix))
+		dr.Requirements = append(dr.Requirements, checkRequirement(req, items, staleIDs, ix, linkedDirectly))
 	}
 	sort.Slice(dr.Requirements, func(i, j int) bool { return dr.Requirements[i].ID < dr.Requirements[j].ID })
 
@@ -726,7 +767,7 @@ func nonGoalsIn(reqs []store.Requirement) []store.Requirement {
 	return out
 }
 
-func checkRequirement(req store.Requirement, items map[string]store.LinkItem, staleIDs map[string]bool, ix *codeindex.Index) ReqReport {
+func checkRequirement(req store.Requirement, items map[string]store.LinkItem, staleIDs map[string]bool, ix *codeindex.Index, linkedDirectly map[string]bool) ReqReport {
 	rr := ReqReport{ID: req.ID, Text: req.Text, Quote: req.Quote}
 
 	item, hasItem := items[req.ID]
@@ -751,7 +792,7 @@ func checkRequirement(req store.Requirement, items map[string]store.LinkItem, st
 		// that is worse than the gap already on record, and worstReq
 		// picks whichever is actually worse.
 		for _, ref := range item.Symbols {
-			sr := checkSymbol(ref, ix)
+			sr := checkSymbol(ref, ix, linkedDirectly)
 			rr.Symbols = append(rr.Symbols, sr)
 			state = worstReq(state, symToReqState(sr.State))
 		}
@@ -782,7 +823,7 @@ func symToReqState(s SymbolState) ReqState {
 // Otherwise, exactly one symbol elsewhere in the index sharing its
 // fingerprint means it "moved"; more than one is ambiguous, so it
 // counts as missing rather than guessing which one it became.
-func checkSymbol(ref store.SymbolRef, ix *codeindex.Index) SymbolReport {
+func checkSymbol(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly map[string]bool) SymbolReport {
 	if sym, ok := ix.Lookup(ref.ID); ok {
 		state := SymOK
 		switch {
@@ -845,18 +886,32 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index) SymbolReport {
 				state = SymChanged
 			}
 		}
+		newCodeOutsideAnchor := false
+		if state == SymOK && (ref.SubStmts != nil || ref.SubField != "") && ref.AnchorStmtCount > 0 {
+			// Only meaningful for a narrowed ref (G55): a bare
+			// whole-symbol link already watches every statement, and
+			// AnchorStmtCount == 0 means either no anchor at all or a
+			// link set from before this field existed -- "not
+			// tracked," never a false "0 statements." A DECREASE
+			// (code removed elsewhere) is not itself new, unreviewed
+			// behavior, so only an INCREASE counts.
+			if n, err := ix.TopLevelCallStatementCount(ref.ID); err == nil && n > ref.AnchorStmtCount {
+				state = SymChanged
+				newCodeOutsideAnchor = true
+			}
+		}
 		var changedRefs []string
 		if state == SymOK {
 			// Only worth checking when nothing else already explains
 			// drift: if the symbol's own text (or its sub-range) already
 			// changed, that is reported already, and checking references
 			// too would be redundant.
-			changedRefs = changedReferences(ref, ix)
+			changedRefs = changedReferences(ref, ix, linkedDirectly)
 			if len(changedRefs) > 0 {
 				state = SymChanged
 			}
 		}
-		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, SubLines: currentSubLines(ref, ref.ID, ix), ChangedRefs: changedRefs, OverrideLines: currentOverrideLocations(ref, ref.ID, ix)}
+		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, SubLines: currentSubLines(ref, ref.ID, ix), ChangedRefs: changedRefs, OverrideLines: currentOverrideLocations(ref, ref.ID, ix), NewCodeOutsideAnchor: newCodeOutsideAnchor}
 	}
 	if matches := ix.ByFingerprint(ref.Fingerprint); len(matches) == 1 {
 		m := matches[0]
@@ -911,9 +966,37 @@ func parseErrorFor(file string, ix *codeindex.Index) string {
 //     own effective behavior is unchanged. A real field-testing find:
 //     a renamed callee, no behavior change at all, still flagged
 //     every caller that had referenced it by its old name.
-func changedReferences(ref store.SymbolRef, ix *codeindex.Index) []string {
+//
+// linkedDirectly is every symbol some requirement in the same doc's
+// approved link set directly implements (role store.Implements).
+// changedReferences uses it to re-derive, fresh against the CURRENT
+// call graph (shieldedThroughOwnedBridge below), which of ref's own
+// RefFingerprints entries are reached ONLY through a bridge some
+// OTHER requirement owns directly -- that requirement will report
+// the change on its own (its own direct fingerprint mismatch, or
+// this same exclusion applying one hop closer for ITS own
+// references), so flagging it again here would be a duplicate, not
+// new information. A real field-testing miss (G54): M7's own
+// batching can split two requirements that should share one
+// exclusion set into different link batches, so G39's own per-batch
+// bridge exclusion (link.Fill's own linkedDirectly, built from only
+// that ONE batch's own items) never saw the other requirement's
+// direct link at the moment RefFingerprints was computed and stored
+// -- gin's own handleHTTPRequest, linked whole to FR-2/FR-3/FR-5,
+// reaches redirectRequest two calls down, which FR-1 directly
+// implements one hop from ITS OWN link (redirectTrailingSlash); a
+// change to redirectRequest flagged FR-2/FR-3/FR-5 too, duplicating
+// FR-1's own report. Re-deriving the same exclusion at CHECK time,
+// from the WHOLE approved link set, is immune to how link time
+// happened to batch anything -- it catches what the link-time
+// exclusion missed, regardless of why.
+func changedReferences(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly map[string]bool) []string {
+	shielded := shieldedThroughOwnedBridge(ix, ref, linkedDirectly)
 	var changed []string
 	for id, oldFP := range ref.RefFingerprints {
+		if shielded[id] {
+			continue
+		}
 		cur, ok := ix.Lookup(id)
 		if ok {
 			if cur.Fingerprint != oldFP {
@@ -931,6 +1014,52 @@ func changedReferences(ref store.SymbolRef, ix *codeindex.Index) []string {
 	}
 	sort.Strings(changed)
 	return changed
+}
+
+// shieldedThroughOwnedBridge returns, as a set, every symbol reached
+// ONLY via a bridge -- one of ref's OWN current, whole-function
+// depth-1 references (codeindex.Index.DirectReferences) -- that some
+// OTHER requirement directly implements (linkedDirectly). For each
+// such owned bridge, the bridge's OWN depth-1 references (DirectReferences
+// again, one hop from the bridge, never the bridge's own depth-2)
+// are shielded: that is exactly the set the bridge's own owning
+// requirement already tracks one hop from ITS OWN direct link (G34's
+// own bounded one-level extension), so flagging the same id again
+// here would duplicate it. Deliberately recomputed fresh from the
+// CURRENT call graph every time, never from ref's own stored
+// RefFingerprints (a flat id->fingerprint map with no path
+// information at all once flattened, and possibly computed by a
+// Fill() call that never saw the other requirement's direct link in
+// the first place).
+//
+// ref's own narrowing (SubField/SubStmts) is deliberately NOT applied
+// to the FIRST step (finding ref's own bridges) -- using ref's whole
+// function can only ever find MORE candidate bridges than a narrowed
+// lookup would, never fewer, and a bridge found this way only
+// shields anything if the shielded id is ALSO already a key in
+// ref.RefFingerprints -- which was itself only ever populated by the
+// correctly-narrowed lookup at link/ack time. Finding an extra,
+// irrelevant bridge here costs nothing; missing a real one would
+// bring back the duplicate this exists to prevent.
+func shieldedThroughOwnedBridge(ix *codeindex.Index, ref store.SymbolRef, linkedDirectly map[string]bool) map[string]bool {
+	shielded := map[string]bool{}
+	direct, err := ix.DirectReferences(ref.ID)
+	if err != nil {
+		return shielded
+	}
+	for _, d := range direct {
+		if !linkedDirectly[d.ID] {
+			continue
+		}
+		deeper, err := ix.DirectReferences(d.ID)
+		if err != nil {
+			continue
+		}
+		for _, dd := range deeper {
+			shielded[dd.ID] = true
+		}
+	}
+	return shielded
 }
 
 // currentSubLines resolves whichever of ref.SubField or ref.SubStmts

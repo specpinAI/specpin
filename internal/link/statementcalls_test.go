@@ -391,3 +391,131 @@ func TestFillStillNarrowsToASpecificStatementAmongTheSameCandidates(t *testing.T
 		t.Fatalf("want auto-narrowed to statement 1 (unescapePath), got SubStmts %+v", got.SubStmts)
 	}
 }
+
+// handleHTTPRequestFixtureG53 builds an index mimicking the exact
+// shape behind the G53 regression (HARDER7): handleHTTPRequest's own
+// parameter is named "c" (gin's own *Context), passed as a bare
+// argument to redirectRequest -- "c" becomes a candidate name (G40's
+// own argument-name collection) despite carrying zero real signal.
+// "c" is deliberately given to only TWO of six symbols here (not
+// checkMethod's own parameter, and not any of three unrelated
+// padding funcs), so its own document frequency stays low enough to
+// score an elevated idf under G48's OLD floor check alone -- gin's
+// own real numbers ("their IDF is 4 and 5") -- reproducing the exact
+// bug: a short, rare-in-the-corpus name can clear G48's specificity
+// bar despite matching almost any text by coincidence.
+func handleHTTPRequestFixtureG53(t *testing.T) *codeindex.Index {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"func checkMethod(req int) bool { return true }\n\n" +
+			"func redirectRequest(c int) {}\n\n" +
+			"func handleHTTPRequest(c int) {\n" +
+			"\tcheckMethod(1)\n" +
+			"\tredirectRequest(c)\n" +
+			"}\n\n" +
+			"func unrelated1() {}\n\n" +
+			"func unrelated2() {}\n\n" +
+			"func unrelated3() {}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ix
+}
+
+// TestFillDoesNotNarrowOnAOneLetterArgumentName is the real gin
+// regression (G53, HARDER7): a one-letter receiver/argument name like
+// "c" used to satisfy the word-count ratio on its own one-word
+// candidate name by matching as a bare SUBSTRING anywhere in the
+// requirement's text ("c" inside "matches"), even though G48's own
+// idf floor did not stop it (a short, rare-in-the-corpus name can
+// still score an artificially high idf). A word this short must
+// never count as a candidate's own word at all.
+func TestFillDoesNotNarrowOnAOneLetterArgumentName(t *testing.T) {
+	ix := handleHTTPRequestFixtureG53(t)
+	items := []store.LinkItem{
+		{Req: "FR-2", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.handleHTTPRequest", Role: store.Implements},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "FR-2", Kind: "outcome", Text: "The response matches what was expected.", Quote: "The response matches what was expected."},
+	}
+	filled, _ := Fill(items, reqs, ix)
+	got := filled[0].Symbols[0]
+	if got.SubStmts != nil {
+		t.Fatalf("want no auto-narrow (the only \"match\" is the single letter \"c\" buried inside \"matches\"), got SubStmts %+v", got.SubStmts)
+	}
+}
+
+// redirectRenderFixtureG53 builds an index mimicking the real gin
+// shape behind FR-12's own HARDER7 miss: a method named Render on a
+// type named Redirect calls another type's own Redirect method
+// (http.Redirect-shaped, a selector call whose own callee name is
+// literally "Redirect") -- a candidate name that is nothing but the
+// receiver type's own name, guaranteed to appear in almost any
+// requirement describing it.
+func redirectRenderFixtureG53(t *testing.T) *codeindex.Index {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"f.go": "package x\n\n" +
+			"type Redirect struct{ Code int }\n\n" +
+			"type Writer struct{}\n\n" +
+			"func (Writer) Redirect(code int) {}\n\n" +
+			"func logRender() {}\n\n" +
+			"func checkStatusRange(code int) bool { return code >= 300 }\n\n" +
+			"func (red Redirect) Render(w Writer) {\n" +
+			"\tlogRender()\n" +
+			"\tcheckStatusRange(red.Code)\n" +
+			"\tw.Redirect(red.Code)\n" +
+			"}\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ix
+}
+
+// TestFillDoesNotNarrowOnAReceiverTypeNameOnlyCandidate is the real
+// gin regression (G53, HARDER7, FR-12): "Redirect," a candidate call
+// name collected from `w.Redirect(...)`, is nothing but the symbol's
+// own receiver type's own name -- it will appear in nearly any
+// requirement describing a Redirect, not because that ONE statement
+// is specifically what the requirement means. The real match
+// (checkStatusRange, naming the actual status-code check) must win
+// instead.
+func TestFillDoesNotNarrowOnAReceiverTypeNameOnlyCandidate(t *testing.T) {
+	ix := redirectRenderFixtureG53(t)
+	items := []store.LinkItem{
+		{Req: "FR-12", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{
+			{ID: "x.Redirect.Render", Role: store.Implements},
+		}},
+	}
+	reqs := []store.Requirement{
+		{ID: "FR-12", Kind: "outcome", Text: "Redirect accepts only a status code in the 3xx range.", Quote: "Redirect accepts only a status code in the 3xx range."},
+	}
+	filled, _ := Fill(items, reqs, ix)
+	got := filled[0].Symbols[0]
+	if got.SubStmts == nil || *got.SubStmts != [2]int{2, 2} {
+		t.Fatalf("want auto-narrowed to statement 2 (checkStatusRange), not the Redirect call, got SubStmts %+v", got.SubStmts)
+	}
+}

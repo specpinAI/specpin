@@ -333,7 +333,7 @@ func TestUnlinkedNotImplementedAndNotApplicable(t *testing.T) {
 	// requirement through the normal import/link/approve pipeline
 	// setup() drives above.
 	req := store.Requirement{ID: "O-2", Kind: "outcome", Text: "Something never linked.", Quote: "Something never linked."}
-	rr := checkRequirement(req, map[string]store.LinkItem{}, nil, &codeindex.Index{})
+	rr := checkRequirement(req, map[string]store.LinkItem{}, nil, &codeindex.Index{}, nil)
 	if rr.State != ReqUnlinked {
 		t.Fatalf("got %v, want unlinked (no link item at all)", rr.State)
 	}
@@ -432,6 +432,25 @@ func TestDriftOnlyIgnoresPartialAndNotImplemented(t *testing.T) {
 	}
 	if !s.NeedsAttention() {
 		t.Fatalf("partial/not_implemented should still count toward NeedsAttention, got false for %+v", s)
+	}
+}
+
+// TestNeedsAttentionIgnoresMoved is G58's own motivating case: a pure
+// rename (or a rename behind a thin wrapper) is, by construction,
+// never a behavior change (checkSymbol only ever reports moved when
+// the current body's own fingerprint already matches the baseline
+// one exactly), so it must not need attention on its own -- unlike
+// DriftOnly, which still counts it (TestDriftOnlyCountsRealDrift):
+// DriftOnly answers "did anything happen since linking," which a
+// rename genuinely did, while NeedsAttention answers "is this worth
+// a non-zero exit code," which a behavior-identical rename is not.
+func TestNeedsAttentionIgnoresMoved(t *testing.T) {
+	s := Summary{Moved: 1}
+	if s.NeedsAttention() {
+		t.Fatalf("a pure rename alone should not need attention, got NeedsAttention() == true for %+v", s)
+	}
+	if !s.DriftOnly() {
+		t.Fatalf("a rename did still happen since linking, want DriftOnly() == true for %+v", s)
 	}
 }
 

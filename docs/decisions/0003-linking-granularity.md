@@ -2542,3 +2542,176 @@ it is no longer the right example of "must still error").
 the eighth gin round (Round 20). What remains open: the standing
 `partial`-reads-as-drifted design question (Round 13); full
 build-constraint evaluation (held at the user's own direction).
+
+## Round 27: a tenth gin round's full ranked list, six findings closed (G53-G58)
+
+A tenth field-test round against gin (build `93e2944`), the harshest
+yet in tone -- "we have been stuck on the same loop for three days
+now" -- came with its own ranked list of nine findings and an explicit
+verdict on priority: "only items 1 and 3 lose real drift. They come
+first." The user had already hand-verified a two-part scratch fix for
+items 1 and 3 on a copy of the repo before this round even started.
+Asked for the full plan in writing before any code changed; approved
+it with "fix all one by one in a single commit" -- six fixes (G53-G58,
+covering ranked items 1-3 and 5-8; item 4 was already closed by G52,
+predating this build; item 9, a new relink-hint mechanism, was
+explicitly scoped out as new design surface, not a fix), landed
+together rather than each in its own commit, the one standing
+exception to this project's usual one-task-per-commit rule.
+
+**G53 (ranked item 1, the worst false negative): `nameMatchScore`'s
+substring matching let a bare one-letter name match anything.**
+`strings.Contains(lower, w)` matched a short candidate word (a
+receiver or parameter name -- gin's own `c`, `w`) as a letter-substring
+of almost any English prose ("mat**c**hes," "ac**c**epts"), which
+G48's own idf floor did not reliably stop: a short, rare-in-the-corpus
+name can still score an artificially high idf despite matching nearly
+anything. Three fixes landed together under one name-matching pass,
+found necessary by tracing the exact reported case: new `textWords`/
+`wordMatchesText` replace substring search with real word-boundary
+matching (whole word, or a prefix match only for a word at least
+`wordPrefixMinLen` (4) long); a new `nameMatchMinWordLen` (3) floor
+drops any candidate word shorter than this outright, the same
+treatment a stopword already gets, regardless of idf; and
+`nameMatchScore` now also returns the summed idf of every MATCHED word
+(`idfSum`), letting `bestMatchingName`/`bestMatchingStatement` break a
+genuine PARTIAL-ratio tie (gin's own `UseRawPath` vs.
+`UnescapePathValues`, both 2/3 against the same requirement) in favor
+of the rarer, more specific match -- but NEVER when both candidates
+reach a FULL ratio-1.0 match: a real regression
+(`TestFillDoesNotAutoNarrowWhenBothFieldsMatch`) showed a requirement
+genuinely, completely naming two different fields in one breath
+("trailing-slash redirect AND client IP forwarded both default on")
+must stay ambiguous, not have idf-sum arbitrarily pick one. A fourth,
+related fix dropped a candidate statement-call-name entirely before
+scoring when it is composed ONLY of the enclosing symbol's own name
+words (`dropOwnNameOnlyCandidates`) -- a bare `w.Redirect(...)` inside
+`Redirect`'s own body will trivially appear in nearly any requirement
+describing that type, carrying zero real narrowing signal.
+
+**G54 (ranked item 2): the cross-requirement bridge exclusion could be
+split across a link batch, breaking it forever.** G39's own
+bridge-exclusion (`linkedDirectly`) is built fresh inside each call to
+`link.Fill`, but M7's own batching (`link.Accept` calling `Fill` once
+per batch) can split two requirements that should share one exclusion
+set into separate `Fill` calls -- so whatever got baked into the
+stored `RefFingerprints` at link time could be wrong permanently,
+regardless of what is known later. Root-caused by first trying the
+wrong fix (checking the final depth-2 symbol's own ID against
+`linkedDirectly`, which only ever contains DIRECTLY-implemented
+symbols, never what is reached two hops through one) and catching it
+only because the new test still failed after that "fix." The real
+fix re-derives the exclusion fresh at CHECK time from the CURRENT call
+graph, never trusting what batching baked into storage: a new
+`shieldedThroughOwnedBridge` walks a new exported, depth-1-ONLY
+`codeindex.Index.DirectReferences` -- needed because every existing
+public `ReferencedSymbols*` function had, by an earlier refactor, been
+unified to always extend to depth-2, leaving no depth-1-only primitive
+to reuse for this bridge-discovery step.
+
+**G55 (ranked item 3, the other worst false negative, H10): once a
+whole-symbol link auto-narrows to one statement, a brand-new statement
+added anywhere ELSE in the function went completely unwatched.** Gin's
+own case: `Default` auto-narrows (G49) to its one
+`Use(Logger(), Recovery())` line; an unrequested admin route wired in
+afterward, elsewhere in the same function, changed real behavior that
+nothing outside the narrowed anchor was ever comparing. The first
+design tried ("count every top-level statement except a field-override
+assignment") caused a real regression
+(`TestSubFieldStableWhenFieldMovesOutOfLiteralWithSameEffectiveValue`):
+splitting `return &Engine{...}` into `engine := &Engine{...};
+engine.Field = x; return engine` raises the raw statement count from 1
+to 2 even though nothing about the function actually changed, a false
+positive on an entirely benign refactor. The corrected design counts
+only CALL-shaped statements (`callIn`, extracted from `namesIn`'s own
+switch so both share one definition of "is this a call"), still
+excluding a field-override assignment regardless of its own right
+side. New `store.SymbolRef.AnchorStmtCount` records the whole
+function's own call-statement count whenever `SubStmts`/`SubField`
+resolves (0 reads as "not tracked," never "zero statements," so an old
+link set degrades to its prior whole-symbol behavior rather than
+falsely flagging new code on its first check after upgrading); new
+`drift.SymbolReport.NewCodeOutsideAnchor` is set in `checkSymbol` when
+the current count exceeds it -- an INCREASE only, since code removed
+elsewhere is not itself new, unreviewed behavior.
+
+**G56 (ranked item 6): `--explain`'s own "unchanged middle function"
+context (G47/H2b) had no bound, and grew the prompt without limit.**
+Every reference known at link/ack time but not itself changed was
+shown as context, regardless of whether it actually connected the
+linked symbol to the real change or simply happened to be some other,
+unrelated reference. Three bounds landed together: a new
+`onPathToChange` keeps a context candidate only when ITS OWN direct
+references include something that actually changed (the exact
+two-step-chain shape G47 needs to keep), dropping anything that leads
+nowhere; a `_test.go` symbol is now skipped entirely, as context or as
+a newly-referenced symbol, never real production behavior; and a new
+`maxContextBlocks` (3) caps how many such blocks one explanation's
+whole prompt will ever carry, with the excess noted
+(`// (N further unchanged reference(s) omitted for brevity)`) rather
+than silently dropped.
+
+**G57 (ranked item 7): the relink-hint mechanism's own relevance check
+had no specificity floor at all.** `SymbolRelevance > 0` fires on ANY
+shared word, however generic -- the exact gap G48 already closed for
+`link`'s own name-matching, never carried over to this mechanism. New
+`codeindex.SymbolRelevanceSpecific` requires at least one shared word
+to clear the same `nameMatchMinWordIDF`-style floor (named
+`symbolRelevanceMinWordIDF` here); both `relinkHintFromChangedSiblingSymbol`
+and `relinkHintFromOmittedSymbol` now call it instead of the bare
+`SymbolRelevance`. The existing `TestRelinkHintWhenSiblingFileChanges`
+fixture turned out to be the bug itself, by accident: in that bare
+one-symbol repo, "check" sits AT idf's own mathematical floor (it
+appears in every symbol there is), exactly the unspecific match this
+fix stops counting -- its own fixture needed padding with unrelated
+symbols to keep testing the INTENDED behavior (a genuinely specific
+shared word) rather than the bug.
+
+**G58 (ranked item 8): a pure rename alarmed `NeedsAttention` even
+though it is never a behavior change.** `checkSymbol` only ever reports
+`moved` when the current body's own fingerprint already matches the
+baseline one exactly (G37/G51) -- by construction, old and new code
+are byte-for-byte identical. Counting it toward a non-zero exit code
+(and a blocking pre-push hook) is noise a person can do nothing about
+beyond acking the rename. `Summary.NeedsAttention` no longer counts
+`Moved`; `Summary.DriftOnly` (`--fail-on changed`, G45) still does --
+a rename genuinely did happen since linking, the narrower question
+`DriftOnly` answers, unlike `NeedsAttention`'s "is this worth a
+non-zero exit."
+
+**Tests.** `TestFillDoesNotNarrowOnAOneLetterArgumentName`,
+`TestFillDoesNotNarrowOnAReceiverTypeNameOnlyCandidate`,
+`TestFillBreaksAPartialRatioTieByIDFSum` (`link`, G53);
+`TestDirectReferencesStopsAtDepthOne` (`codeindex`),
+`TestCheckSymbolDoesNotDuplicateChangeThroughOwnedBridgeAcrossBatches`
+(`drift`, G54, manually driving `link.Fill` twice to simulate the
+batch split); `TestTopLevelCallStatementCountCountsOnlyCallStatements`,
+`TestTopLevelCallStatementCountExcludesFieldOverrideAssignments`
+(`codeindex`),
+`TestCheckSymbolFlagsNewCallStatementAddedOutsideNarrowedAnchor` (the
+real H10 reproduction, end to end: `Default` auto-narrows, then an
+admin route is wired in afterward),
+`TestCheckSymbolIgnoresUnrelatedEditsInsideNarrowedAnchor` (`drift`,
+G55); `TestBuildExplainInputDropsUnchangedReferenceNotOnPathToChange`,
+`TestBuildExplainInputSkipsTestFileReference`,
+`TestBuildExplainInputCapsContextBlocksAndNotesWhatWasOmitted`
+(`drift`, G56); `TestNoRelinkHintWhenSharedWordIsAtTheSpecificityFloor`
+(`drift`, G57, plus the `TestRelinkHintWhenSiblingFileChanges` and
+`TestRelinkHintSuggestsRelinkNotOnlyChanged` fixture fixes above);
+`TestNeedsAttentionIgnoresMoved` (`drift`, G58, plus
+`TestVerifyGoldenMoved`'s own updated exit-code expectation) --
+confirmed, via a temporary revert of each fix in isolation, that every
+one of these fails with the exact reported symptom before the fix and
+passes after.
+
+Full suite and `-race` green across all six fixes together, zero
+regressions.
+
+**Consequences.** All nine ranked items from this round are now
+accounted for: six fixed (G53-G58), one already closed by an earlier
+build (item 4/O-2, G52), one explicitly deferred as new design surface
+rather than a fix (item 9, a new relink-hint mechanism for a case
+nothing here currently covers). What remains open: the standing
+`partial`-reads-as-drifted design question (Round 13); full
+build-constraint evaluation (held at the user's own direction); item 9
+itself, left for a future round if the user wants it built.

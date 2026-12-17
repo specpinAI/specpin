@@ -22,6 +22,26 @@ const relinkHintReply = `{"items":[
 	{"req":"O-2","status":"not_implemented","how":"Nothing checks this yet.","symbols":[]}
 ]}`
 
+// relinkHintPaddedSrc/relinkHintPaddedSrcChanged pad Check with eight
+// unrelated symbols (G57): raises "check"'s own idf above
+// symbolRelevanceMinWordIDF, since in a bare one-symbol repo "check"
+// trivially sits AT idf's own floor (it appears in every symbol there
+// is) -- a specificity floor, not a word-overlap one, so the fixture
+// needs more symbols in the corpus, not more matching words.
+const relinkHintPaddedSrc = "package x\n\n" +
+	"func Check() bool { return true }\n\n" +
+	"func Pad1() bool { return true }\nfunc Pad2() bool { return true }\n" +
+	"func Pad3() bool { return true }\nfunc Pad4() bool { return true }\n" +
+	"func Pad5() bool { return true }\nfunc Pad6() bool { return true }\n" +
+	"func Pad7() bool { return true }\nfunc Pad8() bool { return true }\n"
+
+const relinkHintPaddedSrcChanged = "package x\n\n" +
+	"func Check() bool { return false }\n\n" +
+	"func Pad1() bool { return true }\nfunc Pad2() bool { return true }\n" +
+	"func Pad3() bool { return true }\nfunc Pad4() bool { return true }\n" +
+	"func Pad5() bool { return true }\nfunc Pad6() bool { return true }\n" +
+	"func Pad7() bool { return true }\nfunc Pad8() bool { return true }\n"
+
 // TestRelinkHintWhenSiblingFileChanges is the real field-testing ask:
 // a not_implemented requirement has no symbols of its own to notice
 // drift with, so when its gap actually gets closed, nothing flags it
@@ -30,9 +50,15 @@ const relinkHintReply = `{"items":[
 // this doc's link set was approved, shares a real word -- "check" --
 // with O-2's own text).
 func TestRelinkHintWhenSiblingFileChanges(t *testing.T) {
-	st, r, _ := setup(t, "package x\n\nfunc Check() bool { return true }\n", relinkHintReqs, relinkHintReply)
+	// Padded with several unrelated symbols (G57): "check" needs an idf
+	// above the specificity floor (symbolRelevanceMinWordIDF) to still
+	// count as a real shared word, not just any shared word at all --
+	// in a one-symbol repo "check" trivially sits AT that floor (it
+	// appears in every symbol there is), which is exactly the
+	// unspecific match G57 closes.
+	st, r, _ := setup(t, relinkHintPaddedSrc, relinkHintReqs, relinkHintReply)
 
-	r.Write("f.go", "package x\n\nfunc Check() bool { return false }\n")
+	r.Write("f.go", relinkHintPaddedSrcChanged)
 	r.Commit("change Check")
 
 	rep, err := Verify(st, r.Dir)
@@ -45,6 +71,27 @@ func TestRelinkHintWhenSiblingFileChanges(t *testing.T) {
 	}
 	if o1 := reqByID(t, rep, "O-1"); o1.RelinkHint {
 		t.Fatalf("RelinkHint should only ever be set for not_implemented, got %+v", o1)
+	}
+}
+
+// TestNoRelinkHintWhenSharedWordIsAtTheSpecificityFloor is G57's own
+// fix, end to end: in a bare one-symbol repo, "check" sits AT idf's
+// own mathematical floor (it appears in every symbol there is) --
+// carrying no more real signal than "http" did for link's own
+// name-matching (G48). Before G57, SymbolRelevance's own `> 0` bar
+// fired a relink hint on this alone; it must not anymore.
+func TestNoRelinkHintWhenSharedWordIsAtTheSpecificityFloor(t *testing.T) {
+	st, r, _ := setup(t, "package x\n\nfunc Check() bool { return true }\n", relinkHintReqs, relinkHintReply)
+
+	r.Write("f.go", "package x\n\nfunc Check() bool { return false }\n")
+	r.Commit("change Check")
+
+	rep, err := Verify(st, r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o2 := reqByID(t, rep, "O-2"); o2.RelinkHint {
+		t.Fatalf("\"check\" is at idf's own floor here, no more specific than any other word -- want no hint, got %+v", o2)
 	}
 }
 

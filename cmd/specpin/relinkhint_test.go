@@ -21,7 +21,17 @@ func TestRelinkHintSuggestsRelinkNotOnlyChanged(t *testing.T) {
 	repo := testrepo.New(t)
 	repo.SetConfig("user.name", "Aashish")
 	repo.Write("go.mod", "module x\n\ngo 1.22\n")
-	repo.Write("f.go", "package x\n\nfunc Check() bool { return true }\n")
+	// Padded with several unrelated symbols (G57): "check" needs an idf
+	// above the specificity floor (codeindex's own
+	// symbolRelevanceMinWordIDF) to still count as a real shared word --
+	// in a bare one-symbol repo it trivially sits AT that floor (it
+	// appears in every symbol there is), the exact unspecific match
+	// G57 stopped counting.
+	repo.Write("f.go", "package x\n\nfunc Check() bool { return true }\n\n"+
+		"func Pad1() bool { return true }\nfunc Pad2() bool { return true }\n"+
+		"func Pad3() bool { return true }\nfunc Pad4() bool { return true }\n"+
+		"func Pad5() bool { return true }\nfunc Pad6() bool { return true }\n"+
+		"func Pad7() bool { return true }\nfunc Pad8() bool { return true }\n")
 	repo.Commit("first")
 	repo.Chdir(t)
 	now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }
@@ -48,7 +58,11 @@ func TestRelinkHintSuggestsRelinkNotOnlyChanged(t *testing.T) {
 	mustRun(t, "link", "doc")
 	mustRun(t, "approve", "doc", "--links")
 
-	repo.Write("f.go", "package x\n\nfunc Check() bool { return false }\n")
+	repo.Write("f.go", "package x\n\nfunc Check() bool { return false }\n\n"+
+		"func Pad1() bool { return true }\nfunc Pad2() bool { return true }\n"+
+		"func Pad3() bool { return true }\nfunc Pad4() bool { return true }\n"+
+		"func Pad5() bool { return true }\nfunc Pad6() bool { return true }\n"+
+		"func Pad7() bool { return true }\nfunc Pad8() bool { return true }\n")
 	repo.Commit("change Check")
 
 	out, _ := runVerify(t)

@@ -32,6 +32,28 @@ func TestReferencedSymbolsFindsPackageLevelConstVarFunc(t *testing.T) {
 	}
 }
 
+// TestDirectReferencesStopsAtDepthOne is G54's own motivating case:
+// unlike ReferencedSymbols (which extends one further level,
+// catching a depth-2 change), DirectReferences must return ONLY F's
+// own depth-1 reference (G, not G's own depth-1 reference H) -- the
+// drift package's own check-time bridge-shielding needs exactly this
+// narrower view to avoid over-reaching past what a bridge's own
+// owner actually tracks.
+func TestDirectReferencesStopsAtDepthOne(t *testing.T) {
+	src := "package x\n\n" +
+		"func H() int { return 1 }\n\n" +
+		"func G() int { return H() }\n\n" +
+		"func F() int { return G() }\n"
+	ix, _ := buildOne(t, src, "x.F")
+	refs, err := ix.DirectReferences("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].ID != "x.G" {
+		t.Fatalf("want only x.G (depth 1), got %+v", refs)
+	}
+}
+
 // TestReferencedSymbolsIgnoresOtherPackages checks that a selector
 // into an imported package reports nothing, regardless of whether
 // this package's own type happens to have a same-named method --

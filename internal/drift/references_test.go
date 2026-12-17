@@ -384,7 +384,7 @@ func TestExplainInputIncludesSwappedImplementationMethods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
@@ -478,7 +478,7 @@ func TestBuildExplainInputIncludesUnchangedMiddleFunctionAsContext(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
@@ -542,7 +542,7 @@ func TestExplainInputLabelsAChangedReferenceDistinctlyFromItsOwnCallSite(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
@@ -600,7 +600,7 @@ func TestBuildExplainInputDedupesRepeatedValueTypeMethodSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
 
 	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
 	want := "func (impl) Bind() bool { return true }"
@@ -648,6 +648,83 @@ func TestCheckSymbolDoesNotDuplicateChangeThroughOwnedBridge(t *testing.T) {
 	}
 	if got := reqByID(t, rep, "FR-2").State; got != ReqOK {
 		t.Fatalf("FR-2's only path to redirectRequest is a depth-2 hop through FR-1's own bridge; want ok (no duplicate alarm), got %v", got)
+	}
+}
+
+// TestCheckSymbolDoesNotDuplicateChangeThroughOwnedBridgeAcrossBatches
+// is G54's own case (HARDER7): the exact same shape as
+// TestCheckSymbolDoesNotDuplicateChangeThroughOwnedBridge, but FR-1
+// and FR-2 are linked via TWO SEPARATE Fill() calls -- link.Accept's
+// own real behavior once M7's batching splits two requirements
+// apart (each batch gets its own Fill call). G39's link-time
+// exclusion (built from only ONE batch's own items) never saw the
+// OTHER batch's direct link at the moment FR-2's own RefFingerprints
+// were computed and stored, so it is baked in un-excluded no matter
+// what happens afterward. Only a CHECK-TIME exclusion, built from the
+// WHOLE approved link set regardless of how link time happened to
+// batch it, can still catch this.
+func TestCheckSymbolDoesNotDuplicateChangeThroughOwnedBridgeAcrossBatches(t *testing.T) {
+	src := "package x\n\n" +
+		"func redirectRequest() bool { return true }\n\n" +
+		"func redirectTrailingSlash() bool { return redirectRequest() }\n\n" +
+		"func handleHTTPRequest() bool { return redirectTrailingSlash() }\n"
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("go.mod", "module x\n\ngo 1.22\n")
+	r.Write("f.go", src)
+	commit := r.Commit("first")
+
+	st, _, err := store.Init(r.Dir, store.AgentConfig{Name: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqs := []store.Requirement{
+		{ID: "FR-1", Kind: "outcome", Text: "redirectTrailingSlash redirects trailing-slash requests.", Quote: "redirectTrailingSlash redirects trailing-slash requests."},
+		{ID: "FR-2", Kind: "outcome", Text: "handleHTTPRequest routes incoming requests.", Quote: "handleHTTPRequest routes incoming requests."},
+	}
+	approveDocVersion(t, st, "doc", 1, reqs, commit)
+
+	ix := buildIndex(t, r.Dir)
+	// Two SEPARATE Fill() calls, each seeing only its own requirement
+	// -- simulating two different link batches, the real precondition
+	// this bug needs.
+	fr1Items, _ := link.Fill([]store.LinkItem{
+		{Req: "FR-1", Status: store.Implemented, How: "x", Symbols: []store.SymbolRef{{ID: "x.redirectTrailingSlash", Role: store.Implements}}},
+	}, []store.Requirement{reqs[0]}, ix)
+	fr2Items, _ := link.Fill([]store.LinkItem{
+		{Req: "FR-2", Status: store.Implemented, How: "y", Symbols: []store.SymbolRef{{ID: "x.handleHTTPRequest", Role: store.Implements}}},
+	}, []store.Requirement{reqs[1]}, ix)
+	all := append(append([]store.LinkItem{}, fr1Items...), fr2Items...)
+
+	if err := st.SaveLinkItems("doc", 1, 1, all); err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.LinkSets = append(d.LinkSets, store.LinkSetMeta{K: 1, DocVersion: 1, Status: store.LinkProposed, Commit: commit, CreatedAt: t0, By: "fake"})
+	if err := st.SaveDoc(d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := link.ApproveLinks(st, "doc", false, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	r.Write("f.go", "package x\n\n"+
+		"func redirectRequest() bool { return false }\n\n"+ // the real change
+		"func redirectTrailingSlash() bool { return redirectRequest() }\n\n"+
+		"func handleHTTPRequest() bool { return redirectTrailingSlash() }\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "FR-1").State; got != ReqChanged {
+		t.Fatalf("FR-1 directly links redirectTrailingSlash, which itself calls redirectRequest one level down: got %v, want changed", got)
+	}
+	if got := reqByID(t, rep, "FR-2").State; got != ReqOK {
+		t.Fatalf("FR-2's own batch never saw FR-1's direct link -- G54's own check-time exclusion must still catch it: got %v, want ok (no duplicate alarm)", got)
 	}
 }
 
@@ -921,7 +998,7 @@ func TestExplainInputIncludesInitOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
@@ -979,7 +1056,7 @@ func TestExplainInputIncludesNewlyReferencedSymbol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
@@ -987,5 +1064,194 @@ func TestExplainInputIncludesNewlyReferencedSymbol(t *testing.T) {
 	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
 	if !strings.Contains(in.NewCode, "func Helper") {
 		t.Fatalf("new code should include the newly-referenced callee's own body, got %q", in.NewCode)
+	}
+}
+
+// TestBuildExplainInputDropsUnchangedReferenceNotOnPathToChange is
+// G56's own fix, end to end: logStuff, a direct reference of Bind
+// just like decodeJSON, is also known and unchanged, but unlike
+// decodeJSON it does not itself lead anywhere that changed -- showing
+// it as "context" adds nothing a person could use to judge the actual
+// drift, and real field-testing found this grows the prompt without
+// bound on a symbol with many such unrelated references.
+func TestBuildExplainInputDropsUnchangedReferenceNotOnPathToChange(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A request body binds to JSON.", Quote: "A request body binds to JSON."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.Bind","role":"implements"}]}]}`
+	src := "package x\n\n" +
+		"func validate() bool { return true }\n\n" +
+		"func decodeJSON() bool { return validate() }\n\n" +
+		"func logStuff() bool { return true }\n\n" +
+		"func Bind() bool { decodeJSON(); return logStuff() }\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func validate() bool { return false }\n\n"+
+		"func decodeJSON() bool { return validate() }\n\n"+
+		"func logStuff() bool { return true }\n\n"+
+		"func Bind() bool { decodeJSON(); return logStuff() }\n")
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix := buildIndex(t, r.Dir)
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := d.Baseline()
+	curReqs, err := st.Requirements("doc", baseline.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	if rr.State != ReqChanged {
+		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
+	}
+
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	if !strings.Contains(in.NewCode, "func decodeJSON() bool { return validate() }") {
+		t.Fatalf("decodeJSON (on the path to the actual change) should still be shown, got %q", in.NewCode)
+	}
+	if strings.Contains(in.NewCode, "func logStuff") {
+		t.Fatalf("logStuff (unchanged, and not on the path to the actual change) should not be shown, got %q", in.NewCode)
+	}
+}
+
+// TestBuildExplainInputSkipsTestFileReference is the other half of
+// G56: a reference that happens to live in a _test.go file is never
+// real production behavior, so it must never be shown as context (or
+// as a newly referenced symbol) regardless of whether it would
+// otherwise qualify.
+func TestBuildExplainInputSkipsTestFileReference(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "A request body binds to JSON.", Quote: "A request body binds to JSON."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.Bind","role":"implements"}]}]}`
+
+	r := testrepo.New(t)
+	r.SetConfig("user.name", "Aashish")
+	r.Write("go.mod", "module x\n\ngo 1.22\n")
+	r.Write("f.go", "package x\n\nfunc validate() bool { return true }\n\nfunc Bind() bool { return decodeJSON() }\n")
+	r.Write("helper_test.go", "package x\n\nfunc decodeJSON() bool { return validate() }\n")
+	commit := r.Commit("first")
+
+	st, _, err := store.Init(r.Dir, store.AgentConfig{Name: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveDocVersion(t, st, "doc", 1, reqs, commit)
+	res, err := link.Link(st, "doc", func(string) (string, error) { return reply, nil }, "fake", commit, link.Options{}, t0)
+	if err != nil {
+		t.Fatalf("link: %v %v", err, res.Problems)
+	}
+	if _, err := link.ApproveLinks(st, "doc", false, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	r.Write("f.go", "package x\n\nfunc validate() bool { return false }\n\nfunc Bind() bool { return decodeJSON() }\n")
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix := buildIndex(t, r.Dir)
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := d.Baseline()
+	curReqs, err := st.Requirements("doc", baseline.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	if rr.State != ReqChanged {
+		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
+	}
+
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	if strings.Contains(in.NewCode, "func decodeJSON") {
+		t.Fatalf("decodeJSON lives in a _test.go file and must never be shown, got %q", in.NewCode)
+	}
+}
+
+// TestBuildExplainInputCapsContextBlocksAndNotesWhatWasOmitted is the
+// third half of G56: four direct references all lead to the same
+// actual change, each individually qualifying as on-path context --
+// but showing all four grows the prompt without the bound
+// maxContextBlocks exists to enforce. Only the first three (sorted by
+// ID, same order referencedSymbolsFor already returns) are shown, and
+// the one left out is noted, not silently dropped.
+func TestBuildExplainInputCapsContextBlocksAndNotesWhatWasOmitted(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "The request succeeds end to end.", Quote: "The request succeeds end to end."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.Bind","role":"implements"}]}]}`
+	src := "package x\n\n" +
+		"func checkOne() bool { return true }\n\n" +
+		"func m1() bool { return checkOne() }\n\n" +
+		"func m2() bool { return checkOne() }\n\n" +
+		"func m3() bool { return checkOne() }\n\n" +
+		"func m4() bool { return checkOne() }\n\n" +
+		"func Bind() bool { m1(); m2(); m3(); m4(); return checkOne() }\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func checkOne() bool { return false }\n\n"+
+		"func m1() bool { return checkOne() }\n\n"+
+		"func m2() bool { return checkOne() }\n\n"+
+		"func m3() bool { return checkOne() }\n\n"+
+		"func m4() bool { return checkOne() }\n\n"+
+		"func Bind() bool { m1(); m2(); m3(); m4(); return checkOne() }\n")
+
+	d, err := st.Doc("doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := d.ApprovedLinkSet()
+	items, err := linkItemsByReq(st, "doc", ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix := buildIndex(t, r.Dir)
+	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := d.Baseline()
+	curReqs, err := st.Requirements("doc", baseline.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	if rr.State != ReqChanged {
+		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
+	}
+
+	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	shown := 0
+	for _, name := range []string{"func m1() bool", "func m2() bool", "func m3() bool", "func m4() bool"} {
+		if strings.Contains(in.NewCode, name) {
+			shown++
+		}
+	}
+	if shown != maxContextBlocks {
+		t.Fatalf("want exactly %d of the four context functions shown, got %d in %q", maxContextBlocks, shown, in.NewCode)
+	}
+	if !strings.Contains(in.NewCode, "1 further unchanged reference") {
+		t.Fatalf("want a note that 1 context block was omitted, got %q", in.NewCode)
 	}
 }

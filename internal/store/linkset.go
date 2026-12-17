@@ -128,6 +128,21 @@ type SymbolRef struct {
 	// package init() quietly overwrote it at startup was invisible to
 	// anything comparing only the var's own declaration).
 	InitFingerprint string `json:"init_fingerprint,omitempty"`
+	// AnchorStmtCount is the symbol's own WHOLE top-level statement
+	// count (codeindex.Index.TopLevelCallStatementCount), captured
+	// whenever SubStmts is set and this ref is filled or acked -- lets
+	// drift notice a brand-new top-level statement added to the
+	// symbol's own body OUTSIDE the narrowed anchor (a real field-
+	// testing miss, G55: once a whole-symbol link auto-narrows to one
+	// statement, a new statement added later anywhere else in the
+	// same function -- gin's own H10, an unrequested admin route
+	// wired into Default() after its own Use(...) line -- went
+	// completely unwatched). 0 when SubStmts is nil, or for a link set
+	// from before this field existed; both read as "not tracked," not
+	// "zero statements," so an old link set degrades to its prior
+	// behavior rather than falsely reporting new code on its very
+	// first check after upgrading.
+	AnchorStmtCount int `json:"anchor_stmt_count,omitempty"`
 }
 
 // LinkItem is one requirement's link: its status, a plain-English
