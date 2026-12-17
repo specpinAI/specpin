@@ -161,3 +161,51 @@ func TestInitOverrideSourceAndLinesFindTheAssignment(t *testing.T) {
 		t.Fatalf("want no lines, no error when there is no init() override, got %+v, %v", lines2, err)
 	}
 }
+
+// TestFingerprintInitOverridesFindsAssignmentInFileWithOnlyInit is a
+// real regression a field-testing round found in G26/G27's own
+// duplicate-ID dedup: every init() in a package shares the identical
+// generated ID "pkg.init", so finalize's dedup collapses them all down
+// to one surviving Symbol -- the one in whichever file sorts first by
+// path. A file holding nothing BUT an init() (no other declaration)
+// then has no symbol of its own left in ix.Symbols at all, and the
+// old file list (derived from ix.Symbols) silently dropped it,
+// missing its own assignment entirely. "aaa_mode.go" sorts before
+// "zz_defaults.go", so aaa_mode.go's own (empty) init() is the one
+// kept in ix.Symbols; zz_defaults.go's init(), the one that actually
+// writes NotFoundBody, must still be found.
+func TestFingerprintInitOverridesFindsAssignmentInFileWithOnlyInit(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod":         "module x\n\ngo 1.22\n",
+		"body.go":        "package x\n\nvar NotFoundBody = []byte(\"404 not found\")\n",
+		"aaa_mode.go":    "package x\n\nfunc init() {}\n",
+		"zz_defaults.go": "package x\n\nfunc init() {\n\tNotFoundBody = []byte(\"rewritten\")\n}\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Confirm the premise: only one x.init symbol survives, and it is
+	// the one in aaa_mode.go, exactly the colliding setup that caused
+	// the regression.
+	count := 0
+	for _, s := range ix.Symbols {
+		if s.ID == "x.init" {
+			count++
+			if s.File != "aaa_mode.go" {
+				t.Fatalf("want aaa_mode.go to win the dedup tiebreak, got %q", s.File)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("want exactly one x.init symbol (deduplicated), got %d", count)
+	}
+
+	fp, err := ix.FingerprintInitOverrides("x.NotFoundBody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp == "" {
+		t.Fatal("want zz_defaults.go's own init() override to be found even though its init() symbol lost the dedup tiebreak")
+	}
+}

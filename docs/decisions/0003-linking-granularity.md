@@ -1445,3 +1445,58 @@ the NG-1 relink hint's noise (held at the user's own direction); full
 build-constraint evaluation (G27's own note -- resolving which
 duplicate-ID copy a given build would actually keep, not just making
 the choice deterministic).
+
+## Round 16: G26/G27's own dedup caused a real regression -- an init()-only file dropped out of the init-override scan entirely
+
+A seventh gin round, confirming G27-G30 each worked as designed, found
+one genuine regression: X1 (the 404-body `init()` override) was now
+missed in *every* link set, where it had been caught since G24. The
+round's own root-cause diagnosis was exact: `initOverrideAssigns`
+built its candidate file list from `ix.Symbols`, filtered to
+`sym.Package`. Every `init()` function in a package shares the
+identical generated ID `"pkg.init"` -- intentional, since Go allows
+any number of them -- so G26/G27's own duplicate-ID dedup in
+`finalize` collapses every one of them down to a single surviving
+`Symbol`, keeping only the copy in whichever file sorts first by
+path. A file holding *nothing but* an `init()` (gin's own
+`zz_defaults.go`, no other declaration) then has no symbol of its own
+left in `ix.Symbols` at all once its `init()` loses that tiebreak to
+some other file's -- so the old file list silently dropped it, and its
+own assignment went unscanned. This is exactly the failure mode G26
+was written to prevent for the *build-tag* case (a losing copy's
+edits going invisible) recurring through a different mechanism
+(`init()`'s own many-per-package ID collision) that the fix never
+considered: a build-tag duplicate genuinely is two variants of *one*
+declaration, but multiple `init()` functions are not variants of
+anything -- they are distinct, simultaneously-real functions that
+Go's own dedup-worthy "same ID, same declaration" assumption does not
+hold for at all.
+
+**Work.** `initOverrideAssigns`'s candidate file list is no longer
+derived from `ix.Symbols` (which can silently lose a file to the
+dedup above); it now comes straight from `ix.files`, filtered to
+every file sharing varID's own directory. A Go package is exactly one
+directory (ignoring a same-directory external test package, whose own
+init() cannot write to a bare identifier in the main package anyway,
+so including its file in the scan is harmless -- it can never produce
+a match), so matching by directory is exact, not a heuristic weaker
+than the package-path match it replaces.
+
+**Tests.**
+`TestFingerprintInitOverridesFindsAssignmentInFileWithOnlyInit`
+(`codeindex`) -- two files are set up to reproduce the exact
+collision (`aaa_mode.go`'s empty `init()` wins the dedup tiebreak,
+`zz_defaults.go`'s `init()`, holding the actual override, loses it),
+confirmed to fail (the override invisible) without the fix.
+
+Verified against the full suite, `-race` included, zero regressions.
+**Consequences.** This closes the one regression Round 15's own fixes
+introduced; nothing else from that round's ranked list (a swapped
+implementation's own methods not shown to explain, a linked function
+missed because a caller passes it as a func value, a two-level-deep
+reference, coarse anchors flagging every requirement on one struct
+literal, a field moved out of a literal with its value unchanged, a
+rename-with-wrapper still flagging, whole-function links on `New`/
+`Default`) has been attempted yet -- each is a real, separate finding,
+not yet triaged against this project's own "missed drift first"
+priority.

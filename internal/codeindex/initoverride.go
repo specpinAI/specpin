@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"path"
 	"sort"
 	"strings"
 )
@@ -28,6 +29,20 @@ type initOverrideAssign struct {
 // lookup, since Go allows any number of init() functions per package
 // (even per file) and they all share the identical generated ID.
 //
+// The candidate file set is every file in varID's own directory, read
+// straight from ix.files, not every file that happens to have a
+// surviving entry in ix.Symbols. A real field-testing regression found
+// the difference: a file holding nothing but one init() (no other
+// declaration) has no symbol of its own once G26/G27's duplicate-ID
+// dedup collapses every init() in a package down to one entry under
+// the shared "pkg.init" ID -- so the file silently dropped out of the
+// old ix.Symbols-derived list, and an init()-only file's own
+// assignments went unseen. A Go package is exactly one directory
+// (ignoring a same-directory external test package, which cannot
+// write to a bare identifier in the main package anyway, so including
+// its files here is harmless, never a false match), so matching by
+// directory is exact, not a heuristic.
+//
 // Only meaningful for a var (a const cannot be reassigned at all);
 // returns an error for any other Kind, the same restriction
 // selectStmts already has for sub-ranges.
@@ -41,15 +56,21 @@ func (ix *Index) initOverrideAssigns(varID string) ([]initOverrideAssign, error)
 	}
 	name := symbolName(varID)
 
+	dir := path.Dir(sym.File)
+	if dir == "." {
+		dir = ""
+	}
 	var files []string
-	seen := map[string]bool{}
-	for _, s := range ix.Symbols {
-		if s.Package == sym.Package && !seen[s.File] {
-			seen[s.File] = true
-			files = append(files, s.File)
+	for f := range ix.files {
+		fdir := path.Dir(f)
+		if fdir == "." {
+			fdir = ""
+		}
+		if fdir == dir && strings.HasSuffix(f, ".go") {
+			files = append(files, f)
 		}
 	}
-	sort.Strings(files) // deterministic regardless of ix.Symbols' own (ID-sorted) order
+	sort.Strings(files) // deterministic regardless of ix.files' own map order
 
 	var out []initOverrideAssign
 	for _, file := range files {
