@@ -368,3 +368,62 @@ func TestFillBlameIncludesFieldOverrideCommit(t *testing.T) {
 		t.Fatalf("want the override's own commit in Commits, got %+v", rr.Symbols[0].Commits)
 	}
 }
+
+// TestSubFieldStableWhenFieldMovesOutOfLiteralWithSameEffectiveValue
+// is the real gin case (X7) a seventh field-test round found: the
+// field is refactored out of New's struct literal entirely, kept at
+// the exact same effective value by a plain assignment -- a
+// requirement linked to it via sub_field must stay ok, not flag just
+// because the literal's own key disappeared.
+func TestSubFieldStableWhenFieldMovesOutOfLiteralWithSameEffectiveValue(t *testing.T) {
+	reqs := []store.Requirement{subFieldReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`
+	src := "package x\n\n" +
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n" +
+		"func New() *Engine {\n" +
+		"\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  true,\n\t}\n}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func New() *Engine {\n"+
+		"\tengine := &Engine{\n\t\tForwardedByClientIP:  true,\n\t}\n"+
+		"\tengine.RedirectTrailingSlash = true\n"+ // same effective value, moved out of the literal
+		"\treturn engine\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqOK {
+		t.Fatalf("the effective value did not change, got %v, want ok", got)
+	}
+}
+
+// TestSubFieldFlagsWhenFieldMovesOutOfLiteralWithDifferentValue is the
+// control: moving the field out of the literal AND changing its
+// effective value must still flag.
+func TestSubFieldFlagsWhenFieldMovesOutOfLiteralWithDifferentValue(t *testing.T) {
+	reqs := []store.Requirement{subFieldReqs[0]}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`
+	src := "package x\n\n" +
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n" +
+		"func New() *Engine {\n" +
+		"\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  true,\n\t}\n}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func New() *Engine {\n"+
+		"\tengine := &Engine{\n\t\tForwardedByClientIP:  true,\n\t}\n"+
+		"\tengine.RedirectTrailingSlash = false\n"+ // genuinely different effective value
+		"\treturn engine\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqChanged {
+		t.Fatalf("the effective value did change, got %v, want changed", got)
+	}
+}

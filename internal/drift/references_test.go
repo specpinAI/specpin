@@ -601,7 +601,12 @@ func TestExplainInputIncludesNewlyReferencedSymbol(t *testing.T) {
 		{ID: "O-1", Kind: "outcome", Text: "Login succeeds for a valid user.", Quote: "Login succeeds for a valid user."},
 	}
 	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.Login","role":"implements"}]}]}`
-	src := "package x\n\nfunc Login() bool {\n\treturn true\n}\n"
+	// Login's own original body must NOT share a fingerprint with
+	// Helper's eventual one below -- otherwise this reads as a
+	// rename-behind-a-wrapper (moved to Helper) instead of the
+	// genuinely-changed-and-newly-referencing case this test means to
+	// cover.
+	src := "package x\n\nfunc Login() bool {\n\tname := \"login\"\n\treturn len(name) > 0\n}\n"
 	st, r, _ := setup(t, src, reqs, reply)
 
 	r.Write("f.go", "package x\n\nfunc Helper() bool {\n\treturn true\n}\n\nfunc Login() bool {\n\treturn Helper()\n}\n")

@@ -693,6 +693,20 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index) SymbolReport {
 			}
 		case sym.Fingerprint != ref.Fingerprint:
 			state = SymChanged
+			// The symbol's own body can become a single wrapper call to
+			// a new function holding what used to be its own logic
+			// verbatim (a rename behind a wrapper) -- reported as
+			// "moved" to that new function, the same as when a symbol's
+			// own ID disappears entirely, rather than "changed" with no
+			// real content change behind it. A real field-testing case:
+			// --explain already correctly judged this "still_matches";
+			// detection's own state said otherwise for no visible
+			// reason.
+			if targetID, ok := ix.WrapperTarget(ref.ID); ok {
+				if target, tok := ix.Lookup(targetID); tok && target.Fingerprint == ref.Fingerprint {
+					return SymbolReport{ID: targetID, State: SymMoved, File: target.File, Lines: [2]int{target.StartLine, target.EndLine}, SubLines: currentSubLines(ref, targetID, ix)}
+				}
+			}
 		}
 		if state == SymOK && sym.Kind == codeindex.KindVar {
 			// A var's own declared initializer is not necessarily its

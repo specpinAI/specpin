@@ -203,12 +203,21 @@ to whatever broader range still applies. When both `sub_stmts` and
 `sub_field` are given on the same ref and both resolve, `sub_field`'s
 own resolution governs `sub_lines`/`sub_fingerprint` below -- the
 narrower anchor wins; `sub_stmts` is still stored, just no longer
-consulted for comparison. The field's own fingerprint also folds in
-any later plain assignment to that same field name elsewhere in the
-function (`engine.Field = ...` after the struct literal that first
-set it) -- a real gap a fourth field-testing round found: a statement
-after the one `sub_field` anchors, overriding what it just set, was
-otherwise invisible, since the literal's own value never changed.
+consulted for comparison. `sub_field`'s own fingerprint is the field's
+*effective* value: the last plain assignment to that same field name
+anywhere else in the function (`engine.Field = ...`), in source order,
+if any, else the struct literal's own value -- only the last one
+counts, not every assignment combined, so an earlier override's own
+value changing, when a later, unconditional one always overwrites it
+anyway, is not itself flagged (a seventh field-testing round's own
+fix: combining every assignment meant a field moving between a
+different number of overrides, at the same effective value, could
+spuriously flip the result). The field does not even need its own key
+in any struct literal at all: when it is set only by a plain
+assignment (moved entirely out of its literal), that assignment's own
+value becomes the sole effective value instead of erroring -- a real
+field-testing case found a field moved this way, same value, still
+flagged as changed.
 
 `sub_field` does not have to come from the agent at all: when a
 `sub_stmts` range sets more than one struct field and the
@@ -221,6 +230,36 @@ statement flagged on any field's own change, since `sub_stmts` alone
 cannot tell which field a requirement actually names. Never a guess:
 zero matches, or more than one, both leave the ref at its coarser
 `sub_stmts` anchor.
+
+`sub_stmts` does not have to come from the agent either, one level up:
+when NEITHER `sub_stmts` nor `sub_field` is given at all and the
+linked function's own body makes more than one call, and the
+requirement's own text unambiguously names exactly one of those calls
+by its own bare name (gin's own `Default`, calling both `New()` and
+`engine.Use(...)`; a "default middleware" requirement naming `Use`),
+`link.Fill` narrows the whole-symbol link down to that one statement.
+The same never-a-guess rule: a call name used by more than one
+statement in the same function is excluded as ambiguous before
+matching even starts, and zero or more than one textual match leaves
+the ref at the whole symbol, unchanged. A real field-testing find: a
+whole-function link on a constructor like `New` or `Default` flagged
+on any edit to it at all, not just the one statement the requirement
+actually concerns.
+
+A linked function's own fingerprint mismatch can also mean something
+other than "changed": when its current body is exactly one statement
+that calls another function, and that other function's *current*
+fingerprint equals what the linked function's own fingerprint *used to
+be*, the symbol reads as `moved` to that other function instead --
+`codeindex.Index.WrapperTarget`. A real field-testing case: a function
+renamed into a thin wrapper, with its real logic moved verbatim into a
+brand new function the wrapper now calls, is a rename, not a content
+change -- `--explain` already judges this `still_matches`; detection's
+own state needed to agree. Matched by bare call name only (same-
+package, no cross-package or `go/types` resolution), and only when the
+wrapper's body is exactly that one statement -- any more, and its own
+text carries more than just delegation, so it is reported `changed`
+as usual.
 
 `sub_lines` is whichever of `sub_stmts` or `sub_field` actually
 governs, resolved to real file lines (`[42, 42]` above) -- computed

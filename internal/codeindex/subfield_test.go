@@ -193,11 +193,15 @@ func TestFingerprintFieldCatchesLaterReassignment(t *testing.T) {
 	}
 }
 
-// TestFingerprintFieldUnaffectedWhenReassignmentUnchanged is the
-// control: the literal's own value changing, with the reassignment
-// held fixed, must still be caught (already true before this round,
-// confirmed to still hold with the override folded in too).
-func TestFingerprintFieldUnaffectedWhenReassignmentUnchanged(t *testing.T) {
+// TestFingerprintFieldIgnoresLiteralValueWhenAnUnconditionalOverrideWins
+// is the "last assignment wins" design itself (a sixth field-testing
+// round's own fix): once an override unconditionally overwrites what
+// the literal just set, the literal's own specific value has no
+// effect on the symbol's actual behavior at all, so changing it alone
+// must NOT change the fingerprint -- the opposite of this test's own
+// name and assertion before this round, when every assignment was
+// combined into one hash regardless of which one actually governed.
+func TestFingerprintFieldIgnoresLiteralValueWhenAnUnconditionalOverrideWins(t *testing.T) {
 	src := "package x\n\n" +
 		"type Engine struct{ SecureJSONPrefix string }\n\n" +
 		"func New() *Engine {\n" +
@@ -223,8 +227,102 @@ func TestFingerprintFieldUnaffectedWhenReassignmentUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if base != fp2 {
+		t.Fatal("the literal's own value should not matter once an unconditional override always wins")
+	}
+}
+
+// TestFingerprintFieldChangesWithLiteralValueWhenNoOverride is the
+// control: with no override at all, the literal's own value IS the
+// effective value, and changing it must still change the fingerprint
+// -- the "last assignment" is just the literal's own when nothing
+// overrides it.
+func TestFingerprintFieldChangesWithLiteralValueWhenNoOverride(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n\treturn &Engine{SecureJSONPrefix: \"while(1);\"}\n}\n"
+	ix, _ := buildOne(t, src, "x.New")
+	base, err := ix.FingerprintField("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changed := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n\treturn &Engine{SecureJSONPrefix: \"something-else\"}\n}\n"
+	ix2, _ := buildOne(t, changed, "x.New")
+	fp2, err := ix2.FingerprintField("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if base == fp2 {
-		t.Fatal("changing the literal's own value should still change the fingerprint")
+		t.Fatal("with no override, changing the literal's own value should still change the fingerprint")
+	}
+}
+
+// TestFingerprintFieldFollowsAFieldMovedEntirelyOutOfItsLiteral is the
+// real gin case a sixth field-testing round found: the field is no
+// longer a key in any struct literal at all, kept only by a plain
+// assignment elsewhere -- selectField must resolve this (nil
+// *ast.KeyValueExpr, not an error), and the fingerprint must track
+// the override's own value, not treat the missing literal key as
+// "changed" regardless of whether the effective value actually moved.
+func TestFingerprintFieldFollowsAFieldMovedEntirelyOutOfItsLiteral(t *testing.T) {
+	withLiteral := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"\treturn engine\n" +
+		"}\n"
+	ix, _ := buildOne(t, withLiteral, "x.New")
+	base, err := ix.FingerprintField("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	movedOutSameValue := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{}\n" +
+		"\tengine.SecureJSONPrefix = \"while(1);\"\n" +
+		"\treturn engine\n" +
+		"}\n"
+	ix2, _ := buildOne(t, movedOutSameValue, "x.New")
+	fp2, err := ix2.FingerprintField("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatalf("moving the field out of the literal, same value, should still resolve cleanly: %v", err)
+	}
+	if base != fp2 {
+		t.Fatal("the effective value did not change (still \"while(1);\"), so the fingerprint should not either")
+	}
+
+	movedOutDifferentValue := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{}\n" +
+		"\tengine.SecureJSONPrefix = \"something-else\"\n" +
+		"\treturn engine\n" +
+		"}\n"
+	ix3, _ := buildOne(t, movedOutDifferentValue, "x.New")
+	fp3, err := ix3.FingerprintField("x.New", "SecureJSONPrefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base == fp3 {
+		t.Fatal("a genuinely different effective value should still change the fingerprint")
+	}
+}
+
+// TestFingerprintFieldErrorsWhenFieldHasNoLiteralAndNoOverride is the
+// control: when the field is neither a literal key nor ever assigned,
+// there is nothing to resolve -- still an error, never a guess.
+func TestFingerprintFieldErrorsWhenFieldHasNoLiteralAndNoOverride(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine { return &Engine{} }\n"
+	ix, _ := buildOne(t, src, "x.New")
+	if _, err := ix.FingerprintField("x.New", "SecureJSONPrefix"); err == nil {
+		t.Fatal("want an error: the field is set nowhere at all")
 	}
 }
 

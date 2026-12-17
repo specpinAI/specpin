@@ -1634,3 +1634,136 @@ still reports `changed` even though explain now correctly says
 `still_matches` for it; and the two whole-function links on `New`/
 `Default` flag on any edit to that function, the same coarse-anchor
 shape G35 just fixed for narrower links, not yet applied there.
+
+## Round 18: the "smaller noise" bucket closed (G36-G38)
+
+The user asked for the three remaining items directly: "fix the
+remaining smaller-noise items too."
+
+**G36. A field moved entirely out of its struct literal, same
+effective value, still flagged.** `selectField` required the field to
+be a literal key somewhere; a field kept only by a plain assignment
+(no literal key at all) errored, and `checkSymbol` treats any error
+here as `changed`, regardless of whether the effective value actually
+moved. Separately, `FingerprintField`/`FingerprintRange` combined
+*every* assignment's own value into one hash, so even with the field
+still present in its literal, the field's own fingerprint was
+sensitive to how many assignments existed, not just what the final
+one said -- a field with a redundant, value-preserving override added
+or removed would spuriously flip the result.
+
+**Work.** `selectField`'s zero-literal-match case no longer errors
+outright: if `fieldOverrideAssigns` finds at least one plain
+assignment to the field, it returns a nil `*ast.KeyValueExpr` and no
+error (every caller already tolerates this). `FingerprintField` now
+hashes only the *last* assignment's own value (the literal's, if there
+are no overrides, else the last override's) -- the effective value,
+not a combination of every one. `FingerprintRange` keeps the selected
+statements' own text always hashed in full (that is what `sub_stmts`
+anchors), but its own override-folding (beyond that anchored text)
+switched to the same last-wins rule via a new `lastOverrideStmtsFor`,
+kept deliberately separate from the existing `overrideStmtsFor`
+(reference *discovery*, via `ReferencedSymbolsInRange`, still scans
+every override -- excluding an earlier one there risks missing a
+genuine reference it names, a false negative this project never
+trades away just to match the fingerprint's own narrower question).
+`FieldLines` falls back to the last override's own location when
+there is no literal key to point at.
+
+**Tests.**
+`TestFingerprintFieldIgnoresLiteralValueWhenAnUnconditionalOverrideWins`
+(the old assertion, now inverted -- a prior round's test asserted the
+literal's value always mattered; it does not, once an unconditional
+override always wins),
+`TestFingerprintFieldChangesWithLiteralValueWhenNoOverride` (the
+control),
+`TestFingerprintFieldFollowsAFieldMovedEntirelyOutOfItsLiteral`,
+`TestFingerprintFieldErrorsWhenFieldHasNoLiteralAndNoOverride` (the
+control: nothing at all sets the field),
+`TestFingerprintRangeIgnoresARemovedOverrideWithTheSameEffectiveValue`
+(`codeindex`);
+`TestSubFieldStableWhenFieldMovesOutOfLiteralWithSameEffectiveValue`,
+`TestSubFieldFlagsWhenFieldMovesOutOfLiteralWithDifferentValue` (the
+control) (`drift`, end to end) -- confirmed, via a temporary revert,
+to fail without the fix.
+
+**G37. A rename behind a wrapper still reported `changed`.** A linked
+function renamed into a thin wrapper, with its real logic moved
+verbatim into a brand new function it now calls, kept its own ID (so
+the existing `ByFingerprint`-based move detection, which only fires
+when a ref's own ID disappears, never applied) but its own text
+genuinely changed (to the wrapper call) -- a real content change by
+the letter of the rule, but not in spirit: `--explain` already judged
+it `still_matches`.
+
+**Work.** A new `codeindex.Index.WrapperTarget(symbolID)` reports
+whether `symbolID`'s own current body is exactly one statement that
+calls another same-package func or method (directly, as a return
+value, matched by bare name the same way `ReferencedSymbols` itself
+resolves a same-package call -- ambiguous between two same-named
+methods counts as no match, never a guess). `checkSymbol`'s own
+fingerprint-mismatch case now checks this before settling on
+`changed`: if the wrapper's target exists and that target's *current*
+fingerprint equals the ref's own *baseline* fingerprint, the symbol
+reports `moved` to that target instead -- the exact same shape as a
+disappeared-ID move, just reached through a different path. Scoped to
+a true one-statement wrapper only; any more in the body and it is
+reported `changed` as usual, since its own text then carries more
+than delegation.
+
+**Tests.** `TestWrapperTargetFindsReturnedCall`,
+`TestWrapperTargetFindsBareCall`, `TestWrapperTargetFindsMethodCall`,
+`TestWrapperTargetRejectsMoreThanOneStatement`,
+`TestWrapperTargetRejectsNonCallBody`,
+`TestWrapperTargetRejectsAmbiguousMethodName` (`codeindex`);
+`TestRenameBehindWrapperIsMoved`,
+`TestChangedWrapperBodyIsNotMisreadAsMoved` (the control: a wrapper
+whose target's current body is genuinely different, not a rename)
+(`drift`, end to end) -- confirmed, by deleting `wrapper.go` entirely,
+that the test suite does not even compile without it. One pre-
+existing test's own fixture (`TestExplainInputIncludesNewlyReferencedSymbol`)
+collided with this new mechanism by coincidence -- its `Login`
+function's trivial original body (`return true`) happened to share a
+fingerprint with the new `Helper` it was refactored to call, reading
+as a rename when the test meant to exercise an unrelated gap. Fixed
+by giving `Login`'s own original body distinct content, the same kind
+of fixture-collision fix a `RateLimit`/`Register` pair needed earlier
+in this project for the identical reason.
+
+**G38. Whole-function links on `New`/`Default`-style constructors
+flagged on any edit to them.** The same coarse-anchor shape G35 fixed
+for `sub_stmts`, one level coarser: a requirement linked to the whole
+symbol (neither `sub_stmts` nor `sub_field` given) has no way to say
+it only concerns one particular statement.
+
+**Work.** A new `codeindex.Index.StatementCallNames(symbolID)` maps
+each of a function's own top-level statements that is (or returns, or
+assigns from) a call to that call's own bare callee name and 1-indexed
+position -- excluding any name used by more than one statement
+(ambiguous, never a guess at which one). `link.Fill` gained a parallel
+whole-symbol auto-narrow: when neither `sub_stmts` nor `sub_field` was
+given and the requirement's own text unambiguously names exactly one
+such call, the link narrows to just that one statement (via the
+existing `sub_stmts` machinery), exactly as if the agent had supplied
+it. `bestMatchingField` (G35) was renamed `bestMatchingName` and its
+stopword list likewise, since it is now the shared matcher for both a
+struct field's name and a statement's own call name, not field names
+specifically.
+
+**Tests.** `TestStatementCallNamesFindsEachKind`,
+`TestStatementCallNamesExcludesAmbiguousRepeatedName`,
+`TestStatementCallNamesEmptyForNoCalls` (`codeindex`);
+`TestFillAutoNarrowsWholeSymbolLinkToOneStatementWhenUnambiguous`,
+`TestFillDoesNotAutoNarrowWholeSymbolLinkWhenNoCallClearlyMatches`,
+`TestFillDoesNotAutoNarrowWholeSymbolLinkWhenAgentGaveSubStmts` (`link`)
+-- confirmed, by deleting `statementcalls.go` entirely, that the test
+suite does not even compile without it.
+
+G36-G38 all verified against the full suite, `-race` included, zero
+regressions. **Consequences.** Every item from the seventh gin
+round's own ranked list is now closed. What remains open: the
+standing design question from Round 13 (a `partial` requirement
+reading as "drifted" on any edit, whether or not the edit touches the
+actual gap the agent flagged), and the two items held at the user's
+own direction (the NG-1 relink hint's noise; full build-constraint
+evaluation).

@@ -244,6 +244,48 @@ func TestFingerprintRangeCatchesLaterReassignment(t *testing.T) {
 	}
 }
 
+// TestFingerprintRangeIgnoresARemovedOverrideWithTheSameEffectiveValue
+// is FingerprintField's own "last assignment wins" design, applied to
+// sub_stmts' own override folding: the selected statement's own text
+// is always part of the fingerprint (by design -- that is what
+// sub_stmts anchors), but the OVERRIDES folded in beyond it now only
+// count the last one per field, not every one combined. Removing an
+// earlier override that an unconditional later one always overwrote
+// anyway changes nothing about the symbol's actual behavior, so it
+// must not change the fingerprint either, even though the selected
+// statement's own text is identical in both versions.
+func TestFingerprintRangeIgnoresARemovedOverrideWithTheSameEffectiveValue(t *testing.T) {
+	src := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"\tengine.SecureJSONPrefix = \"something-else\"\n" + // a now-irrelevant earlier override
+		"\tengine.SecureJSONPrefix = \"final\"\n" + // the one that actually governs
+		"\treturn engine\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.New")
+	base, err := ix.FingerprintRange("x.New", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	withoutEarlierOverride := "package x\n\n" +
+		"type Engine struct{ SecureJSONPrefix string }\n\n" +
+		"func New() *Engine {\n" +
+		"\tengine := &Engine{SecureJSONPrefix: \"while(1);\"}\n" +
+		"\tengine.SecureJSONPrefix = \"final\"\n" +
+		"\treturn engine\n" +
+		"}\n"
+	ix2, _ := buildOne(t, withoutEarlierOverride, "x.New")
+	fp2, err := ix2.FingerprintRange("x.New", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base != fp2 {
+		t.Fatal("removing an override that the final, unconditional one always overwrote anyway should not change the fingerprint")
+	}
+}
+
 // TestRangeOverrideSourceAndLinesFindTheReassignment is explain's own
 // gap closed: FingerprintRange already folds a later reassignment
 // into the fingerprint, but nothing showed its actual text or

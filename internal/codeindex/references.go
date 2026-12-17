@@ -165,7 +165,11 @@ func (ix *Index) ReferencedSymbolsInField(symbolID, field string) ([]Symbol, err
 	if err != nil {
 		return nil, err
 	}
-	exprs := append([]ast.Expr{kv.Value}, fieldOverrideExprs(fd, field)...)
+	var exprs []ast.Expr
+	if kv != nil {
+		exprs = append(exprs, kv.Value)
+	}
+	exprs = append(exprs, fieldOverrideExprs(fd, field)...)
 	stmts := make([]ast.Stmt, len(exprs))
 	for i, e := range exprs {
 		stmts[i] = &ast.ExprStmt{X: e}

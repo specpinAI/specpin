@@ -76,19 +76,26 @@ func (ix *Index) selectStmts(symbolID string, stmtStart, stmtEnd int) (*token.Fi
 // stmtEnd'th top-level statements, using the same position/comment-
 // stripped hashing as a whole symbol's fingerprint, so a reformat or a
 // comment edit anywhere in the function does not change the result.
-// Also folds in every later plain assignment, anywhere else in the
-// function, to any struct field the selected statements themselves
-// set (fieldOverrideExprs, the same folding FingerprintField already
-// does for its own one named field) -- a real gap field-testing
-// found: a sub_stmts range selecting a struct literal construction,
-// later overridden by a statement *outside* the selected range, was
-// invisible, since the selected statements' own text never changed.
+// Also folds in, for every struct field the selected statements
+// themselves set, the *last* later plain assignment to that same
+// field anywhere else in the function (lastOverrideStmtsFor, the same
+// effective-value reasoning FingerprintField already uses for its own
+// one named field) -- a real gap field-testing found: a sub_stmts
+// range selecting a struct literal construction, later overridden by
+// a statement *outside* the selected range, was invisible, since the
+// selected statements' own text never changed. Only the last override
+// per field counts, not every one combined: an earlier override's
+// own text changing, when a later, unconditional one always
+// overwrites it anyway, is not itself a behavior change, and
+// combining every one meant a field moving between an unchanged
+// number of overrides could spuriously flip the result even at the
+// same effective value.
 func (ix *Index) FingerprintRange(symbolID string, stmtStart, stmtEnd int) (string, error) {
 	_, _, fd, stmts, err := ix.selectStmts(symbolID, stmtStart, stmtEnd)
 	if err != nil {
 		return "", err
 	}
-	return fingerprint(&ast.BlockStmt{List: append(append([]ast.Stmt{}, stmts...), overrideStmtsFor(fd, stmts)...)}), nil
+	return fingerprint(&ast.BlockStmt{List: append(append([]ast.Stmt{}, stmts...), lastOverrideStmtsFor(fd, stmts)...)}), nil
 }
 
 // SubRangeLines returns the current absolute file lines spanned by
@@ -178,6 +185,26 @@ func overrideStmtsFor(fd *ast.FuncDecl, stmts []ast.Stmt) []ast.Stmt {
 	for _, name := range fieldNamesSetIn(stmts) {
 		for _, e := range fieldOverrideExprs(fd, name) {
 			extra = append(extra, &ast.ExprStmt{X: e})
+		}
+	}
+	return extra
+}
+
+// lastOverrideStmtsFor is overrideStmtsFor's own fingerprint-hashing
+// counterpart: for each struct field stmts itself sets, only the
+// *last* later override anywhere else in fd, not every one of them --
+// FingerprintRange's own effective-value reasoning. Reference
+// discovery (ReferencedSymbolsInRange, via overrideStmtsFor above)
+// deliberately keeps every override instead: excluding an earlier
+// one there would risk missing a genuine reference it names, a real
+// false negative this project never accepts just to match
+// FingerprintRange's own narrower "which value actually governs"
+// question.
+func lastOverrideStmtsFor(fd *ast.FuncDecl, stmts []ast.Stmt) []ast.Stmt {
+	var extra []ast.Stmt
+	for _, name := range fieldNamesSetIn(stmts) {
+		if overrides := fieldOverrideExprs(fd, name); len(overrides) > 0 {
+			extra = append(extra, &ast.ExprStmt{X: overrides[len(overrides)-1]})
 		}
 	}
 	return extra

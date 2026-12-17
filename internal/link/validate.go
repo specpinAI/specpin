@@ -230,7 +230,7 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 						if s.SubField == "" {
 							if names, err := ix.FieldNamesInRange(s.ID, s.SubStmts[0], s.SubStmts[1]); err == nil && len(names) > 1 {
 								if req, ok := reqByID[item.Req]; ok {
-									if field, ok := bestMatchingField(names, req.Text+" "+req.Quote); ok {
+									if field, ok := bestMatchingName(names, req.Text+" "+req.Quote); ok {
 										s.SubField = field // falls through to the SubField block below, as if the agent had given it
 									}
 								}
@@ -249,6 +249,38 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 						ref.SubFingerprint = fp
 						if lines, err := ix.FieldLines(s.ID, s.SubField); err == nil {
 							ref.SubLines = &lines
+						}
+					}
+				}
+				if s.SubStmts == nil && s.SubField == "" {
+					// Auto-narrow a whole-symbol link to one statement
+					// when the requirement's own text unambiguously
+					// names exactly one call this symbol's own body
+					// makes -- the same unambiguous-match-only rule as
+					// sub_stmts' own auto-narrow to sub_field just
+					// above, one anchor level coarser. A real field-
+					// testing find: a whole-function link on a
+					// constructor like New or Default (gin's own
+					// "default middleware" requirement, naming the one
+					// engine.Use(...) call it actually means) flagged
+					// on any edit to that function at all, not just the
+					// one statement the requirement actually concerns.
+					if names, err := ix.StatementCallNames(s.ID); err == nil && len(names) > 1 {
+						if req, ok := reqByID[item.Req]; ok {
+							var callNames []string
+							for name := range names {
+								callNames = append(callNames, name)
+							}
+							if name, ok := bestMatchingName(callNames, req.Text+" "+req.Quote); ok {
+								pos := names[name]
+								if fp, err := ix.FingerprintRange(s.ID, pos, pos); err == nil {
+									ref.SubStmts = &[2]int{pos, pos}
+									ref.SubFingerprint = fp
+									if lines, err := ix.SubRangeLines(s.ID, pos, pos); err == nil {
+										ref.SubLines = &lines
+									}
+								}
+							}
 						}
 					}
 				}
@@ -282,12 +314,12 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 	return out, notes
 }
 
-// fieldMatchStopwords are short, common connector words skipped when
-// scoring a field name's own camelCase words against a requirement's
-// text -- without this, a word like "by" or "on" matches almost any
-// requirement as a coincidental substring, making bestMatchingField's
-// own "every word must appear" rule meaningless.
-var fieldMatchStopwords = map[string]bool{
+// nameMatchStopwords are short, common connector words skipped when
+// scoring a candidate name's own camelCase words against a
+// requirement's text -- without this, a word like "by" or "on"
+// matches almost any requirement as a coincidental substring, making
+// bestMatchingName's own "every word must appear" rule meaningless.
+var nameMatchStopwords = map[string]bool{
 	"a": true, "an": true, "the": true, "by": true, "of": true,
 	"to": true, "in": true, "is": true, "on": true, "at": true,
 	"it": true, "or": true, "and": true, "for": true, "with": true,
@@ -324,21 +356,22 @@ func splitCamelWords(name string) []string {
 	return words
 }
 
-// bestMatchingField returns the one field in fields every one of
-// whose own camelCase words (skipping fieldMatchStopwords) appears
-// somewhere in text, case-insensitive -- but only when EXACTLY ONE
-// field qualifies. Zero matches, or more than one, both report
-// ok=false: narrowing to the wrong field would silently stop
-// tracking the real one, a false negative, so this only ever acts
-// when there is one unambiguous answer, never a guess among several.
-func bestMatchingField(fields []string, text string) (field string, ok bool) {
+// bestMatchingName returns the one name in names every one of whose
+// own camelCase words (skipping nameMatchStopwords) appears somewhere
+// in text, case-insensitive -- but only when EXACTLY ONE name
+// qualifies. Zero matches, or more than one, both report ok=false:
+// narrowing to the wrong name (a struct field, or a statement's own
+// call name) would silently stop tracking the real one, a false
+// negative, so this only ever acts when there is one unambiguous
+// answer, never a guess among several.
+func bestMatchingName(names []string, text string) (name string, ok bool) {
 	lower := strings.ToLower(text)
 	count := 0
-	for _, f := range fields {
+	for _, f := range names {
 		words := splitCamelWords(f)
 		matched := false
 		for _, w := range words {
-			if fieldMatchStopwords[w] {
+			if nameMatchStopwords[w] {
 				continue
 			}
 			matched = true
@@ -348,14 +381,14 @@ func bestMatchingField(fields []string, text string) (field string, ok bool) {
 			}
 		}
 		if matched {
-			field = f
+			name = f
 			count++
 		}
 	}
 	if count != 1 {
 		return "", false
 	}
-	return field, true
+	return name, true
 }
 
 func symbolBaseName(id string) string {

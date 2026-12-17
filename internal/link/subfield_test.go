@@ -229,7 +229,7 @@ func TestFillDoesNotAutoNarrowWhenNoFieldClearlyMatches(t *testing.T) {
 
 // TestFillDoesNotAutoNarrowWhenBothFieldsMatch checks the other
 // ambiguous case: a requirement whose text happens to name BOTH
-// fields must also stay at sub_stmts -- bestMatchingField only ever
+// fields must also stay at sub_stmts -- bestMatchingName only ever
 // acts on exactly one unambiguous match, never picks one of several.
 func TestFillDoesNotAutoNarrowWhenBothFieldsMatch(t *testing.T) {
 	ix := subFieldIndex(t)

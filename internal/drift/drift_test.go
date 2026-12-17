@@ -153,6 +153,66 @@ func TestRenameIsMoved(t *testing.T) {
 	}
 }
 
+// TestRenameBehindWrapperIsMoved is the real gin case (X14) a seventh
+// field-test round found: unlike TestRenameIsMoved, the linked
+// symbol's own ID does NOT disappear -- it becomes a thin wrapper
+// calling a brand new function that now holds its original logic
+// verbatim. Must still read as "moved" to that new function, not
+// "changed" with no real content change behind it -- --explain
+// already correctly judges this "still_matches".
+func TestRenameBehindWrapperIsMoved(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "Basic auth checks credentials.", Quote: "Basic auth checks credentials."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.BasicAuth","role":"implements"}]}]}`
+	src := "package x\n\nfunc BasicAuth() bool {\n\trealm := \"Authorization Required\"\n\treturn len(realm) > 0\n}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func BasicAuthWithRealm() bool {\n\trealm := \"Authorization Required\"\n\treturn len(realm) > 0\n}\n\n"+
+		"func BasicAuth() bool {\n\treturn BasicAuthWithRealm()\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqMoved {
+		t.Fatalf("got %v, want moved", req.State)
+	}
+	if len(req.Symbols) != 1 || req.Symbols[0].ID != "x.BasicAuthWithRealm" {
+		t.Fatalf("got %+v", req.Symbols)
+	}
+}
+
+// TestChangedWrapperBodyIsNotMisreadAsMoved is the control: a
+// one-statement wrapper calling a function whose CURRENT fingerprint
+// does not match the wrapper's own BASELINE fingerprint is a genuine
+// change, not a rename -- WrapperTarget's own match only fires when
+// the callee's current code is exactly what the wrapper's own code
+// used to be.
+func TestChangedWrapperBodyIsNotMisreadAsMoved(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "Basic auth checks credentials.", Quote: "Basic auth checks credentials."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.BasicAuth","role":"implements"}]}]}`
+	src := "package x\n\nfunc BasicAuth() bool {\n\trealm := \"Authorization Required\"\n\treturn len(realm) > 0\n}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func BasicAuthWithRealm() bool {\n\treturn false\n}\n\n"+ // a genuinely different body
+		"func BasicAuth() bool {\n\treturn BasicAuthWithRealm()\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqChanged {
+		t.Fatalf("got %v, want changed (the wrapped function's own body is genuinely different, not a rename)", req.State)
+	}
+}
+
 func TestMoveToOtherFileIsOK(t *testing.T) {
 	st, r, _ := setup(t, "package x\n\nconst codeTTL = 5\n", reqsTTL, replyTTL)
 	r.Remove("f.go")
