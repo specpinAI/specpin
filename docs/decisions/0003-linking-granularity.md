@@ -2004,3 +2004,34 @@ end to end) -- confirmed, via a temporary revert of the non-test
 changes, that all four fail (two with a compile error, two with the
 exact old "generic omission, no non-goal named" symptom) without the
 fix, and pass with it.
+
+**G45. `specpin verify`'s exit code could not tell "nothing new
+happened" from "a baseline's own pre-existing gap."** gin's own
+baseline already carries two `partial` and one `not_implemented`
+requirement -- ordinary, already-approved gaps, not new drift -- but
+`NeedsAttention` counts both toward the same non-zero exit code
+`changed`/`moved`/`missing`/`stale` use. Every run, clean or
+genuinely drifted, exited 3 either way, so CI could never gate on
+"did anything change" at all.
+
+**Work.** A new `Summary.DriftOnly()` counts only
+`changed`/`moved`/`missing`/`stale`/`omitted`, deliberately excluding
+`partial`/`not_implemented` (an already-known, on-record gap, not
+something that changed). `specpin verify` gained `--fail-on`, one of
+`"attention"` (default, `NeedsAttention`, unchanged from before) or
+`"changed"` (`DriftOnly`) -- an explicit opt-in, not a change to the
+existing default, since both known-gap statuses are still a real
+finding worth surfacing by default; a CI pipeline that specifically
+wants "only tell me about new drift" now has a way to ask for exactly
+that instead of either accepting permanent non-zero exits or losing
+the partial/not_implemented signal altogether.
+
+**Tests.** `TestDriftOnlyIgnoresPartialAndNotImplemented`,
+`TestDriftOnlyCountsRealDrift` (`drift`, direct `Summary` values, no
+fixture needed);
+`TestVerifyFailOnChangedIgnoresPreexistingPartialAndNotImplemented`,
+`TestVerifyFailOnChangedStillFlagsRealDrift`,
+`TestVerifyFailOnRejectsUnknownValue` (`cmd/specpin`, end to end) --
+confirmed, via a temporary revert, that the `drift` tests fail to
+compile and the two behavioral `cmd/specpin` tests fail with the exact
+old symptom (exit 3 regardless, or an undefined flag) without the fix.

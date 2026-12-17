@@ -421,6 +421,32 @@ func TestVerifyLeavesOKSymbolsWithoutCommits(t *testing.T) {
 	}
 }
 
+// TestDriftOnlyIgnoresPartialAndNotImplemented is G45's own motivating
+// case: a baseline that already carries a partial and a not_implemented
+// requirement must not, on its own, make DriftOnly true -- only
+// NeedsAttention (the plain-attention bar) should see those.
+func TestDriftOnlyIgnoresPartialAndNotImplemented(t *testing.T) {
+	s := Summary{Partial: 2, NotImplemented: 1}
+	if s.DriftOnly() {
+		t.Fatalf("partial/not_implemented alone should not count as drift, got DriftOnly() == true for %+v", s)
+	}
+	if !s.NeedsAttention() {
+		t.Fatalf("partial/not_implemented should still count toward NeedsAttention, got false for %+v", s)
+	}
+}
+
+// TestDriftOnlyCountsRealDrift: each of the states that genuinely
+// represent something changing since linking still counts.
+func TestDriftOnlyCountsRealDrift(t *testing.T) {
+	for _, s := range []Summary{
+		{Changed: 1}, {Moved: 1}, {Missing: 1}, {Stale: 1}, {Omitted: 1},
+	} {
+		if !s.DriftOnly() {
+			t.Fatalf("want DriftOnly() == true for %+v", s)
+		}
+	}
+}
+
 func TestReportDeterministic(t *testing.T) {
 	st, r, _ := setup(t, "package x\n\nconst codeTTL = 5\n", reqsTTL, replyTTL)
 	ix := buildIndex(t, r.Dir)

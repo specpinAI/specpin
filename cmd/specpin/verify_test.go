@@ -57,6 +57,54 @@ func TestVerifyExitCodes(t *testing.T) {
 	}
 }
 
+// TestVerifyFailOnChangedIgnoresPreexistingPartialAndNotImplemented is
+// G45's own motivating case: a baseline that already carries a
+// not_implemented requirement makes a plain `specpin verify` exit
+// non-zero forever, with no way to tell "nothing new happened" apart
+// from "something actually drifted" -- exactly what a CI gate needs.
+// `--fail-on changed` ignores it; the default ("attention") still
+// flags it, unchanged from before this flag existed.
+func TestVerifyFailOnChangedIgnoresPreexistingPartialAndNotImplemented(t *testing.T) {
+	repo := setupApprovedDocForLink(t)
+	setAgentReply(t, repo, `{"items":[{"req":"O-1","status":"not_implemented","how":"Nothing checks this yet."}]}`)
+	mustRun(t, "link", "doc")
+	mustRun(t, "approve", "doc", "--links")
+
+	if _, err := runVerify(t); !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("default --fail-on attention should flag the baseline's own not_implemented requirement, got %v", err)
+	}
+	if out, err := runVerify(t, "--fail-on", "changed"); err != nil {
+		t.Fatalf("--fail-on changed should ignore a pre-existing not_implemented requirement with nothing new since, got %v:\n%s", err, out)
+	}
+}
+
+// TestVerifyFailOnChangedStillFlagsRealDrift: the flag narrows what
+// counts, it does not turn verify into a no-op -- a genuine code
+// change must still exit non-zero either way.
+func TestVerifyFailOnChangedStillFlagsRealDrift(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\treturn len(code) == 8\n}\n")
+	repo.Commit("widen the code")
+
+	if _, err := runVerify(t, "--fail-on", "changed"); !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("--fail-on changed should still flag a real change, got %v", err)
+	}
+}
+
+// TestVerifyFailOnRejectsUnknownValue: a typo must fail fast as a
+// usage error, not silently fall back to either behavior.
+func TestVerifyFailOnRejectsUnknownValue(t *testing.T) {
+	setupVerifiedDoc(t)
+	if _, err := runVerify(t, "--fail-on", "bogus"); err == nil {
+		t.Fatal("want a usage error for an unknown --fail-on value")
+	} else {
+		var u usageError
+		if !errors.As(err, &u) {
+			t.Fatalf("want a usage error, got %v", err)
+		}
+	}
+}
+
 func TestVerifyJSONSchema(t *testing.T) {
 	setupVerifiedDoc(t)
 	out, err := runVerify(t, "--json")

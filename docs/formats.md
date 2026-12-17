@@ -616,3 +616,17 @@ and folded `not_implemented` into `unlinked` -- both let a known,
 approved gap pass `verify` clean indefinitely, as long as nobody
 touched that code again. Found by running this against a real repo,
 not by a unit test.
+
+`specpin verify --fail-on changed` (G45) exits non-zero only for
+`Summary.DriftOnly`'s own narrower bar: `changed`/`moved`/`missing`/
+`stale`/omitted, never a bare `partial` or `not_implemented` with
+nothing new since linking. A real field-testing find: a baseline that
+already carries a partial or not_implemented requirement (common --
+most repos have a few) otherwise makes the default `NeedsAttention`
+exit code identical whether or not anything new actually happened,
+which a CI gate specifically needs to tell apart. The default remains
+`--fail-on attention` (`NeedsAttention`, unchanged from before this
+flag existed) -- both known-gap statuses are still a real, on-record
+finding worth surfacing by default; `--fail-on changed` is an explicit
+opt-in for a narrower question ("did anything change since I last
+looked").

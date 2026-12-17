@@ -236,6 +236,22 @@ func (s Summary) NeedsAttention() bool {
 	return s.Changed+s.Moved+s.Missing+s.Stale+s.Partial+s.NotImplemented+s.Omitted > 0
 }
 
+// DriftOnly reports whether anything in s represents a change since
+// linking or approval -- changed, moved, missing or stale code, or a
+// newly omitted symbol -- deliberately excluding Partial and
+// NotImplemented, a linking agent's own already-known, on-record gap
+// rather than something that changed. `specpin verify --fail-on
+// changed` (G45) uses this instead of NeedsAttention: a baseline that
+// already carries a partial or not_implemented requirement otherwise
+// makes NeedsAttention's own exit code identical whether or not
+// anything new actually happened since the link was approved -- a
+// real field-testing find (gin's own baseline already had two partial
+// and one not_implemented requirement, so every run, clean or
+// drifted, exited the same way and CI could never tell them apart).
+func (s Summary) DriftOnly() bool {
+	return s.Changed+s.Moved+s.Missing+s.Stale+s.Omitted > 0
+}
+
 // Report is the result of Check or Verify. GeneratedAt, Commit and
 // Dirty are left at their zero value by Check; Verify and `specpin
 // verify` fill them in once they know the repo's current commit and

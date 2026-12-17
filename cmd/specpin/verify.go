@@ -25,12 +25,16 @@ func cmdVerify(args []string, out, errOut io.Writer) error {
 	explain := fs.Bool("explain", false, "ask the agent whether each change still matches, one at a time")
 	parallel := fs.Int("parallel", 1, fmt.Sprintf("with --explain, ask about this many requirements at once (max %d)", drift.MaxExplainParallel))
 	timeout := fs.Duration("timeout", 5*time.Minute, "how long to wait for the agent, per requirement")
+	failOn := fs.String("fail-on", "attention", `when to exit non-zero: "attention" (any partial, not-implemented, changed, moved, missing, stale or omitted finding -- the default) or "changed" (only actual drift since linking: changed, moved, missing, stale or omitted, ignoring a baseline's own pre-existing partial/not-implemented requirements)`)
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 0 {
 		return usageError("verify takes no positional arguments; use --doc to filter")
+	}
+	if *failOn != "attention" && *failOn != "changed" {
+		return usageError(fmt.Sprintf(`--fail-on must be "attention" or "changed", got %q`, *failOn))
 	}
 	st, err := open()
 	if err != nil {
@@ -99,7 +103,11 @@ func cmdVerify(args []string, out, errOut io.Writer) error {
 		printVerifyHuman(out, rep)
 	}
 
-	if rep.Summary.NeedsAttention() {
+	needsAttention := rep.Summary.NeedsAttention()
+	if *failOn == "changed" {
+		needsAttention = rep.Summary.DriftOnly()
+	}
+	if needsAttention {
 		return errNeedsAttention
 	}
 	return nil
