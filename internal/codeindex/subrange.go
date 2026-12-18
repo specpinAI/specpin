@@ -98,6 +98,52 @@ func (ix *Index) FingerprintRange(symbolID string, stmtStart, stmtEnd int) (stri
 	return fingerprint(&ast.BlockStmt{List: append(append([]ast.Stmt{}, stmts...), lastOverrideStmtsFor(fd, stmts)...)}), nil
 }
 
+// TopLevelStatementCount returns symbolID's own CURRENT total
+// top-level statement count -- every statement, unlike
+// TopLevelCallStatementCount above (call-shaped only, G55's own
+// narrower metric for a different purpose: detecting brand-new CALL
+// behavior added outside a narrowed anchor, deliberately blind to a
+// non-call statement). G60 needs the total instead: inserting or
+// removing ANY top-level statement, call-shaped or not, shifts every
+// later SubStmts position by one -- a bare assignment or a debug-log
+// guard shifts a later anchor exactly as much as a new call would.
+func (ix *Index) TopLevelStatementCount(symbolID string) (int, error) {
+	_, _, fd, err := ix.parseSymbolFuncDecl(symbolID)
+	if err != nil {
+		return 0, err
+	}
+	return len(fd.Body.List), nil
+}
+
+// FindRangeByFingerprint searches every length-statement window of
+// symbolID's own CURRENT top-level statements (1-indexed start
+// positions 1..n-length+1) for one whose own FingerprintRange equals
+// want, returning every start index found, ascending -- empty, never
+// an error, when symbolID has fewer than length statements or
+// nothing matches. G60's own re-anchoring primitive: a SubStmts
+// range's stored position can no longer be trusted once something is
+// inserted or removed before it in the same function (a known,
+// previously-accepted residual limit -- see SubStmts's own doc
+// comment in store.SymbolRef), but the range's own CONTENT, if it
+// never actually changed, is still findable somewhere else in the
+// function by its own fingerprint. Exactly one match means the
+// content simply moved, not changed; the caller (drift's own
+// resolveSubStmtsAnchor) decides what more than one, or none, means.
+func (ix *Index) FindRangeByFingerprint(symbolID string, length int, want string) ([]int, error) {
+	_, _, fd, err := ix.parseSymbolFuncDecl(symbolID)
+	if err != nil {
+		return nil, err
+	}
+	n := len(fd.Body.List)
+	var starts []int
+	for i := 1; i+length-1 <= n; i++ {
+		if fp, err := ix.FingerprintRange(symbolID, i, i+length-1); err == nil && fp == want {
+			starts = append(starts, i)
+		}
+	}
+	return starts, nil
+}
+
 // SubRangeLines returns the current absolute file lines spanned by
 // symbolID's stmtStart..stmtEnd'th statements -- for a presentation
 // layer to show a person real file:line, not a statement index.

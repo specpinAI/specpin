@@ -273,6 +273,36 @@ func combineFingerprints(dups []Symbol) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// ReferenceFingerprint returns sym's own comparable fingerprint for
+// reference tracking (store.SymbolRef.RefFingerprints) -- sym's own
+// declared Fingerprint, folded together with its CURRENT init()
+// override fingerprint (FingerprintInitOverrides) when sym is a var
+// with one, the same way a directly-linked var's own InitFingerprint
+// already is. A real field-testing gap (gin's own "agent-view" X1,
+// tenth round): G24 tracks a var's own init() override only when that
+// var IS the linked ref itself; a var merely REFERENCED by some other
+// linked function (read, never itself linked) had its own init()
+// override tracked nowhere at all -- an agent that links a
+// requirement to a function reading NotFoundBody, rather than to
+// NotFoundBody directly, saw no drift at all when a later init()
+// quietly rewrote it, since NotFoundBody's own DECLARED fingerprint
+// never changed. sym.Fingerprint alone, unchanged, for anything that
+// is not a var, or a var with no override -- the ordinary case.
+func (ix *Index) ReferenceFingerprint(sym Symbol) string {
+	if sym.Kind != KindVar {
+		return sym.Fingerprint
+	}
+	initFP, err := ix.FingerprintInitOverrides(sym.ID)
+	if err != nil || initFP == "" {
+		return sym.Fingerprint
+	}
+	h := sha256.New()
+	h.Write([]byte(sym.Fingerprint))
+	h.Write([]byte{0})
+	h.Write([]byte(initFP))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // Build indexes the live working tree rooted at root.
 func Build(root string, opts Options) (*Index, error) {
 	files, err := gatherLive(root)

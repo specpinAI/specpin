@@ -349,6 +349,15 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 						ref.AnchorStmtCount = n
 					}
 				}
+				if ref.SubStmts != nil {
+					// G60: only a position-based anchor can ever shift --
+					// SubField is matched by key, immune by construction.
+					// Recorded the same way AnchorStmtCount is, errors
+					// left at the zero value ("not tracked").
+					if n, err := ix.TopLevelStatementCount(s.ID); err == nil {
+						ref.AnchorStmtTotal = n
+					}
+				}
 			}
 			if refs, err := referencedSymbolsFor(ix, ref, linkedDirectly); err == nil && len(refs) > 0 {
 				// A const/var/type ref, or a func/method that references
@@ -358,7 +367,13 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 				m := make(map[string]string, len(refs))
 				files := make(map[string]string, len(refs))
 				for _, r := range refs {
-					m[r.ID] = r.Fingerprint
+					// ReferenceFingerprint, not r.Fingerprint directly
+					// (G59): folds in a referenced var's own CURRENT
+					// init() override, the same way a directly-linked
+					// var's InitFingerprint already does -- otherwise a
+					// var reached only as a reference never has its own
+					// override tracked at all.
+					m[r.ID] = ix.ReferenceFingerprint(r)
 					files[r.ID] = r.File
 				}
 				ref.RefFingerprints = m

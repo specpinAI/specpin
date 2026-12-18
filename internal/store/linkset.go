@@ -143,6 +143,28 @@ type SymbolRef struct {
 	// behavior rather than falsely reporting new code on its very
 	// first check after upgrading.
 	AnchorStmtCount int `json:"anchor_stmt_count,omitempty"`
+	// AnchorStmtTotal is the WHOLE function's own total top-level
+	// statement count (codeindex.Index.TopLevelStatementCount -- every
+	// statement, unlike AnchorStmtCount's call-only one), captured
+	// whenever SubStmts is set and this ref is filled or acked. Used
+	// only to tell a genuine in-place edit to the anchored statement
+	// (the function's own total count unchanged, so nothing was
+	// inserted or removed anywhere in it) apart from an edit landing
+	// at the anchor's own position only because an earlier statement
+	// was inserted or removed somewhere before it, shifting what that
+	// position even refers to (G60, SubStmts's own previously-
+	// accepted "shifts if anything is inserted or removed before it"
+	// residual limit -- see SubStmts's own doc comment above). A real
+	// field-testing find: once this shift happens, blindly trusting
+	// the stored position's CURRENT content, as `ack` used to, let a
+	// later REAL edit at the anchor's TRUE (now-shifted) position go
+	// completely unwatched forever, silently anchored to an unrelated
+	// statement instead. 0 when SubStmts is nil, or for a link set
+	// from before this field existed -- both read as "not tracked,"
+	// the same convention AnchorStmtCount already uses, degrading to
+	// the safer "don't trust this position blindly" behavior rather
+	// than a false "nothing shifted."
+	AnchorStmtTotal int `json:"anchor_stmt_total,omitempty"`
 }
 
 // LinkItem is one requirement's link: its status, a plain-English

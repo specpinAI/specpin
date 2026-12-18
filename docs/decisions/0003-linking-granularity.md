@@ -2715,3 +2715,161 @@ nothing here currently covers). What remains open: the standing
 `partial`-reads-as-drifted design question (Round 13); full
 build-constraint evaluation (held at the user's own direction); item 9
 itself, left for a future round if the user wants it built.
+
+## Round 28: item 9 re-scoped as a real detection gap (G59), and item 10 traced to a second, more serious bug (G60)
+
+Two of Round 27's deferred items, picked up next. Item 9 ("no hint on
+agent-view X1") turned out, on inspection, not to need a new
+relink-hint mechanism at all -- the literal wording ("the requirement
+whose linked function reads a var that new code assigns") describes a
+requirement that is already LINKED, not `not_implemented`, so
+`relink_hint` (gated to `not_implemented` only) was never the right
+mechanism to begin with. Item 10 ("N1 not traced yet... I didn't find
+why") came back from the user with a full, independently-reproduced
+trace across three builds (`93e2944`, `153c477`, and the round-7
+scratch fix), naming the real root cause precisely and proposing the
+fix -- the clearest field-test report this project has received yet.
+
+**G59. A var read only as a REFERENCE never had its own `init()`
+override tracked, only one that IS the directly-linked symbol.**
+G24 (Round 7) added `InitFingerprint`, but only for a var that is
+itself the linked ref. "Agent-view" linking -- the real shape an
+actual agent produces, as opposed to a hand-built scratch fixture --
+often links a requirement to the FUNCTION that reads a var instead of
+to the var directly (gin's own `NotFoundHandler`, reading
+`NotFoundBody`, rather than `NotFoundBody` itself). In that shape, a
+later `init()` rewriting the var changed its real, effective
+behavior, but `changedReferences` only ever compared the var's own
+DECLARED fingerprint (`RefFingerprints`), never its override -- the
+exact var-reached-via-reference case G24 never covered, invisible
+both to detection and to `--explain`.
+
+**Work.** New `codeindex.Index.ReferenceFingerprint(sym)`: a var's own
+declared fingerprint, combined with its current `FingerprintInitOverrides`
+when it has one (plain var's own fingerprint unchanged for everything
+else) -- the exact same combination `InitFingerprint` already applies
+to a directly-linked var, now exposed for anything storing a
+REFERENCE's own comparable fingerprint. Wired into all three places
+that matter: `link.Fill`/`drift.Ack`'s own `RefFingerprints`
+population (so a stale declared-only value is never stored in the
+first place), `changedReferences`'s own live comparison (so a NEW or
+CHANGED override is actually detected), and `buildExplainInput`'s
+`ChangedRefs` loop (both the cache-key fingerprint and, newly, folding
+the override's own source text into `OldCode`/`NewCode` -- without
+it, the var's own declaration is byte-identical on both sides, the
+exact gap G28 closed for a directly-linked var, now closed here too).
+`fillBlame`'s own `ChangedRefs` branch also now adds a changed var
+reference's own `InitOverrideLines` to its blame targets, alongside
+its declared location, for the same reason `OverrideLines` already
+does for a directly-linked symbol.
+
+**Tests.** `TestCheckSymbolFlagsNewInitOverrideOnAReferencedVar`,
+`TestCheckSymbolIgnoresUnchangedReferencedVarWithNoOverride`,
+`TestExplainInputShowsChangedInitOverrideOnAReferencedVar` (`drift`,
+the exact "agent-view X1" shape: `NotFoundHandler` linked, reading
+`NotFoundBody`, a later `init()` added) -- confirmed, via a temporary
+revert of every production file this round touched, that the first
+and third fail with the exact reported symptom (silently `ok`; no
+override text on either side).
+
+**G60. The far more serious bug item 10 actually traced: `sub_stmts`'s
+own long-accepted "shifts if anything is inserted or removed before
+it" limit can PERMANENTLY MASK a real later drift once `ack` blindly
+trusts the shifted position.** The user's own three-build trace
+proved this precisely. On `93e2944`: a debug line added to
+`handleHTTPRequest`, above FR-2/FR-3/FR-5's own `sub_stmts [10,10]`
+anchor (itself a separate, already-identified G48/G53 wrong-narrowing
+bug), shifted every later statement's index by one; `FingerprintRange`
+at the stale index hashed a different statement entirely, `changed_refs`
+stayed empty, blame found no commit (the anchored line was never
+touched), and `--explain` could only answer `unsure` -- a real false
+alarm, not a reference cascade, not a `debugPrint` exclusion gap. On
+`153c477`, G53 happens to eliminate the SYMPTOM here only because it
+stops narrowing these three to a statement at all (whole-function
+links now) -- the underlying bug is untouched. The user proved this
+with a SEPARATE, minimal repro on `153c477` itself (`Default`/`Recovery`,
+still `sub_stmts`-anchored by G49's own narrowing): inserting one
+harmless line above the anchor falsely flagged `changed` with no
+blame (the same symptom); acking it (accepted, since it falsely read
+as changed) PERMANENTLY re-pinned the stored anchor to whatever
+content now sat at that stale index; a THIRD step then genuinely
+dropped `Recovery` from the real `Use(...)` call, now several lines
+below the mis-anchored position -- and `specpin verify` reported
+clean. A missed drift, not a false alarm, caused by the ack path
+trusting a stale position without ever re-verifying its content --
+exactly the failure mode this project treats as most severe.
+
+**Work.** Fingerprint-matching alone cannot tell "this statement was
+edited in place" apart from "this statement is unrelated, sitting
+here only because something shifted before it" -- both make the
+stored position's current content mismatch `sub_fingerprint`, with no
+third signal to break the tie on content alone. Two codeindex
+primitives close that gap: `TopLevelStatementCount` (every statement,
+unlike `TopLevelCallStatementCount`'s call-only one -- G55's own
+narrower metric is the wrong one here, since even a non-call
+insertion shifts a later anchor) and `FindRangeByFingerprint` (search
+every same-length window of the function's CURRENT statements for one
+whose fingerprint still matches exactly). New
+`store.SymbolRef.AnchorStmtTotal` records the WHOLE function's own
+total statement count at fill/ack time, specifically for `sub_stmts`
+(immaterial for `sub_field`, matched by key, never by position). New
+`drift.resolveSubStmtsAnchor`, shared by `checkSymbol` and `Ack`,
+resolves a mismatch three ways: exactly one other position with
+identical content means the content merely moved (not a real drift at
+all -- `state` stays `ok`, re-anchored there for `sub_lines`/blame);
+no match found AND the function's own total statement count is
+UNCHANGED since link/ack time means nothing shifted anywhere, so the
+stored position is still correct -- an ordinary in-place edit, the
+overwhelmingly common case, must keep its existing precise blame
+behavior unchanged (confirmed directly: an existing test,
+`TestAckPreservesSubRange`, exercises exactly this shape and still
+passes); no match found AND the total also changed (or was never
+tracked, an old link set) means the position itself might ALSO be
+invalid, so presentation falls back to the whole function
+(`sub_lines` nil) rather than confidently blaming a line a shift may
+have invalidated. `Ack`'s own `sub_stmts` carry-forward applies the
+identical resolution before trusting any position at all, instead of
+blindly re-fingerprinting whatever now sits at the stored index; when
+nothing can be verified, it drops to whole-symbol tracking (the same
+safe fallback an out-of-range range already used) rather than pinning
+a fingerprint to content that might be the wrong statement entirely.
+
+**Tests.**
+`TestSubStmtsSurvivesAnUnrelatedShiftThenStillCatchesRealDrift` --
+the user's own three-step repro, end to end: step 1 (harmless insert
+above the anchor) stays `ok`; step 2 (ack) correctly has nothing to
+ack; step 3 (drop `Recovery`, on top of the still-unmoved stored
+anchor) reports `changed` with blame landing on the commit that
+actually dropped `Recovery`.
+`TestSubStmtsTrustsStalePositionForAnOrdinaryInPlaceEdit` -- the
+control: nothing shifted, an ordinary edit still blames its own
+precise line, not the whole function. Confirmed, via a temporary
+revert of every production file this round touched, that the first
+test fails with the exact reported symptom (step 1 falsely reports
+`changed`) and the control still passes either way (it covers
+pre-existing, already-correct behavior).
+
+Full suite and `-race` green across G59 and G60 together, zero
+regressions, including every existing `sub_stmts`/`ack` test.
+
+**Consequences.** Both of Round 27's deferred items are closed: item 9
+was a real, mechanical detection gap (G59), not a new heuristic after
+all; item 10 led to a second, independently-discovered bug (G60) more
+severe than the one it was filed alongside. Three smaller findings
+from the same trace are explicitly NOT addressed here, left for the
+user to prioritize next: `specpin verify`'s exit code still ignores
+`--explain`'s own `still_matches` verdict (the same "exit code always
+reflects state, not explain's judgment" design already documented,
+not something this round revisits); the relink hint still fires on
+NG-1 in this exact scenario even after G57 (not yet traced); and
+`--explain`'s own prompt size on a whole-function link
+(`handleHTTPRequest`, post-G53) is roughly 3x a narrowed link's own
+size, mostly from the newly-referenced `debugPrint`/`IsDebugging`
+cluster that G56's own context cap does not bound (G56 only caps
+UNCHANGED reference context, not a newly-referenced one). What
+remains open otherwise: the standing `partial`-reads-as-drifted
+design question (Round 13); full build-constraint evaluation (held at
+the user's own direction); item 9 from Round 27's OWN original
+framing (a relink hint for `not_implemented` driven by data flow, not
+text overlap) remains genuinely open -- G59 closed a different,
+better-grounded reading of "item 9," not that one.

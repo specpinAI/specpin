@@ -135,7 +135,13 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 				// stale cached verdict from the first for the second.
 				oldFPs = append(oldFPs, ref.RefFingerprints[refID])
 				if cur, ok := ix.Lookup(refID); ok {
-					newFPs = append(newFPs, cur.Fingerprint)
+					// ReferenceFingerprint, not cur.Fingerprint (G59):
+					// oldFPs above is the STORED value, already folding
+					// in a var's own init-override fingerprint when it
+					// has one -- comparing it against the bare declared
+					// fingerprint here would make the cache key drift
+					// out of step with what actually changed.
+					newFPs = append(newFPs, ix.ReferenceFingerprint(cur))
 				}
 			}
 			newRef := store.SymbolRef{ID: sr.ID, Role: ref.Role, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, Fingerprint: sym.Fingerprint}
@@ -148,11 +154,32 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 				// sub-range in the first place. Caught only by
 				// actually re-checking this path after shipping
 				// G1-G5, not by any test written then.
-				if fp, err := ix.FingerprintRange(sr.ID, ref.SubStmts[0], ref.SubStmts[1]); err == nil {
-					newRef.SubStmts = ref.SubStmts
-					newRef.SubFingerprint = fp
-					if lines, err := ix.SubRangeLines(sr.ID, ref.SubStmts[0], ref.SubStmts[1]); err == nil {
-						newRef.SubLines = &lines
+				//
+				// G60: the stored position is only trustworthy as-is
+				// when its own content still matches, OR nothing in
+				// the function shifted since link/ack time
+				// (resolveSubStmtsAnchor, the same check checkSymbol
+				// applies). Blindly re-fingerprinting whatever now
+				// sits at the stale index -- this used to -- is
+				// exactly how a harmless statement inserted earlier in
+				// the function could permanently mis-anchor the link
+				// to an unrelated statement, silently hiding any real
+				// later edit at the anchor's TRUE (now-shifted)
+				// position forever. When the position can't be
+				// trusted at all, newRef.SubStmts is left nil
+				// (whole-symbol tracking), the same safe fallback an
+				// invalid/out-of-range range already used.
+				at := ref.SubStmts
+				if fp, err := ix.FingerprintRange(sr.ID, at[0], at[1]); err != nil || fp != ref.SubFingerprint {
+					at, _ = resolveSubStmtsAnchor(ix, sr.ID, *ref.SubStmts, ref.SubFingerprint, ref.AnchorStmtTotal)
+				}
+				if at != nil {
+					if fp, err := ix.FingerprintRange(sr.ID, at[0], at[1]); err == nil {
+						newRef.SubStmts = at
+						newRef.SubFingerprint = fp
+						if lines, err := ix.SubRangeLines(sr.ID, at[0], at[1]); err == nil {
+							newRef.SubLines = &lines
+						}
 					}
 				}
 			}
@@ -188,6 +215,15 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 					newRef.AnchorStmtCount = n
 				}
 			}
+			if newRef.SubStmts != nil {
+				// G60: refresh the total too, so a future check's own
+				// shift-detection compares against where the function
+				// actually stands right now, not a stale count from
+				// whenever this was last filled or acked.
+				if n, err := ix.TopLevelStatementCount(sr.ID); err == nil {
+					newRef.AnchorStmtTotal = n
+				}
+			}
 			if refs, err := referencedSymbolsFor(ix, sr.ID, newRef.SubField, newRef.SubStmts, linkedDirectly); err == nil && len(refs) > 0 {
 				// Carry RefFingerprints forward too, recomputed against
 				// wherever the symbol is now -- the same reasoning as
@@ -201,7 +237,7 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 				m := make(map[string]string, len(refs))
 				files := make(map[string]string, len(refs))
 				for _, r := range refs {
-					m[r.ID] = r.Fingerprint
+					m[r.ID] = ix.ReferenceFingerprint(r)
 					files[r.ID] = r.File
 				}
 				newRef.RefFingerprints = m

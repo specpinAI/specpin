@@ -181,7 +181,10 @@ means a comment, blank line, or reformat anywhere in the function never
 shifts which statements `sub_stmts` names (an earlier line-number-based
 design did shift, letting a harmless edit produce a false "changed");
 inserting or removing a whole statement before the range still shifts
-it, a narrower, accepted residual limit. An agent's `sub_stmts` that
+its own stored *position* -- `anchor_stmt_total`'s own doc comment
+below (G60) covers how `specpin verify`/`ack` now tell that shift
+apart from a real change, rather than simply accepting it as a residual
+limit. An agent's `sub_stmts` that
 turns out invalid (out of range, or on a symbol that is not a func or
 method) is not rejected: it is simply dropped, falling back to linking
 the whole symbol, so one bad range on one symbol never costs the rest
@@ -209,6 +212,42 @@ splitting one statement into several (`return &Engine{...}` into
 `engine := &Engine{...}; engine.Field = x; return engine`) raised the
 count even though nothing about the function actually changed, a real
 false positive on an otherwise benign refactor.
+
+(G60) Whenever `sub_stmts` specifically resolves, `anchor_stmt_total`
+also records the whole function's own TOTAL top-level statement count
+(`codeindex.Index.TopLevelStatementCount` -- every statement, unlike
+`anchor_stmt_count`'s call-only one) at fill/ack time -- 0 for `sub_field`
+alone (immune to this by construction: it is matched by key, never by
+position) or a link set from before this field existed, both reading
+as "not tracked." `sub_stmts` addresses a statement by its own
+1-indexed position, a long-accepted residual limit: inserting or
+removing a whole statement anywhere before the range shifts every
+later index, which a bare position comparison cannot tell apart from
+the range's own content actually changing. `specpin verify` now
+checks for that shift before concluding the range changed at all:
+searching every same-length window of the function's CURRENT
+statements for one whose fingerprint still exactly matches
+`sub_fingerprint`. Exactly one match means the content merely moved,
+not changed (stays `ok`, re-anchored to the new position for
+`sub_lines`/blame); zero or more than one match means it is genuinely
+`changed` -- but the STORED position is only trusted for `sub_lines`/
+blame in that case when `anchor_stmt_total` shows nothing in the
+function shifted at all (an ordinary in-place edit, the common case);
+when the total also changed (or was never tracked), `sub_lines` falls
+back to nil, letting blame cover the whole function rather than
+confidently naming a position an earlier shift may have invalidated.
+A real field-testing find (gin's own tenth round, "N1"): a harmless
+debug line inserted above an already-narrowed anchor used to flag a
+false drift with no blame at all, and -- far more seriously -- once
+`ack` blindly re-anchored to whatever content now sat at the stale
+index without re-verifying it, a LATER, genuinely real edit at the
+anchor's TRUE (now-shifted) position went completely unwatched
+forever, silently anchored to an unrelated statement instead. `ack`
+now applies this exact same search before carrying `sub_stmts`
+forward, rather than trusting the stored position blindly; when
+nothing can be verified at all, it drops to whole-symbol tracking
+(`sub_stmts` absent from the new link) instead of pinning a
+fingerprint to content that might not be the right statement.
 
 `sub_field` is optional too, also only meaningful on a `func` or
 `method` symbol, and narrows the link to one named field of a struct
@@ -439,6 +478,27 @@ reference nothing. A selected member's name (the right-hand side of
 reference, even sharing a name with a real package-level symbol --
 without that exclusion, a real repo's `log.New` (the standard
 library call) matched its own unrelated `New` purely by name.
+
+(G59) For a referenced `var`, the value stored here
+(`codeindex.Index.ReferenceFingerprint`) also folds in that var's own
+CURRENT `init()`-override fingerprint
+(`FingerprintInitOverrides`, `init_fingerprint`'s own source) when it
+has one, the same tracking `init_fingerprint` already gives a var that
+IS the linked ref itself. Before this, a var reached only as a
+reference (read by some OTHER linked function, never itself directly
+linked) never had its own override tracked at all -- a real field-
+testing find (gin's own "agent-view" tenth round): a requirement
+linked to `NotFoundHandler`, the function that reads `NotFoundBody`,
+rather than to `NotFoundBody` directly, saw no drift at all when a
+later `init()` quietly rewrote it, since `NotFoundBody`'s own DECLARED
+fingerprint never changed and nothing else was watching its override.
+`changed_refs` below, blame, and `--explain`'s own `OldCode`/`NewCode`
+all use this same combined value, so a drift caused purely by a
+referenced var's override is caught, attributed to the override's own
+location (not the var's stale, untouched declaration), and actually
+visible to the agent (the override statement folded into both sides,
+labeled the same way `init_fingerprint`'s own override text already
+is) rather than showing identical text on both sides of a real change.
 
 `ref_files` carries the same keys as `ref_fingerprints`, each mapped
 to that referenced symbol's own file at the time this ref was filled

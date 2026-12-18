@@ -309,10 +309,28 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 			if src, err := oldIx.Source(refID); err == nil {
 				oldParts = append(oldParts, labelChangedRef(refID, src))
 			}
+			if oldSym, ok := oldIx.Lookup(refID); ok && oldSym.Kind == codeindex.KindVar {
+				// G59: what actually changed may be refID's own init()
+				// override, not its declaration shown just above (byte-
+				// identical on both sides in that case) -- without this,
+				// the agent sees no difference at all between OldCode and
+				// NewCode for the one thing that actually drifted.
+				if s, err := oldIx.InitOverrideSource(refID); err == nil && s != "" {
+					oldParts = append(oldParts, labelOverride(refID, s))
+				}
+			}
 			if cur, ok := ix.Lookup(refID); ok {
-				newFPs = append(newFPs, cur.Fingerprint)
+				// ReferenceFingerprint, not cur.Fingerprint (G59): oldFP
+				// above is the STORED value, already folding in a var's
+				// own init-override fingerprint when it has one.
+				newFPs = append(newFPs, ix.ReferenceFingerprint(cur))
 				if src, err := ix.Source(refID); err == nil {
 					newParts = append(newParts, labelChangedRef(refID, src))
+				}
+				if cur.Kind == codeindex.KindVar {
+					if s, err := ix.InitOverrideSource(refID); err == nil && s != "" {
+						newParts = append(newParts, labelOverride(refID, s))
+					}
 				}
 			}
 			idents = append(idents, symbolBareName(refID))

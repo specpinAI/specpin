@@ -378,6 +378,18 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 				for _, refID := range sym.ChangedRefs {
 					if ref, ok := ix.Lookup(refID); ok {
 						targets = append(targets, codeindex.OverrideLocation{File: ref.File, Lines: [2]int{ref.StartLine, ref.EndLine}})
+						if ref.Kind == codeindex.KindVar {
+							// G59: when what actually changed is refID's
+							// own init() override, not its declaration,
+							// refID's own declared lines just above show
+							// stale, unrelated history -- blame the
+							// override's own location(s) too, the same
+							// reasoning the "else" branch below already
+							// applies to sym's own OverrideLines.
+							if locs, err := ix.InitOverrideLines(refID); err == nil {
+								targets = append(targets, locs...)
+							}
+						}
 					}
 				}
 				if len(targets) == 0 {
@@ -818,6 +830,56 @@ func symToReqState(s SymbolState) ReqState {
 	}
 }
 
+// resolveSubStmtsAnchor is G60's own fix for SubStmts's long-accepted
+// "shifts if anything is inserted or removed before it" residual
+// limit: given subStmts/subFingerprint (ref's own stored anchor) no
+// longer matching symbolID's CURRENT code at that position, decides
+// what position should now be treated as authoritative, and whether
+// the linked requirement's own real behavior actually changed at all.
+// Three outcomes:
+//
+//   - resolved = the ONE other position whose current content exactly
+//     matches subFingerprint, contentUnchanged = true: the content
+//     itself never changed, only its own index shifted (an earlier
+//     statement inserted or removed somewhere before it) -- not a
+//     real drift, the exact false alarm a real field-testing round
+//     found (gin's own harmless debug line, or any statement, added
+//     above an already-narrowed anchor).
+//   - resolved = subStmts unchanged, contentUnchanged = false: the old
+//     content is nowhere else in the function, but the function's own
+//     total top-level statement count (anchorStmtTotal, the symbol's
+//     own count at link/ack time; 0 means "not tracked," an old link
+//     set) is UNCHANGED since then -- nothing was inserted or removed
+//     anywhere, so the stored position is still the right one; a real,
+//     ordinary in-place edit to it.
+//   - resolved = nil, contentUnchanged = false: the old content is
+//     nowhere else, AND the statement count also changed (or was
+//     never tracked) -- a shift may have invalidated the stored
+//     position too, and fingerprint matching alone cannot tell an
+//     edit made in place apart from an edit at some OTHER, now-
+//     shifted-in position landing on the same index by coincidence.
+//     SubLines/blame should fall back to the whole function rather
+//     than confidently naming a position that might be wrong --
+//     exactly the gap that let `ack` blindly re-pin to whatever
+//     content now sat at a stale index, permanently masking a real
+//     later edit at the anchor's TRUE position (gin's own
+//     Default/Recovery case: once a harmless line shifted the anchor
+//     and nothing re-verified the new position's content, a later,
+//     genuine drop of Recovery went completely unwatched).
+func resolveSubStmtsAnchor(ix *codeindex.Index, symbolID string, subStmts [2]int, subFingerprint string, anchorStmtTotal int) (resolved *[2]int, contentUnchanged bool) {
+	length := subStmts[1] - subStmts[0] + 1
+	if starts, err := ix.FindRangeByFingerprint(symbolID, length, subFingerprint); err == nil && len(starts) == 1 {
+		found := [2]int{starts[0], starts[0] + length - 1}
+		return &found, true
+	}
+	if anchorStmtTotal > 0 {
+		if n, err := ix.TopLevelStatementCount(symbolID); err == nil && n == anchorStmtTotal {
+			return &subStmts, false
+		}
+	}
+	return nil, false
+}
+
 // checkSymbol compares one linked symbol against ix. A symbol found by
 // its stored ID is "ok" or "changed" depending on its fingerprint.
 // Otherwise, exactly one symbol elsewhere in the index sharing its
@@ -845,14 +907,27 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly map[st
 			// Compare only the linked sub-range's own fingerprint, not
 			// the whole symbol's -- an edit elsewhere in the same
 			// function must not drift a requirement that only ever
-			// named these statements. A range that no longer resolves
-			// cleanly (an earlier edit removed enough statements)
-			// counts as changed rather than erroring verify: an
-			// occasional false positive is acceptable, a false
-			// negative is not.
+			// named these statements.
 			curFP, err := ix.FingerprintRange(ref.ID, ref.SubStmts[0], ref.SubStmts[1])
 			if err != nil || curFP != ref.SubFingerprint {
-				state = SymChanged
+				// G60: before counting this as changed, check whether
+				// the range's own CONTENT simply shifted position --
+				// inserting or removing a whole statement somewhere
+				// before it does exactly that, a previously-accepted
+				// residual limit (SubStmts's own doc comment) that real
+				// field-testing found can also mask a genuine LATER
+				// drift once something (ack, below) blindly trusts the
+				// stale position's new content as if it were the same
+				// statement, edited. resolveSubStmtsAnchor tells a pure
+				// shift (content identical, found exactly once
+				// elsewhere -- not a real drift at all) apart from a
+				// genuine edit (state stays changed either way the
+				// position resolves).
+				resolved, contentUnchanged := resolveSubStmtsAnchor(ix, ref.ID, *ref.SubStmts, ref.SubFingerprint, ref.AnchorStmtTotal)
+				if !contentUnchanged {
+					state = SymChanged
+				}
+				ref.SubStmts = resolved
 			}
 		case sym.Fingerprint != ref.Fingerprint:
 			state = SymChanged
@@ -999,7 +1074,17 @@ func changedReferences(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly 
 		}
 		cur, ok := ix.Lookup(id)
 		if ok {
-			if cur.Fingerprint != oldFP {
+			// ReferenceFingerprint, not cur.Fingerprint directly (G59):
+			// oldFP already folds in id's own init() override
+			// fingerprint, when it had one at link/ack time, the same
+			// way a directly-linked var's own InitFingerprint does --
+			// comparing against id's bare DECLARED fingerprint here
+			// would miss a new or changed override that never touches
+			// id's own declaration (gin's own "agent-view" X1: a
+			// function reading NotFoundBody, rather than NotFoundBody
+			// itself, saw no drift at all when a later init() quietly
+			// rewrote it).
+			if ix.ReferenceFingerprint(cur) != oldFP {
 				changed = append(changed, id)
 			}
 			continue
