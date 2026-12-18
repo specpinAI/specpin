@@ -123,6 +123,20 @@ func (ix *Index) initOverrideAssigns(varID string) ([]initOverrideAssign, error)
 // the same spirit as everything else this package resolves by name
 // rather than by full data-flow or go/types.
 func (ix *Index) FingerprintInitOverrides(varID string) (string, error) {
+	// G61: finalize precomputes this for every var, once, up front --
+	// a real field-testing find showed this re-scanning and
+	// re-parsing every file in varID's own package from scratch on
+	// EVERY call (initOverrideAssigns, below) cost roughly 40% of a
+	// real repo's own `specpin verify` time once ReferenceFingerprint
+	// (G59) started calling it for every referenced var on every
+	// check, even when nothing about that var had changed. The `ok`
+	// check (not a bare map read) distinguishes "cached, no override"
+	// (present, "") from "never cached at all" (varID is not a var,
+	// or finalize's own precompute pass errored on it) -- only the
+	// latter falls through to the real scan below.
+	if fp, ok := ix.initOverrideFP[varID]; ok {
+		return fp, nil
+	}
 	assigns, err := ix.initOverrideAssigns(varID)
 	if err != nil {
 		return "", err

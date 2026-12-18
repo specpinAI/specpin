@@ -106,6 +106,20 @@ type Index struct {
 	// found exactly this shape of scan (K10/K11) dominating a run's
 	// cost when it wasn't precomputed.
 	methodsByName map[string][]*Symbol
+	// initOverrideFP caches FingerprintInitOverrides' own result per
+	// var ID, precomputed once in finalize -- the same O(1)-lookup
+	// pattern as byID/byFP/methodsByName, found necessary by a real
+	// field-testing regression (G61): initOverrideAssigns re-scans and
+	// re-parses every file in a var's own package from scratch on
+	// EVERY call, and ReferenceFingerprint (G59) calls it for every
+	// referenced var on every single drift check, even when nothing
+	// about that var changed -- measured at roughly 40% slower
+	// `specpin verify` on a real repo before this existed. Precomputed
+	// here (single-threaded, before any concurrent reader) rather
+	// than cached lazily behind a mutex, since explain's own
+	// parallel mode (ExplainReport) can call ReferenceFingerprint
+	// from several goroutines against the same Index at once.
+	initOverrideFP map[string]string
 }
 
 // OverrideLocation is one extra place, beyond a symbol's own anchored
@@ -169,7 +183,7 @@ func (ix *Index) sourceSpan(file string, fset *token.FileSet, start, end token.P
 }
 
 func newIndex() *Index {
-	return &Index{byID: map[string]*Symbol{}, byFP: map[string][]*Symbol{}, src: map[string]string{}, methodsByName: map[string][]*Symbol{}}
+	return &Index{byID: map[string]*Symbol{}, byFP: map[string][]*Symbol{}, src: map[string]string{}, methodsByName: map[string][]*Symbol{}, initOverrideFP: map[string]string{}}
 }
 
 func (ix *Index) finalize(symbols []Symbol, errs []string, src map[string]string) {
@@ -255,6 +269,23 @@ func (ix *Index) finalize(symbols []Symbol, errs []string, src map[string]string
 		// happens to be maximally common (d == total, so total/d == 1,
 		// bits.Len(1) == 1).
 		ix.idf[w] = bits.Len(uint(total / max(1, d)))
+	}
+
+	// initOverrideFP (G61): precomputed once, here, for every var --
+	// ix.byID and ix.files are both already populated by this point
+	// (ix.files is set by the caller before finalize runs). Doing this
+	// here, single-threaded, rather than caching lazily on first call,
+	// is what makes it safe for ReferenceFingerprint to be called from
+	// several goroutines at once (ExplainReport's own parallel mode)
+	// without a mutex.
+	for i := range ix.Symbols {
+		s := &ix.Symbols[i]
+		if s.Kind != KindVar {
+			continue
+		}
+		if fp, err := ix.FingerprintInitOverrides(s.ID); err == nil {
+			ix.initOverrideFP[s.ID] = fp
+		}
 	}
 }
 
@@ -489,8 +520,8 @@ func buildFromFiles(root string, files map[string][]byte, opts Options) (*Index,
 	}
 
 	ix := newIndex()
-	ix.finalize(symbols, errs, src)
 	ix.files = files
+	ix.finalize(symbols, errs, src)
 	return ix, nil
 }
 

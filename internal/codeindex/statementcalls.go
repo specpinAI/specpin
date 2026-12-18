@@ -46,10 +46,8 @@ func (ix *Index) StatementCallNames(symbolID string) (map[string]int, error) {
 // callIn returns stmt's own call -- a bare `Name(...)` or
 // `recv.Name(...)` as the whole statement, as a function's return
 // value, or as a plain assignment's right-hand side -- nil for
-// anything else (not a call at all). Shared by namesIn (which also
-// digs into the call's own arguments) and TopLevelCallStatementCount's
-// own "is this a call at all" check (G55), so both agree on exactly
-// the same shape.
+// anything else (not a call at all). namesIn also digs into the
+// call's own arguments.
 func callIn(stmt ast.Stmt) *ast.CallExpr {
 	switch s := stmt.(type) {
 	case *ast.ExprStmt:

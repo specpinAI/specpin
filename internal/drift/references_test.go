@@ -384,7 +384,7 @@ func TestExplainInputIncludesSwappedImplementationMethods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
@@ -478,7 +478,7 @@ func TestBuildExplainInputIncludesUnchangedMiddleFunctionAsContext(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
@@ -542,7 +542,7 @@ func TestExplainInputLabelsAChangedReferenceDistinctlyFromItsOwnCallSite(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
@@ -600,7 +600,7 @@ func TestBuildExplainInputDedupesRepeatedValueTypeMethodSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 
 	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
 	want := "func (impl) Bind() bool { return true }"
@@ -725,6 +725,84 @@ func TestCheckSymbolDoesNotDuplicateChangeThroughOwnedBridgeAcrossBatches(t *tes
 	}
 	if got := reqByID(t, rep, "FR-2").State; got != ReqOK {
 		t.Fatalf("FR-2's own batch never saw FR-1's direct link -- G54's own check-time exclusion must still catch it: got %v, want ok (no duplicate alarm)", got)
+	}
+}
+
+// TestCheckSymbolShieldsAVarOwnedWholeAsADirectReference is G54's own
+// gap, closed for real (G62, gin's tenth round, X1/G59): G54 only
+// ever shields what is reached ONE HOP THROUGH a bridge, never a
+// symbol that is itself a direct (depth-1) reference of the checked
+// symbol. FR-3 links notFoundBody whole; handleHTTPRequest, a direct
+// reference of itself (not through any bridge) for FR-2, reads it
+// too -- a change to notFoundBody (here, a new init() override,
+// G59) is already FR-3's own report in full, so FR-2 must not
+// duplicate it.
+func TestCheckSymbolShieldsAVarOwnedWholeAsADirectReference(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "FR-2", Kind: "outcome", Text: "handleHTTPRequest answers wrong-method requests.", Quote: "handleHTTPRequest answers wrong-method requests."},
+		{ID: "FR-3", Kind: "outcome", Text: "notFoundBody is the fixed 404 response.", Quote: "notFoundBody is the fixed 404 response."},
+	}
+	reply := `{"items":[
+		{"req":"FR-2","status":"implemented","how":"x","symbols":[{"id":"x.handleHTTPRequest","role":"implements"}]},
+		{"req":"FR-3","status":"implemented","how":"y","symbols":[{"id":"x.notFoundBody","role":"implements"}]}
+	]}`
+	src := "package x\n\n" +
+		"var notFoundBody = []byte(\"404\")\n\n" +
+		"func handleHTTPRequest() []byte { return notFoundBody }\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("extra.go", "package x\n\nfunc init() {\n\tnotFoundBody = []byte(\"rewritten\")\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "FR-3").State; got != ReqChanged {
+		t.Fatalf("FR-3 directly links notFoundBody: got %v, want changed", got)
+	}
+	if got := reqByID(t, rep, "FR-2").State; got != ReqOK {
+		t.Fatalf("FR-2's only path to notFoundBody is a direct reference FR-3 already owns WHOLE; want ok (no duplicate alarm), got %v", got)
+	}
+}
+
+// TestCheckSymbolDoesNotShieldABridgeOwnedOnlyPartially is the
+// regression guard for G62's own first attempt, which shielded EVERY
+// owned bridge regardless of narrowing and broke the real X17/X18
+// case: FR-1 narrows redirectRequest to one statement (logIt()), so
+// a real edit to redirectRequest's OTHER statement is invisible to
+// FR-1 itself. If FR-2's own reference to redirectRequest were
+// shielded wholesale just because FR-1 owns it AT ALL, nobody would
+// watch that edit -- shielding must require the owner to link the
+// bridge WHOLE, never merely narrowed.
+func TestCheckSymbolDoesNotShieldABridgeOwnedOnlyPartially(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "FR-1", Kind: "outcome", Text: "redirectRequest logs before redirecting.", Quote: "redirectRequest logs before redirecting."},
+		{ID: "FR-2", Kind: "outcome", Text: "handleHTTPRequest routes incoming requests.", Quote: "handleHTTPRequest routes incoming requests."},
+	}
+	reply := `{"items":[
+		{"req":"FR-1","status":"implemented","how":"x","symbols":[{"id":"x.redirectRequest","role":"implements","sub_stmts":[1,1]}]},
+		{"req":"FR-2","status":"implemented","how":"y","symbols":[{"id":"x.handleHTTPRequest","role":"implements"}]}
+	]}`
+	src := "package x\n\n" +
+		"func logIt() {}\n\n" +
+		"func redirectRequest() bool {\n\tlogIt()\n\treturn true\n}\n\n" +
+		"func handleHTTPRequest() bool { return redirectRequest() }\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func logIt() {}\n\n"+
+		"func redirectRequest() bool {\n\tlogIt()\n\treturn false\n}\n\n"+ // outside FR-1's own narrowed statement 1
+		"func handleHTTPRequest() bool { return redirectRequest() }\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "FR-1").State; got != ReqOK {
+		t.Fatalf("FR-1 is narrowed to statement 1 (logIt()), which never changed: got %v, want ok", got)
+	}
+	if got := reqByID(t, rep, "FR-2").State; got != ReqChanged {
+		t.Fatalf("FR-2's own reference to redirectRequest must not be shielded -- FR-1 only owns it PARTIALLY (narrowed), nobody else watches the changed return statement: got %v, want changed", got)
 	}
 }
 
@@ -998,7 +1076,7 @@ func TestExplainInputIncludesInitOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
@@ -1056,7 +1134,7 @@ func TestExplainInputIncludesNewlyReferencedSymbol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
@@ -1111,7 +1189,7 @@ func TestBuildExplainInputDropsUnchangedReferenceNotOnPathToChange(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
@@ -1177,7 +1255,7 @@ func TestBuildExplainInputSkipsTestFileReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
@@ -1236,7 +1314,7 @@ func TestBuildExplainInputCapsContextBlocksAndNotesWhatWasOmitted(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}

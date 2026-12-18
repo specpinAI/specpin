@@ -333,7 +333,7 @@ func TestUnlinkedNotImplementedAndNotApplicable(t *testing.T) {
 	// requirement through the normal import/link/approve pipeline
 	// setup() drives above.
 	req := store.Requirement{ID: "O-2", Kind: "outcome", Text: "Something never linked.", Quote: "Something never linked."}
-	rr := checkRequirement(req, map[string]store.LinkItem{}, nil, &codeindex.Index{}, nil)
+	rr := checkRequirement(req, map[string]store.LinkItem{}, nil, &codeindex.Index{}, nil, nil)
 	if rr.State != ReqUnlinked {
 		t.Fatalf("got %v, want unlinked (no link item at all)", rr.State)
 	}
@@ -462,6 +462,51 @@ func TestDriftOnlyCountsRealDrift(t *testing.T) {
 	} {
 		if !s.DriftOnly() {
 			t.Fatalf("want DriftOnly() == true for %+v", s)
+		}
+	}
+}
+
+// TestReportNeedsAttentionExcludesCachedStillMatches is G65's own
+// direct check: a changed requirement whose cached explanation says
+// still_matches must not count toward Report.NeedsAttention or
+// Report.DriftOnly, even though Summary.Changed (a plain count) still
+// includes it -- state itself is untouched (still "changed"), only
+// whether it trips attention.
+func TestReportNeedsAttentionExcludesCachedStillMatches(t *testing.T) {
+	rep := &Report{
+		Summary: Summary{Changed: 1},
+		Docs: []DocReport{{
+			Requirements: []ReqReport{
+				{ID: "O-1", State: ReqChanged, Explanation: &Explanation{Verdict: StillMatches}},
+			},
+		}},
+	}
+	if rep.NeedsAttention() {
+		t.Fatalf("a cached still_matches verdict should clear NeedsAttention")
+	}
+	if rep.DriftOnly() {
+		t.Fatalf("a cached still_matches verdict should clear DriftOnly")
+	}
+	if rep.Docs[0].Requirements[0].State != ReqChanged {
+		t.Fatalf("state itself must stay changed -- only ack clears it, not explain")
+	}
+}
+
+// TestReportNeedsAttentionStillFlagsADriftedExplanation is the
+// control: a changed requirement whose cached explanation says
+// drifted (or has none at all, --explain never run) must still count.
+func TestReportNeedsAttentionStillFlagsADriftedExplanation(t *testing.T) {
+	for _, exp := range []*Explanation{nil, {Verdict: Drifted}, {Verdict: Unsure}} {
+		rep := &Report{
+			Summary: Summary{Changed: 1},
+			Docs: []DocReport{{
+				Requirements: []ReqReport{
+					{ID: "O-1", State: ReqChanged, Explanation: exp},
+				},
+			}},
+		}
+		if !rep.NeedsAttention() {
+			t.Fatalf("got NeedsAttention() == false for explanation %+v, want true", exp)
 		}
 	}
 }

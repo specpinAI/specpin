@@ -104,10 +104,14 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 	// exclusion set link.Fill builds, here built from the whole doc at
 	// once (Ack already has every item, not just one batch's worth).
 	linkedDirectly := map[string]bool{}
+	linkedWhole := map[string]bool{}
 	for _, it := range items {
 		for _, s := range it.Symbols {
 			if s.Role == store.Implements {
 				linkedDirectly[s.ID] = true
+				if s.SubStmts == nil && s.SubField == "" {
+					linkedWhole[s.ID] = true
+				}
 			}
 		}
 	}
@@ -118,7 +122,7 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 	var changes []store.FingerprintChange
 	anyChanged := false
 	for i, ref := range item.Symbols {
-		sr := checkSymbol(ref, ix, linkedDirectly)
+		sr := checkSymbol(ref, ix, linkedDirectly, linkedWhole)
 		oldFPs = append(oldFPs, ref.Fingerprint)
 		switch sr.State {
 		case SymMissing:
@@ -207,19 +211,20 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 			}
 			if newRef.SubStmts != nil || newRef.SubField != "" {
 				// Same reasoning as SubStmts/SubField above (G55):
-				// refresh the whole function's own current statement
-				// count too, so acking does not immediately read as
-				// "new code outside the anchor" against a count that
-				// was never updated.
+				// refresh the whole function's own current CALL
+				// statement count too, so acking does not immediately
+				// read as "new code outside the anchor" against a
+				// count that was never updated.
 				if n, err := ix.TopLevelCallStatementCount(sr.ID); err == nil {
 					newRef.AnchorStmtCount = n
 				}
 			}
 			if newRef.SubStmts != nil {
-				// G60: refresh the total too, so a future check's own
-				// shift-detection compares against where the function
-				// actually stands right now, not a stale count from
-				// whenever this was last filled or acked.
+				// G60/G63: refresh the total too, so a future check's
+				// own shift- and removal-detection compares against
+				// where the function actually stands right now, not a
+				// stale count from whenever this was last filled or
+				// acked.
 				if n, err := ix.TopLevelStatementCount(sr.ID); err == nil {
 					newRef.AnchorStmtTotal = n
 				}

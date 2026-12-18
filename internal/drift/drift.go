@@ -121,20 +121,25 @@ type SymbolReport struct {
 	// since the anchored lines never change when one of these is what
 	// actually drifted.
 	OverrideLines []codeindex.OverrideLocation `json:"override_lines,omitempty"`
-	// NewCodeOutsideAnchor is true when this symbol's own anchor
-	// (SubStmts or SubField) is unchanged, but the WHOLE function now
-	// has MORE top-level statements than it did when this ref was
-	// last filled or acked -- the actual reason State reports
-	// SymChanged, when it is the reason (G55). A real field-testing
-	// miss: once a whole-symbol link auto-narrows to one statement
-	// (gin's own O-1, narrowed to Default's own Use(...) line), a
-	// brand-new statement added anywhere ELSE in the same function
-	// (an unrequested admin route wired in afterward) went completely
-	// unwatched, since nothing outside the narrowed anchor was being
-	// compared at all. Never set when store.SymbolRef.AnchorStmtCount
-	// was never tracked (0, a link set from before this field existed,
-	// or a bare whole-symbol link with no anchor at all).
-	NewCodeOutsideAnchor bool `json:"new_code_outside_anchor,omitempty"`
+	// OutsideAnchorChanged is true when this symbol's own anchor is
+	// itself unchanged, but something OUTSIDE it changed since this
+	// ref was last filled or acked -- the actual reason State reports
+	// SymChanged, when it is the reason (G55, G63). A real field-
+	// testing miss: once a whole-symbol link auto-narrows to one
+	// statement (gin's own O-1, narrowed to Default's own Use(...)
+	// line), either a brand-new CALL statement added ELSEWHERE in the
+	// function (H10, an unrequested admin route wired in;
+	// store.SymbolRef.AnchorStmtCount, an INCREASE), or a statement
+	// REMOVED from outside the narrowed SubStmts anchor regardless of
+	// whether it was itself call-shaped (a tenth-round miss:
+	// AnchorStmtCount's own call-only metric cannot see a removed
+	// if-block at all; store.SymbolRef.AnchorStmtTotal, a DECREASE,
+	// SubStmts only) -- went completely unwatched, since nothing
+	// outside the narrowed anchor was being compared at all. Never
+	// set when the relevant stored field was never tracked (0, a
+	// link set from before it existed, or a bare whole-symbol link
+	// with no anchor at all).
+	OutsideAnchorChanged bool `json:"outside_anchor_changed,omitempty"`
 }
 
 // ReqReport is one requirement's drift state. Explanation is left nil
@@ -281,6 +286,58 @@ func (s Summary) NeedsAttention() bool {
 // drifted, exited the same way and CI could never tell them apart).
 func (s Summary) DriftOnly() bool {
 	return s.Changed+s.Moved+s.Missing+s.Stale+s.Omitted > 0
+}
+
+// explainedChanged returns rep's own total Changed count, minus any
+// requirement whose cached explanation says `still_matches` for the
+// CURRENT fingerprint pair (G65) -- `--explain` already computed
+// this (or reused it from `.specpin/cache/explain/`, keyed on the
+// exact old/new fingerprints, so a stale verdict can never survive a
+// further code change); nothing here ever triggers a new agent call
+// just to decide an exit code. A real field-testing find: once a
+// whole-function link (G53) makes several requirements share one
+// hub function (gin's own FR-2/FR-3/FR-5, all linked to
+// handleHTTPRequest), a single harmless edit to it -- a debug log
+// line, N1 -- flags EVERY one of them `changed`, even though
+// `--explain` already, correctly, judges every one `still_matches`;
+// the exit code and `NeedsAttention` ignored that judgment entirely,
+// so the ONE mechanism meant to tell a harmless edit from a real one
+// had no effect on the one thing a CI gate actually checks. `state`
+// itself is never touched here (D4/D5's own "only ack clears a
+// change" rule stands exactly as it did) -- only whether a changed-
+// but-still_matches requirement counts toward attention.
+func explainedChanged(rep *Report) int {
+	n := 0
+	for _, d := range rep.Docs {
+		for _, r := range d.Requirements {
+			if r.State != ReqChanged {
+				continue
+			}
+			if r.Explanation != nil && r.Explanation.Verdict == StillMatches {
+				continue
+			}
+			n++
+		}
+	}
+	return n
+}
+
+// NeedsAttention is Summary.NeedsAttention's own bar, computed from
+// rep directly rather than rep.Summary alone so it can also apply
+// explainedChanged's own exclusion (G65) -- identical to
+// Summary.NeedsAttention when no requirement has a cached
+// explanation at all (the ordinary case, `--explain` never run),
+// since explainedChanged then just equals rep.Summary.Changed.
+func (rep *Report) NeedsAttention() bool {
+	s := rep.Summary
+	return explainedChanged(rep)+s.Missing+s.Stale+s.Partial+s.NotImplemented+s.Omitted > 0
+}
+
+// DriftOnly is Summary.DriftOnly's own bar, the same explainedChanged
+// substitution NeedsAttention above makes.
+func (rep *Report) DriftOnly() bool {
+	s := rep.Summary
+	return explainedChanged(rep)+s.Moved+s.Missing+s.Stale+s.Omitted > 0
 }
 
 // Report is the result of Check or Verify. GeneratedAt, Commit and
@@ -714,6 +771,7 @@ func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codein
 	items := map[string]store.LinkItem{}
 	staleIDs := map[string]bool{}
 	linkedDirectly := map[string]bool{}
+	linkedWhole := map[string]bool{}
 	if approvedLS != nil {
 		dr.LinkSet = approvedLS.K
 		all, err := st.LinkItems(d.Slug, approvedLS.K)
@@ -731,6 +789,9 @@ func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codein
 			for _, s := range it.Symbols {
 				if s.Role == store.Implements {
 					linkedDirectly[s.ID] = true
+					if s.SubStmts == nil && s.SubField == "" {
+						linkedWhole[s.ID] = true
+					}
 				}
 			}
 		}
@@ -752,7 +813,7 @@ func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codein
 	}
 
 	for _, req := range curReqs {
-		dr.Requirements = append(dr.Requirements, checkRequirement(req, items, staleIDs, ix, linkedDirectly))
+		dr.Requirements = append(dr.Requirements, checkRequirement(req, items, staleIDs, ix, linkedDirectly, linkedWhole))
 	}
 	sort.Slice(dr.Requirements, func(i, j int) bool { return dr.Requirements[i].ID < dr.Requirements[j].ID })
 
@@ -779,7 +840,7 @@ func nonGoalsIn(reqs []store.Requirement) []store.Requirement {
 	return out
 }
 
-func checkRequirement(req store.Requirement, items map[string]store.LinkItem, staleIDs map[string]bool, ix *codeindex.Index, linkedDirectly map[string]bool) ReqReport {
+func checkRequirement(req store.Requirement, items map[string]store.LinkItem, staleIDs map[string]bool, ix *codeindex.Index, linkedDirectly, linkedWhole map[string]bool) ReqReport {
 	rr := ReqReport{ID: req.ID, Text: req.Text, Quote: req.Quote}
 
 	item, hasItem := items[req.ID]
@@ -804,7 +865,7 @@ func checkRequirement(req store.Requirement, items map[string]store.LinkItem, st
 		// that is worse than the gap already on record, and worstReq
 		// picks whichever is actually worse.
 		for _, ref := range item.Symbols {
-			sr := checkSymbol(ref, ix, linkedDirectly)
+			sr := checkSymbol(ref, ix, linkedDirectly, linkedWhole)
 			rr.Symbols = append(rr.Symbols, sr)
 			state = worstReq(state, symToReqState(sr.State))
 		}
@@ -885,7 +946,7 @@ func resolveSubStmtsAnchor(ix *codeindex.Index, symbolID string, subStmts [2]int
 // Otherwise, exactly one symbol elsewhere in the index sharing its
 // fingerprint means it "moved"; more than one is ambiguous, so it
 // counts as missing rather than guessing which one it became.
-func checkSymbol(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly map[string]bool) SymbolReport {
+func checkSymbol(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly, linkedWhole map[string]bool) SymbolReport {
 	if sym, ok := ix.Lookup(ref.ID); ok {
 		state := SymOK
 		switch {
@@ -961,18 +1022,33 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly map[st
 				state = SymChanged
 			}
 		}
-		newCodeOutsideAnchor := false
+		outsideAnchorChanged := false
 		if state == SymOK && (ref.SubStmts != nil || ref.SubField != "") && ref.AnchorStmtCount > 0 {
 			// Only meaningful for a narrowed ref (G55): a bare
 			// whole-symbol link already watches every statement, and
 			// AnchorStmtCount == 0 means either no anchor at all or a
 			// link set from before this field existed -- "not
-			// tracked," never a false "0 statements." A DECREASE
-			// (code removed elsewhere) is not itself new, unreviewed
-			// behavior, so only an INCREASE counts.
+			// tracked," never a false "0 statements." An INCREASE in
+			// CALL statements (never every statement -- see
+			// AnchorStmtCount's own doc comment for why: a harmless
+			// non-call insertion, G63's own S1 case, must not flag).
 			if n, err := ix.TopLevelCallStatementCount(ref.ID); err == nil && n > ref.AnchorStmtCount {
 				state = SymChanged
-				newCodeOutsideAnchor = true
+				outsideAnchorChanged = true
+			}
+		}
+		if state == SymOK && ref.SubStmts != nil && ref.AnchorStmtTotal > 0 {
+			// (G63) A DECREASE in the TOTAL statement count -- a
+			// statement removed from outside the narrowed anchor,
+			// regardless of whether it was itself call-shaped (gin's
+			// tenth round: a too-many-handlers check, an if-block, is
+			// not call-shaped at all, so AnchorStmtCount's own
+			// call-only metric above could never have caught its
+			// removal). Only SubStmts is covered -- SubField has no
+			// statement-level "outside" to speak of.
+			if n, err := ix.TopLevelStatementCount(ref.ID); err == nil && n < ref.AnchorStmtTotal {
+				state = SymChanged
+				outsideAnchorChanged = true
 			}
 		}
 		var changedRefs []string
@@ -981,12 +1057,12 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly map[st
 			// drift: if the symbol's own text (or its sub-range) already
 			// changed, that is reported already, and checking references
 			// too would be redundant.
-			changedRefs = changedReferences(ref, ix, linkedDirectly)
+			changedRefs = changedReferences(ref, ix, linkedDirectly, linkedWhole)
 			if len(changedRefs) > 0 {
 				state = SymChanged
 			}
 		}
-		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, SubLines: currentSubLines(ref, ref.ID, ix), ChangedRefs: changedRefs, OverrideLines: currentOverrideLocations(ref, ref.ID, ix), NewCodeOutsideAnchor: newCodeOutsideAnchor}
+		return SymbolReport{ID: ref.ID, State: state, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, SubLines: currentSubLines(ref, ref.ID, ix), ChangedRefs: changedRefs, OverrideLines: currentOverrideLocations(ref, ref.ID, ix), OutsideAnchorChanged: outsideAnchorChanged}
 	}
 	if matches := ix.ByFingerprint(ref.Fingerprint); len(matches) == 1 {
 		m := matches[0]
@@ -1043,9 +1119,12 @@ func parseErrorFor(file string, ix *codeindex.Index) string {
 //     every caller that had referenced it by its old name.
 //
 // linkedDirectly is every symbol some requirement in the same doc's
-// approved link set directly implements (role store.Implements).
-// changedReferences uses it to re-derive, fresh against the CURRENT
-// call graph (shieldedThroughOwnedBridge below), which of ref's own
+// approved link set directly implements (role store.Implements);
+// linkedWhole is the same, but only for one linked WHOLE (neither
+// SubStmts nor SubField narrows it) -- see shieldedThroughOwnedBridge
+// below (G62) for why the distinction matters. changedReferences
+// uses both to re-derive, fresh against the CURRENT call graph
+// (shieldedThroughOwnedBridge below), which of ref's own
 // RefFingerprints entries are reached ONLY through a bridge some
 // OTHER requirement owns directly -- that requirement will report
 // the change on its own (its own direct fingerprint mismatch, or
@@ -1065,8 +1144,8 @@ func parseErrorFor(file string, ix *codeindex.Index) string {
 // from the WHOLE approved link set, is immune to how link time
 // happened to batch anything -- it catches what the link-time
 // exclusion missed, regardless of why.
-func changedReferences(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly map[string]bool) []string {
-	shielded := shieldedThroughOwnedBridge(ix, ref, linkedDirectly)
+func changedReferences(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly, linkedWhole map[string]bool) []string {
+	shielded := shieldedThroughOwnedBridge(ix, ref, linkedDirectly, linkedWhole)
 	var changed []string
 	for id, oldFP := range ref.RefFingerprints {
 		if shielded[id] {
@@ -1126,13 +1205,35 @@ func changedReferences(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly 
 // correctly-narrowed lookup at link/ack time. Finding an extra,
 // irrelevant bridge here costs nothing; missing a real one would
 // bring back the duplicate this exists to prevent.
-func shieldedThroughOwnedBridge(ix *codeindex.Index, ref store.SymbolRef, linkedDirectly map[string]bool) map[string]bool {
+//
+// (G62) The bridge itself, not only what lies beyond it, is also
+// shielded when its own owner links it WHOLE (linkedWhole) -- a
+// shape G54's original fix never covered, since it only ever shields
+// what is reached ONE HOP THROUGH a bridge, never a symbol that is
+// ITSELF a direct, depth-1 reference of ref. A real field-testing
+// case (gin's tenth round, X1/G59): FR-3 links `default404Body`
+// (a var) whole; `handleHTTPRequest`, whole-function-linked by
+// FR-2/FR-3/FR-5 after G53, references `default404Body` directly
+// (depth 1, not through any bridge) -- a change to it (its own
+// init() override, G59) is already FR-3's own report in full, so
+// flagging it again for FR-2 and FR-5 duplicated FR-3's finding.
+// Gated on WHOLE specifically, never a narrowed (SubStmts/SubField)
+// owner: shielding a bridge the owner only watches PART of would
+// leave nobody watching the rest of it at all -- the first version
+// of this fix, tried without the WHOLE gate, broke exactly that case
+// (FR-1 narrows redirectRequest to one statement; shielding the
+// whole symbol from FR-2/FR-3/FR-5 lost X17/X18's own real drift,
+// which lands outside FR-1's own narrowed line).
+func shieldedThroughOwnedBridge(ix *codeindex.Index, ref store.SymbolRef, linkedDirectly, linkedWhole map[string]bool) map[string]bool {
 	shielded := map[string]bool{}
 	direct, err := ix.DirectReferences(ref.ID)
 	if err != nil {
 		return shielded
 	}
 	for _, d := range direct {
+		if linkedWhole[d.ID] {
+			shielded[d.ID] = true
+		}
 		if !linkedDirectly[d.ID] {
 			continue
 		}

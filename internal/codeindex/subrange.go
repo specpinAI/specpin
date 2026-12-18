@@ -99,14 +99,15 @@ func (ix *Index) FingerprintRange(symbolID string, stmtStart, stmtEnd int) (stri
 }
 
 // TopLevelStatementCount returns symbolID's own CURRENT total
-// top-level statement count -- every statement, unlike
-// TopLevelCallStatementCount above (call-shaped only, G55's own
-// narrower metric for a different purpose: detecting brand-new CALL
-// behavior added outside a narrowed anchor, deliberately blind to a
-// non-call statement). G60 needs the total instead: inserting or
-// removing ANY top-level statement, call-shaped or not, shifts every
-// later SubStmts position by one -- a bare assignment or a debug-log
-// guard shifts a later anchor exactly as much as a new call would.
+// top-level statement count -- every statement. G60 needs this for
+// shift detection: inserting or removing ANY top-level statement
+// shifts every later SubStmts position by one -- a bare assignment
+// or a debug-log guard shifts a later anchor exactly as much as a
+// call would. G63 also reuses it, separately, for drift's own
+// "something outside the anchor was REMOVED" check (a DECREASE in
+// this total) -- see TopLevelCallStatementCount's own doc comment
+// above for why a decrease needs the total while an increase stays
+// scoped to calls only.
 func (ix *Index) TopLevelStatementCount(symbolID string) (int, error) {
 	_, _, fd, err := ix.parseSymbolFuncDecl(symbolID)
 	if err != nil {
@@ -170,7 +171,11 @@ func (ix *Index) SubRangeLines(symbolID string, stmtStart, stmtEnd int) ([2]int,
 //     new method call) does; counting every statement meant that
 //     splitting one existing statement into several equivalent ones
 //     (a `return &Engine{...}` refactored into `engine := &Engine{...};
-//     return engine`) looked like new code purely from the split.
+//     return engine`) looked like new code purely from the split, and
+//     (G63) a harmless NON-call statement inserted above an already-
+//     narrowed anchor (gin's own tenth round, S1) would otherwise
+//     falsely flag too, UNDOING G60's own fix for exactly that shape
+//     of false alarm.
 //   - a plain field-override assignment ("x.field = value"), even
 //     one whose own right-hand side happens to be a call, never
 //     counts either: that shape is already its own separately-
@@ -186,7 +191,16 @@ func (ix *Index) SubRangeLines(symbolID string, stmtStart, stmtEnd int) ([2]int,
 // anchor later: gin's own Default, narrowed to its own Use(...)
 // line, never watched a new admin-route statement wired in
 // afterward, since nothing outside the narrowed range was being
-// compared at all.
+// compared at all. Deliberately asymmetric with
+// TopLevelStatementCount's own REMOVAL check (G63, drift's own
+// checkSymbol): an INCREASE is scoped to calls only (this function),
+// a DECREASE uses the total statement count instead
+// (TopLevelStatementCount) -- removing a statement (gin's own S7/S10,
+// a validation check or an Abort() call dropped) shrinks the total
+// regardless of whether the removed statement was itself call-shaped,
+// so only the total can catch it; but using the total for an
+// INCREASE too would also catch G63's own S1 case (a harmless
+// non-call insertion), which must not flag at all.
 func (ix *Index) TopLevelCallStatementCount(symbolID string) (int, error) {
 	_, _, fd, err := ix.parseSymbolFuncDecl(symbolID)
 	if err != nil {

@@ -212,7 +212,7 @@ func TestExplainInputNarrowsToSubRange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 
 	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
 	if !strings.Contains(in.OldCode, "minLen := 10") || strings.Contains(in.OldCode, "maxLen") || strings.Contains(in.OldCode, "func Register") {

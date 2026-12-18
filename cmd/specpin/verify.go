@@ -103,9 +103,9 @@ func cmdVerify(args []string, out, errOut io.Writer) error {
 		printVerifyHuman(out, rep)
 	}
 
-	needsAttention := rep.Summary.NeedsAttention()
+	needsAttention := rep.NeedsAttention()
 	if *failOn == "changed" {
-		needsAttention = rep.Summary.DriftOnly()
+		needsAttention = rep.DriftOnly()
 	}
 	if needsAttention {
 		return errNeedsAttention

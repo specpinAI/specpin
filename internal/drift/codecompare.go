@@ -62,10 +62,14 @@ func BuildCodeComparison(st *store.Store, root, slug, reqID string) (*CodeCompar
 	// has every requirement, not just reqID's own), the same G54
 	// exclusion checkDoc/Ack already build.
 	linkedDirectly := map[string]bool{}
+	linkedWhole := map[string]bool{}
 	for _, it := range items {
 		for _, s := range it.Symbols {
 			if s.Role == store.Implements {
 				linkedDirectly[s.ID] = true
+				if s.SubStmts == nil && s.SubField == "" {
+					linkedWhole[s.ID] = true
+				}
 			}
 		}
 	}
@@ -94,7 +98,7 @@ func BuildCodeComparison(st *store.Store, root, slug, reqID string) (*CodeCompar
 			oldParts = append(oldParts, src)
 		}
 
-		sr := checkSymbol(ref, ix, linkedDirectly)
+		sr := checkSymbol(ref, ix, linkedDirectly, linkedWhole)
 		if sr.State == SymMissing {
 			continue
 		}

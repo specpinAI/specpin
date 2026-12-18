@@ -88,7 +88,7 @@ func TestExplainInputShowsChangedInitOverrideOnAReferencedVar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr := checkRequirement(curReqs[0], items, nil, ix, nil)
+	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 	if rr.State != ReqChanged {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}

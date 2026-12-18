@@ -429,3 +429,35 @@ func TestTopLevelCallStatementCountExcludesFieldOverrideAssignments(t *testing.T
 		t.Fatalf("want 0 (the field-override assignment never counts, regardless of its own right-hand side), got %d", n)
 	}
 }
+
+// TestTopLevelStatementCountDropsWhenANonCallStatementIsRemoved is
+// G63's own motivating case (gin's tenth round, S7/S10): the
+// too-many-handlers check removed from a real combineHandlers-shaped
+// function is an IF block, not call-shaped at all, so
+// TopLevelCallStatementCount's own metric can never see it appear or
+// disappear. The TOTAL count, blind to shape, catches the removal.
+func TestTopLevelStatementCountDropsWhenANonCallStatementIsRemoved(t *testing.T) {
+	ix, _ := buildOne(t, "package x\n\n"+
+		"func F(n int) int {\n"+
+		"\tif n > 100 {\n"+ // the "too many handlers" check
+		"\t\tpanic(\"too many\")\n"+
+		"\t}\n"+
+		"\treturn n\n"+ // the anchor
+		"}\n", "x.F")
+	before, err := ix.TopLevelStatementCount("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ix2, _ := buildOne(t, "package x\n\n"+
+		"func F(n int) int {\n"+
+		"\treturn n\n"+ // the check removed; the anchor itself untouched
+		"}\n", "x.F")
+	after, err := ix2.TopLevelStatementCount("x.F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after >= before {
+		t.Fatalf("want the total to drop when a non-call statement outside the anchor is removed, got %d then %d", before, after)
+	}
+}

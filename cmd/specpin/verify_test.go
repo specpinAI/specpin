@@ -225,6 +225,42 @@ func TestVerifyExplainFlag(t *testing.T) {
 	}
 }
 
+// TestVerifyExplainStillMatchesExcludedFromExitCode is G65's own
+// motivating case (gin's tenth round): once a whole-function link
+// (G53) makes several requirements share one hub function, a single
+// harmless edit flags EVERY one of them "changed" even though
+// --explain, correctly, judges each one still_matches -- but the
+// exit code used to ignore that judgment entirely, so the mechanism
+// meant to tell a harmless edit from a real one had no effect on the
+// one thing a CI gate actually checks. state itself must stay
+// "changed" (only ack clears it, D4/D5's own rule, untouched here) --
+// only the exit code changes.
+func TestVerifyExplainStillMatchesExcludedFromExitCode(t *testing.T) {
+	repo := setupVerifiedDoc(t)
+	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\tdebugLog()\n\treturn len(code) == 6\n}\n\nfunc debugLog() {}\n")
+	repo.Commit("add a debug log line")
+
+	setAgentReply(t, repo, `{"verdict":"still_matches","agreed":"A code is 6 digits and can be verified.","built":"A code is 6 digits and can be verified.","why":"Only a debug log line was added."}`)
+	out, err := runVerify(t, "--explain")
+	if err != nil {
+		t.Fatalf("a cached still_matches verdict should clear the exit code, got %v:\n%s", err, out)
+	}
+	if !strings.Contains(out, "O-1 changed") {
+		t.Fatalf("state itself must stay \"changed\" -- only ack clears it, not explain:\n%s", out)
+	}
+	if !strings.Contains(out, "still_matches") {
+		t.Fatalf("the still_matches verdict should still be shown, not hidden:\n%s", out)
+	}
+
+	// A second run with no more replies configured must not call the
+	// agent again: the cached explanation is reused, and the exit
+	// code stays clear.
+	setAgentReply(t, repo)
+	if _, err := runVerify(t, "--explain"); err != nil {
+		t.Fatalf("a cached still_matches verdict should still clear the exit code on a second run, got %v", err)
+	}
+}
+
 func TestAckCLI(t *testing.T) {
 	repo := setupVerifiedDoc(t)
 	repo.Write("otp/expiry.go", "package otp\n\nfunc Verify(code string) bool {\n\treturn len(code) == 8\n}\n")

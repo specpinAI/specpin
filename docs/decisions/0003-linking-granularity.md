@@ -2873,3 +2873,163 @@ the user's own direction); item 9 from Round 27's OWN original
 framing (a relink hint for `not_implemented` driven by data flow, not
 text overlap) remains genuinely open -- G59 closed a different,
 better-grounded reading of "item 9," not that one.
+
+## Round 29: an eighth gin round re-tests G59/G60 directly, finds two new misses, and the user's own ranked list of what's left on gin
+
+The most thorough report this project has received: the user re-ran
+every prior scenario set (the 18 "harder" cases, the old 25-case set,
+the six extra drifts) against `7205ccf` (G59/G60), added 18 brand-new
+statement-shift/ack cases (`shift_cases.py`, S1-S18) specifically
+exercising G60's own fix, validated a two-part scratch fix on a copy
+of the repo, and ran `--explain` through themselves as the agent. The
+numbers: harder-set false alarms dropped from 8/5/8 to 7/7/5
+(corrected/subfield/agent-view); the old 20-drift set went from 17 to
+19 caught; all 6 "extra" drifts now caught with corrected/subfield
+links (was 1). Two real new misses (G60 itself caused): S7 and S10.
+
+**G61. `specpin verify` was ~40% slower (0.50s -> 0.69s on gin).**
+Traced to `ReferenceFingerprint` (G59): `initOverrideAssigns`
+re-scans and re-parses every file in a var's own package from
+scratch on EVERY call, and `changedReferences` now calls it for
+every referenced var on every single check, even when nothing about
+that var had changed. **Work.** New `Index.initOverrideFP` precomputes
+`FingerprintInitOverrides` once per var, in `finalize`, before any
+concurrent reader (`ExplainReport`'s own parallel mode can call
+`ReferenceFingerprint` from several goroutines against the same
+`Index`) -- required reordering `ix.files = files` to before
+`ix.finalize(...)`, since the precompute pass needs `ix.files`
+already populated. **Tests.**
+`TestFingerprintInitOverridesPrecomputedAtBuildTime` (white-box,
+confirms the cache itself, not just correctness that would pass
+identically either way) -- confirmed, via a temporary revert, it
+fails without the fix. Full suite and `-race` green.
+
+**G62. G54's own bridge-shielding never covered a DIRECT reference,
+only what lies beyond one.** `shieldedThroughOwnedBridge` only ever
+shielded a symbol reached ONE HOP THROUGH a bridge (G39/G54's own
+shape: hub calls bridge calls target, bridge owned elsewhere), never
+a symbol that is ITSELF a direct, depth-1 reference of the checked
+symbol. Gin's own X1 (with G59): FR-3 links `default404Body` (a var)
+whole; `handleHTTPRequest`, whole-function-linked by FR-2/FR-3/FR-5
+after G53, references `default404Body` DIRECTLY (not through any
+bridge) -- its own init()-override change (G59) is already FR-3's
+report in full, but FR-2/FR-5 duplicated it, since G54's mechanism
+never covered this shape. **Work.** New `linkedWhole map[string]bool`
+(built everywhere `linkedDirectly` already is: `checkDoc`, `Ack`,
+`BuildCodeComparison`), true only for a symbol some requirement links
+WHOLE (neither `SubStmts` nor `SubField`). `shieldedThroughOwnedBridge`
+now ALSO shields a direct reference itself when `linkedWhole[d.ID]`
+-- gated on WHOLE specifically: the first version tried (shielding
+ANY owned bridge, narrowed or not) broke X17/X18 for real, since FR-1
+narrows `redirectRequest` to one statement, and shielding the whole
+symbol from FR-2/FR-3/FR-5 left NOBODY watching the rest of it.
+**Tests.**
+`TestCheckSymbolShieldsAVarOwnedWholeAsADirectReference`,
+`TestCheckSymbolDoesNotShieldABridgeOwnedOnlyPartially` (the
+regression guard for the first, over-eager attempt) -- confirmed, via
+a temporary revert, the first fails with the exact reported symptom.
+
+**G63. The worst of the two new misses: S7 and S10, both LOSING real
+drift.** G55's own "new code outside anchor" check
+(`AnchorStmtCount`, a CALL-only statement count) only ever reacts to
+an INCREASE. S7 (a too-many-handlers check removed from
+`combineHandlers`) and S10 (`Abort()` removed from
+`AbortWithStatusJSON`) are both REMOVALS sitting just before their
+own anchor -- invisible to an increase-only check, and `153c477`
+only "caught" them by accident (its own separate positional bug
+happened to read the wrong statement). The user's own first-suggested
+fix -- fingerprint everything outside the anchor, flag ANY change --
+was tried directly and FAILS: it regresses the user's own S1 case (a
+harmless insertion must stay clean, G60's own fix) and the long-
+standing `TestAckPreservesSubRange` guarantee (an edit to a truly
+unrelated statement must not drift a narrowed link), for the
+identical reason -- content-fingerprinting cannot tell "something was
+inserted/removed, harmlessly" apart from "something was
+inserted/removed, meaningfully," and both change what is "outside."
+**Work (the version that actually shipped).** Reused the user's own
+VALIDATED scratch-fix mechanism (a statement COUNT, not full
+content) instead: a DECREASE in the TOTAL statement count
+(`AnchorStmtTotal`, already added by G60) below its own stored value
+means something was removed from outside the anchor, regardless of
+whether the removed statement was itself call-shaped (an `if` block,
+S7/S10's own shape, is invisible to `AnchorStmtCount`'s call-only
+metric no matter what). An INCREASE stays scoped to
+`AnchorStmtCount` alone, unchanged from G55 -- using the total for an
+increase too would ALSO flag S1's own harmless non-call insertion,
+confirmed directly by trying it. `SymbolReport.NewCodeOutsideAnchor`
+renamed to `OutsideAnchorChanged` (it no longer only means "new"):
+pre-1.0, no external consumer found in `cmd/specpin`, renamed rather
+than left inaccurate. **Tests.**
+`TestCheckSymbolFlagsNonCallStatementRemovedOutsideNarrowedAnchor`
+(the real S7/S10 shape, an `if` block removed, end to end),
+`TestCheckSymbolIgnoresHarmlessNonCallInsertionOutsideNarrowedAnchor`
+(the regression guard for the rejected content-fingerprint design) --
+confirmed, via a temporary revert, the first fails with the exact
+reported symptom.
+
+**Item 2 (the narrowing-ratio fix): tried, found a real counter-
+example, reverted.** The user's own proposed fix for FR-9/FR-1/
+FR-4+LIM-2/FR-7 (each narrowed to only ONE of several statements a
+multi-concern requirement actually names) was "require a FULL (ratio
+1.0) match to narrow at all." Implemented directly, then tested
+against the FULL existing suite before considering it done -- and it
+regresses `TestFillDoesNotNarrowOnAReceiverTypeNameOnlyCandidate`
+(G53's own test): `checkStatusRange` is the single, CORRECT,
+unambiguous match for "Redirect accepts only a status code in the
+3xx range," but only scores 2/3 (its own word "check" is a generic
+verb that simply never appears in the prose) -- requiring ratio 1.0
+rejects it too, even though there is no real ambiguity to guess
+among. The distinguishing signal the user's own cases need isn't
+"was the match perfect," it's "does the requirement's text cover
+MORE than this one candidate names" -- a text-coverage question,
+not a candidate-coverage one, and no clean mechanical criterion for
+it was found this round. Reverted rather than ship something already
+proven wrong against the existing regression suite; left for the
+user's own direction on how to distinguish the two shapes.
+
+**G65. `--explain`'s own `still_matches` verdict had no effect on the
+exit code -- now the single biggest source of alarms.** Once G53
+makes several requirements share one hub function, one harmless edit
+flags ALL of them `changed`; `--explain` already, correctly, judges
+each one `still_matches`, but `Summary.NeedsAttention`/`DriftOnly`
+(pure counts, computed before `--explain` even runs) had no way to
+see that. **Work.** New `explainedChanged(rep)` walks `rep.Docs`
+directly, excluding a `ReqChanged` requirement whose
+`Explanation.Verdict == StillMatches` from the Changed count; new
+`Report.NeedsAttention()`/`Report.DriftOnly()` (distinct from
+`Summary`'s own same-named methods by receiver type) use it in place
+of `rep.Summary.Changed`, identical to the `Summary` versions when no
+explanation exists at all (the ordinary case, `--explain` never run).
+`cmd/specpin`'s own `verify` switched to the `Report` methods.
+`state` itself is never touched -- D4/D5's "only `ack` clears a
+change" rule stands exactly as before; only whether a changed-but-
+still_matches requirement counts toward attention changes, the same
+shape of exclusion G58 already gives `moved`. Only an ALREADY-CACHED
+verdict counts (the cache key is the fingerprint pair itself, so a
+further code change always invalidates it) -- nothing here triggers
+a new agent call just to decide an exit code. **Tests.**
+`TestReportNeedsAttentionExcludesCachedStillMatches`,
+`TestReportNeedsAttentionStillFlagsADriftedExplanation` (`drift`,
+direct); `TestVerifyExplainStillMatchesExcludedFromExitCode`
+(`cmd/specpin`, end to end, including the cached-on-a-second-run
+case) -- confirmed, via a temporary revert, the first and third fail
+with the exact reported symptom.
+
+Full suite and `-race` green across G61-G63 and G65 together, zero
+regressions, including every existing `sub_stmts`/`ack`/bridge test.
+
+**Consequences.** Three of this round's items are fixed (G61-G63),
+one closed (G62, strictly a correctness fix rather than one of the
+round's own numbered items, found necessary while implementing G63's
+own neighbor), one genuinely deferred with a concrete counter-example
+rather than guessed past (item 2, the narrowing-ratio fix), and one
+more fixed (G65, pulled forward from the same report's own ranked
+list since it was now the dominant alarm source). Explicitly NOT
+addressed this round, left open: item 7 (`--explain` still sends
+whole functions for a one-line change on a whole-function link --
+the user's own "leave as is for now" answer when asked directly);
+item 9/10/11 from the prior round (relink hint noise, the X14 rename,
+no hint on agent-view X1) -- unchanged since Round 28. What remains
+open otherwise: the standing `partial`-reads-as-drifted design
+question (Round 13); full build-constraint evaluation (held); the
+narrowing-ratio fix (item 2 above), pending the user's own direction.

@@ -213,6 +213,23 @@ splitting one statement into several (`return &Engine{...}` into
 count even though nothing about the function actually changed, a real
 false positive on an otherwise benign refactor.
 
+(G63) `anchor_stmt_total` is also used for a second, separate check:
+a DECREASE in the total (not `anchor_stmt_count`'s call-only count)
+means a statement was REMOVED from outside a `sub_stmts` anchor,
+regardless of whether that statement was itself call-shaped -- a real
+field-testing miss (gin's tenth round): a too-many-handlers check
+removed from one function, and a call removed from another, both sat
+just before their own anchors and went completely unseen, since
+`anchor_stmt_count`'s own call-only metric only ever reacts to an
+INCREASE (an `if` block is not call-shaped at all, so its own removal
+never showed up there). An INCREASE still has to stay scoped to
+`anchor_stmt_count` alone, never the total: using the total for an
+increase too would also flag a harmless NON-call statement inserted
+above an already-narrowed anchor (the exact shift `anchor_stmt_total`'s
+own G60 re-anchoring already correctly treats as no real change) --
+tried and rejected directly, confirmed by a real regression against
+that exact case before landing on this split.
+
 (G60) Whenever `sub_stmts` specifically resolves, `anchor_stmt_total`
 also records the whole function's own TOTAL top-level statement count
 (`codeindex.Index.TopLevelStatementCount` -- every statement, unlike
@@ -645,18 +662,25 @@ reference's own current location, not the unchanged linked symbol's --
 blaming the linked symbol's own lines here would show stale, unrelated
 history.
 
-(G55) A symbol's `new_code_outside_anchor` is `true` when its own
-`sub_stmts`/`sub_field` anchor is itself unchanged, but the WHOLE
-function now has MORE top-level call statements
-(`codeindex.Index.TopLevelCallStatementCount`) than its stored
-`anchor_stmt_count` recorded -- see `anchor_stmt_count`'s own doc
-comment above for the real gin case this closes (an admin route wired
-into `Default` after its already-narrowed `Use(...)` line). Set only
-when it is the actual reason `state` reports `changed`, the same rule
-`changed_refs` already follows; a DECREASE in statement count (code
-removed elsewhere) is not itself new, unreviewed behavior, so only an
-increase counts. Never set when `anchor_stmt_count` was never tracked
-(0 -- no anchor at all, or a link set from before this field existed).
+(G55, G63) A symbol's `outside_anchor_changed` (renamed from
+`new_code_outside_anchor`, which stopped being accurate the moment
+this also started covering a removal) is `true` when its own
+`sub_stmts`/`sub_field` anchor is itself unchanged, but something
+changed OUTSIDE it -- either direction:
+  - an INCREASE in top-level CALL statements
+    (`codeindex.Index.TopLevelCallStatementCount`) past its stored
+    `anchor_stmt_count` -- see `anchor_stmt_count`'s own doc comment
+    above for the real gin case this closes (an admin route wired
+    into `Default` after its already-narrowed `Use(...)` line).
+  - (G63, `sub_stmts` only) a DECREASE in the TOTAL top-level
+    statement count (`codeindex.Index.TopLevelStatementCount`) below
+    its stored `anchor_stmt_total` -- a statement removed from
+    outside the anchor, regardless of whether it was itself
+    call-shaped (see `anchor_stmt_total`'s own doc comment above).
+Set only when it is the actual reason `state` reports `changed`, the
+same rule `changed_refs` already follows. Never set when the relevant
+stored field was never tracked (0 -- no anchor at all, or a link set
+from before it existed).
 
 A symbol's `override_lines`, when present, names every extra
 location -- beyond its own `lines`/`sub_lines` -- that its own
@@ -881,3 +905,25 @@ flag existed) -- both known-gap statuses are still a real, on-record
 finding worth surfacing by default; `--fail-on changed` is an explicit
 opt-in for a narrower question ("did anything change since I last
 looked").
+
+(G65) A `changed` requirement whose `explanation.verdict` is
+`still_matches` for the CURRENT fingerprint pair does NOT count
+toward `NeedsAttention` or `DriftOnly` either, the same exclusion
+`moved` already gets (G58) and for the same reason: `state` itself
+stays `changed` (only `ack` clears a change, D4/D5's own rule,
+untouched here -- `explanation` is advice, never an automatic clear),
+but counting a verdict that already, correctly, says nothing real
+changed toward a non-zero exit code is the same kind of noise a
+person can do nothing about beyond acking it. Only an ALREADY-CACHED
+verdict counts -- `--explain` has to have actually run and judged
+this exact fingerprint pair before; nothing here ever triggers a new
+agent call just to decide an exit code, and a stale verdict can never
+apply, since the cache key itself is the old+new fingerprint pair.
+A real field-testing find: once a whole-function link (G53) makes
+several requirements share one hub function, a single harmless edit
+to it flags EVERY one of them `changed`, even when `--explain`
+already judges each one `still_matches` -- before this, the exit
+code ignored that judgment entirely, so the one mechanism meant to
+tell a harmless edit from a real one had no effect on the one thing a
+CI gate actually checks. `--fail-on changed`'s own `DriftOnly` bar
+gets the identical exclusion, for the same reason.

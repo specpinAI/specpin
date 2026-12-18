@@ -209,3 +209,34 @@ func TestFingerprintInitOverridesFindsAssignmentInFileWithOnlyInit(t *testing.T)
 		t.Fatal("want zz_defaults.go's own init() override to be found even though its init() symbol lost the dedup tiebreak")
 	}
 }
+
+// TestFingerprintInitOverridesPrecomputedAtBuildTime is G61's own
+// fix: initOverrideAssigns re-scans and re-parses every file in a
+// var's own package from scratch on EVERY call, which cost roughly
+// 40% of a real repo's own `specpin verify` time once
+// ReferenceFingerprint (G59) started calling it for every referenced
+// var on every check. finalize now precomputes it once, for every
+// var, up front -- confirmed here directly (white-box, same package)
+// rather than only through FingerprintInitOverrides' own correctness,
+// which would pass identically whether or not the cache exists.
+func TestFingerprintInitOverridesPrecomputedAtBuildTime(t *testing.T) {
+	root := writeModule(t, map[string]string{
+		"go.mod": "module x\n\ngo 1.22\n",
+		"body.go": "package x\n\n" +
+			"var V = 1\n\n" +
+			"func init() { V = 2 }\n\n" +
+			"var W = 3\n",
+	})
+	ix, err := Build(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, ok := ix.initOverrideFP["x.V"]
+	if !ok || fp == "" {
+		t.Fatalf("want x.V's override fingerprint precomputed by finalize, got ok=%v fp=%q", ok, fp)
+	}
+	wfp, ok := ix.initOverrideFP["x.W"]
+	if !ok || wfp != "" {
+		t.Fatalf("want x.W cached as no-override (present, empty), got ok=%v fp=%q", ok, wfp)
+	}
+}

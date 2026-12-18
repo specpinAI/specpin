@@ -335,7 +335,7 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 				}
 				if ref.SubStmts != nil || ref.SubField != "" {
 					// Recorded whenever EITHER narrower anchor resolved
-					// (G55): a brand-new top-level statement added
+					// (G55): a brand-new top-level CALL statement added
 					// anywhere else in the same function later -- gin's
 					// own H10, an admin route wired into Default() after
 					// its own narrowed Use(...) line -- would otherwise
@@ -350,10 +350,12 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 					}
 				}
 				if ref.SubStmts != nil {
-					// G60: only a position-based anchor can ever shift --
-					// SubField is matched by key, immune by construction.
-					// Recorded the same way AnchorStmtCount is, errors
-					// left at the zero value ("not tracked").
+					// G60/G63: only a position-based anchor can ever
+					// shift, or have a statement removed from outside
+					// it discovered this way -- SubField is matched by
+					// key, immune by construction. Recorded the same
+					// way AnchorStmtCount is, errors left at the zero
+					// value ("not tracked").
 					if n, err := ix.TopLevelStatementCount(s.ID); err == nil {
 						ref.AnchorStmtTotal = n
 					}

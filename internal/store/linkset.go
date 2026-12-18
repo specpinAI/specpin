@@ -128,42 +128,63 @@ type SymbolRef struct {
 	// package init() quietly overwrote it at startup was invisible to
 	// anything comparing only the var's own declaration).
 	InitFingerprint string `json:"init_fingerprint,omitempty"`
-	// AnchorStmtCount is the symbol's own WHOLE top-level statement
-	// count (codeindex.Index.TopLevelCallStatementCount), captured
-	// whenever SubStmts is set and this ref is filled or acked -- lets
-	// drift notice a brand-new top-level statement added to the
-	// symbol's own body OUTSIDE the narrowed anchor (a real field-
-	// testing miss, G55: once a whole-symbol link auto-narrows to one
-	// statement, a new statement added later anywhere else in the
-	// same function -- gin's own H10, an unrequested admin route
-	// wired into Default() after its own Use(...) line -- went
-	// completely unwatched). 0 when SubStmts is nil, or for a link set
-	// from before this field existed; both read as "not tracked," not
-	// "zero statements," so an old link set degrades to its prior
-	// behavior rather than falsely reporting new code on its very
-	// first check after upgrading.
+	// AnchorStmtCount is the symbol's own WHOLE top-level CALL
+	// statement count (codeindex.Index.TopLevelCallStatementCount),
+	// captured whenever SubStmts or SubField resolves and this ref is
+	// filled or acked -- lets drift notice a brand-new top-level CALL
+	// statement added to the symbol's own body OUTSIDE the narrowed
+	// anchor (a real field-testing miss, G55: once a whole-symbol
+	// link auto-narrows to one statement, a new statement added later
+	// anywhere else in the same function -- gin's own H10, an
+	// unrequested admin route wired into Default() after its own
+	// Use(...) line -- went completely unwatched). Scoped to CALL
+	// statements only, never every statement (G63): a harmless
+	// non-call statement inserted above an already-narrowed anchor
+	// (gin's own tenth round, S1 -- a shift G60 already correctly
+	// treats as no real change) must not ALSO flag via this check,
+	// which counting every statement would cause. 0 when SubStmts and
+	// SubField are both nil, or for a link set from before this field
+	// existed; both read as "not tracked," not "zero statements," so
+	// an old link set degrades to its prior behavior rather than
+	// falsely reporting new code on its very first check after
+	// upgrading.
 	AnchorStmtCount int `json:"anchor_stmt_count,omitempty"`
 	// AnchorStmtTotal is the WHOLE function's own total top-level
 	// statement count (codeindex.Index.TopLevelStatementCount -- every
 	// statement, unlike AnchorStmtCount's call-only one), captured
-	// whenever SubStmts is set and this ref is filled or acked. Used
-	// only to tell a genuine in-place edit to the anchored statement
+	// whenever SubStmts is set and this ref is filled or acked. Two
+	// uses, both needing the TOTAL rather than the call-only count.
+	//
+	// (G60) Telling a genuine in-place edit to the anchored statement
 	// (the function's own total count unchanged, so nothing was
 	// inserted or removed anywhere in it) apart from an edit landing
 	// at the anchor's own position only because an earlier statement
 	// was inserted or removed somewhere before it, shifting what that
-	// position even refers to (G60, SubStmts's own previously-
-	// accepted "shifts if anything is inserted or removed before it"
-	// residual limit -- see SubStmts's own doc comment above). A real
+	// position even refers to (SubStmts's own previously-accepted
+	// "shifts if anything is inserted or removed before it" residual
+	// limit -- see SubStmts's own doc comment above). A real
 	// field-testing find: once this shift happens, blindly trusting
 	// the stored position's CURRENT content, as `ack` used to, let a
 	// later REAL edit at the anchor's TRUE (now-shifted) position go
 	// completely unwatched forever, silently anchored to an unrelated
-	// statement instead. 0 when SubStmts is nil, or for a link set
-	// from before this field existed -- both read as "not tracked,"
-	// the same convention AnchorStmtCount already uses, degrading to
-	// the safer "don't trust this position blindly" behavior rather
-	// than a false "nothing shifted."
+	// statement instead.
+	//
+	// (G63) Noticing a statement REMOVED from outside the narrowed
+	// anchor -- a too-many-handlers check removed from
+	// combineHandlers, and Abort() removed from AbortWithStatusJSON,
+	// both sitting just before their own anchors, went completely
+	// unseen on AnchorStmtCount's own call-only metric, which only
+	// ever reacts to an INCREASE. The total catches a removal
+	// regardless of whether the removed statement was itself
+	// call-shaped; using it for an INCREASE too would also catch a
+	// harmless non-call insertion (AnchorStmtCount's own S1 case,
+	// above), so an increase stays scoped to AnchorStmtCount alone.
+	//
+	// 0 when SubStmts is nil, or for a link set from before this
+	// field existed -- both read as "not tracked," the same
+	// convention AnchorStmtCount already uses, degrading to the safer
+	// "don't trust this position blindly, and don't flag a removal"
+	// behavior rather than a false "nothing shifted or removed."
 	AnchorStmtTotal int `json:"anchor_stmt_total,omitempty"`
 }
 
