@@ -1,10 +1,13 @@
 package codeindex
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"sort"
 	"strings"
 )
 
@@ -156,26 +159,46 @@ func (ix *Index) SubRangeLines(symbolID string, stmtStart, stmtEnd int) ([2]int,
 	return [2]int{fset.Position(stmts[0].Pos()).Line, fset.Position(stmts[len(stmts)-1].End()).Line}, nil
 }
 
-// TopLevelCallStatementCount returns the current number of symbolID's
-// own top-level statements that are themselves a call (callIn's own
-// shape: a bare `Name(...)` or `recv.Name(...)`, as the whole
-// statement, a return value, or a plain assignment's right-hand
-// side) -- deliberately NOT a count of every top-level statement.
+// CallStatementsOutsideRange returns a fingerprint of the SET of
+// symbolID's own top-level statements that are themselves a call
+// (callIn's own shape: a bare `Name(...)` or `recv.Name(...)`, as the
+// whole statement, a return value, or a plain assignment's right-hand
+// side), found OUTSIDE stmtStart..stmtEnd -- stmtStart <= 0 means "no
+// range to exclude," computing over every call statement in the
+// WHOLE function (the right behavior for a `sub_field` anchor, which
+// has no statement-level "inside" to exclude at all). Order-
+// independent (each call's own fingerprint is sorted before hashing
+// together): two calls outside the anchor merely reordered, nothing
+// added, removed or edited, must not read as changed.
+//
+// Replaces G55's own AnchorStmtCount (a bare COUNT, reacting only to
+// an INCREASE) with something that also catches a call's own CONTENT
+// changing in place, or a call disappearing entirely (replaced by a
+// non-call statement, the total statement count unchanged) -- a real
+// field-testing miss (gin's tenth round, Y3: a limit check's own
+// comparison operator edited in place, same call, same count; Y4/Y5:
+// a call replaced by a no-op, invisible to both AnchorStmtCount,
+// which only reacts to MORE calls, and to the total-statement-count
+// removal check below, since the total never changes when one
+// statement is swapped for another).
+//
 // Two exclusions, both needed to avoid a known-safe refactor reading
 // as brand-new code:
 //
 //   - a plain, non-call statement (a composite-literal assignment, a
 //     bare-identifier return, a local var declaration) never counts
-//     at all -- only a CALL represents new, potentially meaningful
-//     behavior the way gin's own H10 (an admin route wired in via a
-//     new method call) does; counting every statement meant that
-//     splitting one existing statement into several equivalent ones
-//     (a `return &Engine{...}` refactored into `engine := &Engine{...};
-//     return engine`) looked like new code purely from the split, and
-//     (G63) a harmless NON-call statement inserted above an already-
-//     narrowed anchor (gin's own tenth round, S1) would otherwise
-//     falsely flag too, UNDOING G60's own fix for exactly that shape
-//     of false alarm.
+//     at all, in either direction -- only a CALL represents new,
+//     potentially meaningful behavior the way gin's own H10 (an admin
+//     route wired in via a new method call) does. This is also what
+//     keeps a harmless NON-call statement inserted above an already-
+//     narrowed anchor (gin's own S1) invisible here, by construction,
+//     not by a special case: a full content fingerprint over EVERY
+//     statement was tried first and rejected, because it regressed
+//     S1 and the long-standing "an edit to a genuinely unrelated
+//     statement must not drift a narrowed link" guarantee
+//     (TestAckPreservesSubRange) -- both for the identical reason,
+//     content-fingerprinting cannot tell a harmless statement apart
+//     from a meaningful one once it is included at all.
 //   - a plain field-override assignment ("x.field = value"), even
 //     one whose own right-hand side happens to be a call, never
 //     counts either: that shape is already its own separately-
@@ -186,33 +209,33 @@ func (ix *Index) SubRangeLines(symbolID string, stmtStart, stmtEnd int) ([2]int,
 //     plain assignment, same effective value, must not look like new
 //     code just because moving it added a statement.
 //
-// For a caller (link's own whole-symbol auto-narrow, G55) that needs
-// to notice a brand-new CALL added OUTSIDE a narrowed sub_stmts
-// anchor later: gin's own Default, narrowed to its own Use(...)
-// line, never watched a new admin-route statement wired in
-// afterward, since nothing outside the narrowed range was being
-// compared at all. Deliberately asymmetric with
-// TopLevelStatementCount's own REMOVAL check (G63, drift's own
-// checkSymbol): an INCREASE is scoped to calls only (this function),
-// a DECREASE uses the total statement count instead
-// (TopLevelStatementCount) -- removing a statement (gin's own S7/S10,
-// a validation check or an Abort() call dropped) shrinks the total
-// regardless of whether the removed statement was itself call-shaped,
-// so only the total can catch it; but using the total for an
-// INCREASE too would also catch G63's own S1 case (a harmless
-// non-call insertion), which must not flag at all.
-func (ix *Index) TopLevelCallStatementCount(symbolID string) (int, error) {
+// A statement REMOVED that was never call-shaped to begin with (an
+// `if` block, gin's own S7/S10) is still invisible here, same as it
+// always was to AnchorStmtCount -- that shape needs the TOTAL
+// statement count instead (TopLevelStatementCount, drift's own
+// checkSymbol), which this function does not replace.
+func (ix *Index) CallStatementsOutsideRange(symbolID string, stmtStart, stmtEnd int) (string, error) {
 	_, _, fd, err := ix.parseSymbolFuncDecl(symbolID)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
-	n := 0
-	for _, stmt := range fd.Body.List {
-		if callIn(stmt) != nil && !isFieldOverrideAssign(stmt) {
-			n++
+	var calls []string
+	for i, stmt := range fd.Body.List {
+		if pos := i + 1; stmtStart > 0 && pos >= stmtStart && pos <= stmtEnd {
+			continue
 		}
+		if callIn(stmt) == nil || isFieldOverrideAssign(stmt) {
+			continue
+		}
+		calls = append(calls, fingerprint(stmt))
 	}
-	return n, nil
+	sort.Strings(calls)
+	h := sha256.New()
+	for _, c := range calls {
+		h.Write([]byte(c))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // isFieldOverrideAssign reports whether stmt is a plain "x.field =

@@ -124,21 +124,22 @@ type SymbolReport struct {
 	// OutsideAnchorChanged is true when this symbol's own anchor is
 	// itself unchanged, but something OUTSIDE it changed since this
 	// ref was last filled or acked -- the actual reason State reports
-	// SymChanged, when it is the reason (G55, G63). A real field-
-	// testing miss: once a whole-symbol link auto-narrows to one
-	// statement (gin's own O-1, narrowed to Default's own Use(...)
-	// line), either a brand-new CALL statement added ELSEWHERE in the
-	// function (H10, an unrequested admin route wired in;
-	// store.SymbolRef.AnchorStmtCount, an INCREASE), or a statement
-	// REMOVED from outside the narrowed SubStmts anchor regardless of
-	// whether it was itself call-shaped (a tenth-round miss:
-	// AnchorStmtCount's own call-only metric cannot see a removed
-	// if-block at all; store.SymbolRef.AnchorStmtTotal, a DECREASE,
-	// SubStmts only) -- went completely unwatched, since nothing
-	// outside the narrowed anchor was being compared at all. Never
-	// set when the relevant stored field was never tracked (0, a
-	// link set from before it existed, or a bare whole-symbol link
-	// with no anchor at all).
+	// SymChanged, when it is the reason (G55, G63, G66). A real
+	// field-testing miss: once a whole-symbol link auto-narrows to
+	// one statement (gin's own O-1, narrowed to Default's own
+	// Use(...) line), a call statement added, removed, or edited in
+	// place ELSEWHERE in the function (H10, an unrequested admin
+	// route wired in; Y3, a limit check's own comparison edited;
+	// store.SymbolRef.OutsideCallsFingerprint, ANY change), or a
+	// non-call statement REMOVED from outside a narrowed SubStmts
+	// anchor (a tenth-round miss: OutsideCallsFingerprint's own
+	// call-only metric cannot see a removed if-block at all;
+	// store.SymbolRef.AnchorStmtTotal, a DECREASE, SubStmts only) --
+	// went completely unwatched, since nothing outside the narrowed
+	// anchor was being compared at all. Never set when the relevant
+	// stored field was never tracked (empty/0, a link set from
+	// before it existed, or a bare whole-symbol link with no anchor
+	// at all).
 	OutsideAnchorChanged bool `json:"outside_anchor_changed,omitempty"`
 }
 
@@ -1023,16 +1024,23 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly, linke
 			}
 		}
 		outsideAnchorChanged := false
-		if state == SymOK && (ref.SubStmts != nil || ref.SubField != "") && ref.AnchorStmtCount > 0 {
-			// Only meaningful for a narrowed ref (G55): a bare
+		if state == SymOK && (ref.SubStmts != nil || ref.SubField != "") && ref.OutsideCallsFingerprint != "" {
+			// Only meaningful for a narrowed ref (G55, G66): a bare
 			// whole-symbol link already watches every statement, and
-			// AnchorStmtCount == 0 means either no anchor at all or a
-			// link set from before this field existed -- "not
-			// tracked," never a false "0 statements." An INCREASE in
-			// CALL statements (never every statement -- see
-			// AnchorStmtCount's own doc comment for why: a harmless
-			// non-call insertion, G63's own S1 case, must not flag).
-			if n, err := ix.TopLevelCallStatementCount(ref.ID); err == nil && n > ref.AnchorStmtCount {
+			// an empty OutsideCallsFingerprint means either no anchor
+			// at all or a link set from before this field existed --
+			// "not tracked," never a false "no calls outside the
+			// anchor." ANY change to the set of CALL statements
+			// outside the anchor counts -- added, removed, or edited
+			// in place (never every statement -- see
+			// OutsideCallsFingerprint's own doc comment for why: a
+			// harmless non-call insertion, G63's own S1 case, must
+			// not flag).
+			start, end := 0, 0
+			if ref.SubStmts != nil {
+				start, end = ref.SubStmts[0], ref.SubStmts[1]
+			}
+			if fp, err := ix.CallStatementsOutsideRange(ref.ID, start, end); err == nil && fp != ref.OutsideCallsFingerprint {
 				state = SymChanged
 				outsideAnchorChanged = true
 			}
@@ -1042,7 +1050,7 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly, linke
 			// statement removed from outside the narrowed anchor,
 			// regardless of whether it was itself call-shaped (gin's
 			// tenth round: a too-many-handlers check, an if-block, is
-			// not call-shaped at all, so AnchorStmtCount's own
+			// not call-shaped at all, so OutsideCallsFingerprint's own
 			// call-only metric above could never have caught its
 			// removal). Only SubStmts is covered -- SubField has no
 			// statement-level "outside" to speak of.

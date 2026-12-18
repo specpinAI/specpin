@@ -3033,3 +3033,113 @@ no hint on agent-view X1) -- unchanged since Round 28. What remains
 open otherwise: the standing `partial`-reads-as-drifted design
 question (Round 13); full build-constraint evaluation (held); the
 narrowing-ratio fix (item 2 above), pending the user's own direction.
+
+## Round 30: an external test pack's own 76-scenario suite run against the unmodified build, and three of its nine misses fixed (G66)
+
+The user downloaded an externally-authored validation pack
+(`CLAUDE-CODE-PLAN.md` plus `claude-code-pack/`) proposing a bigger
+redesign: whole-function links with narrowing OFF by default, and a
+real LLM judge replacing deterministic narrowing as the precision
+layer. Explicit instruction: do not build the redesign; keep the
+current (narrowed) build as the baseline; run the rest of the pack's
+own test harness against it as-is, and only consider the redesign
+after testing on a second repo. The harness itself (`run_suite.py`/
+`score.py`, real patches against gin at a pinned commit) was reused
+unmodified; nothing about SpecPin changed to produce the first
+result.
+
+Against the current, unmodified build, the harness's own
+verify-only phase caught 46/55 planted drifts with explicit
+`sub_field`/`sub_stmts` hints (51 false alarms) -- the same 46/55 with
+NO hints at all, letting the current build's own live auto-narrowing
+decide (82 false alarms, matching the pack's own reference number
+exactly: auto-narrow does not, on its own, split `New`'s four
+co-located struct fields into independent anchors). Nine drifts were
+missed either way. Tracing each one directly against the stored link
+items (not the pack's own prose, which attributed the lot to G39/G54/
+G62's bridge-shielding) found two distinct shapes:
+
+- **Y3/Y4/Y5, safely fixable.** Y3: a limit check's own call
+  statement, OUTSIDE an already-narrowed anchor, had its own argument
+  edited in place -- same call, same position, same count. Y4/Y5: a
+  call outside the anchor replaced outright by a harmless non-call
+  statement -- same TOTAL count, so G63's own decrease check never
+  fires either. G55's own `AnchorStmtCount` (a bare call COUNT,
+  reacting only to an INCREASE) cannot see either shape: no count
+  changes in either case.
+- **D1/FR-4, S14/S17/S18/FR-9, NOT safely fixable without reopening an
+  already-solved bug.** Each requirement's own auto-narrowed anchor
+  covers only ONE of several statements its own text actually
+  concerns; the statement that changed (`abortIndex` read inside an
+  `assert1(...)` call sitting outside `combineHandlers`'s own
+  narrowed anchor, in the real case) is OUTSIDE the anchor entirely
+  and never watched, by ANY mechanism, call-shaped or not. Extending
+  reference-tracking beyond the anchor to catch this would reopen
+  G18's own already-fixed bug (an unrelated field's own reference
+  wrongly attributed to a sibling field's requirement,
+  `TestCheckSymbolScopesChangedReferenceToItsOwnSubField`) -- the same
+  unresolved tension as Round 29's own reverted narrowing-ratio fix
+  (item 2 above), which found a genuine counter-example
+  (`TestFillDoesNotNarrowOnAReceiverTypeNameOnlyCandidate`) rather
+  than a clean criterion. Presented both groups to the user
+  separately; explicit instruction was to fix only the first group
+  ("fix y3,4,5 for now") -- D1/FR-4 and S14/S17/S18/FR-9 remain open.
+
+**G66. Replace G55's bare call COUNT with a content FINGERPRINT of the
+SET of calls outside the anchor.** **Work.**
+`codeindex.Index.TopLevelCallStatementCount` (an int) replaced by
+`CallStatementsOutsideRange(symbolID, stmtStart, stmtEnd)` (a string):
+collects every top-level statement outside the given 1-indexed range
+that is call-shaped (`callIn`, unchanged) and not a field-override
+assignment (`isFieldOverrideAssign`, unchanged), fingerprints each one
+individually, sorts the fingerprints before hashing (so a harmless
+REORDER of calls outside the anchor never flags -- H7's own
+reorder-tolerance principle, carried forward), and returns the
+SHA-256 of the sorted, joined result. `stmtStart <= 0` means "no
+range to exclude" (the whole symbol -- used when only `sub_field`
+resolves, which has no statement-level "inside"). `store.SymbolRef`'s
+`AnchorStmtCount int` replaced by `OutsideCallsFingerprint string`;
+`Fill`, `Ack` and `checkSymbol` updated to capture/compare it in place
+of the old count. `AnchorStmtTotal`'s own SEPARATE decrease check
+(G63) is completely unchanged -- it still, and only it, catches a
+non-call statement removed from outside the anchor (S7/S10's own
+shape); G66 only replaces G55's own call-only mechanism, scoped the
+same way G55 always was. Scoping the new fingerprint to CALL-shaped
+statements only, exactly like G55's own original count, was a
+deliberate, examined choice, not an oversight: a full content
+fingerprint over EVERY statement was the first design tried for THIS
+exact problem in Round 28 and rejected there for regressing the
+user's own S1 case and `TestAckPreservesSubRange` (G63's own
+paragraph above) -- re-attempting it here, for a narrower-looking
+problem, would reopen the identical regression for the identical
+reason, so the new mechanism was scoped to calls from the start and
+checked against both cases before, not after, landing. **Tests.**
+`codeindex`: `TestCallStatementsOutsideRangeCountsOnlyCallStatements`,
+`TestCallStatementsOutsideRangeExcludesTheRangeItself`,
+`TestCallStatementsOutsideRangeExcludesFieldOverrideAssignments`,
+`TestCallStatementsOutsideRangeChangesWhenACallsOwnContentIsEdited`
+(Y3's own shape, direct), 
+`TestCallStatementsOutsideRangeChangesWhenACallIsReplacedByANoOp`
+(Y4/Y5's own shape, direct),
+`TestCallStatementsOutsideRangeIgnoresHarmlessNonCallInsertion` (the
+S1 regression guard), `TestCallStatementsOutsideRangeIgnoresReordering`
+(the H7 regression guard). `drift`, end to end:
+`TestCheckSymbolFlagsCallContentEditedInPlaceOutsideNarrowedAnchor`
+(Y3), `TestCheckSymbolFlagsCallReplacedByNoOpOutsideNarrowedAnchor`
+(Y4/Y5), `TestCheckSymbolIgnoresUnrelatedCallOutsideNarrowedAnchorWhenUnedited`
+(the control) -- confirmed, via a temporary revert of `checkSymbol`'s
+own new comparison, both end-to-end tests fail with the exact
+reported symptom (`got ok, want changed`) and the control still
+passes. Full suite and `-race` green across every package, including
+every pre-existing `sub_stmts`/`ack`/G63/bridge test, unchanged.
+
+**Consequences.** Three of the nine misses the external harness found
+are now caught (Y3/Y4/Y5); four remain open (D1/FR-4, S14/S17/S18/
+FR-9), explicitly not attempted this round -- fixing them for real
+needs the same narrowing-scope question Round 29's item 2 already
+found no clean criterion for, not a mechanical extension of this
+round's own fix. The redesign the external pack itself proposed
+(whole-function links by default, an LLM judge for precision) remains
+entirely unbuilt, per the user's own explicit phase-1 instruction;
+whether to pursue it at all is deferred until the current build is
+tested against a second real repo.

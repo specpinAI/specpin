@@ -43,8 +43,8 @@ func TestCheckSymbolFlagsNewCallStatementAddedOutsideNarrowedAnchor(t *testing.T
 	if ref.SubStmts == nil || *ref.SubStmts != [2]int{2, 2} {
 		t.Fatalf("want auto-narrowed to statement 2 (engine.Use(...)), got SubStmts %+v", ref.SubStmts)
 	}
-	if ref.AnchorStmtCount != 2 {
-		t.Fatalf("want AnchorStmtCount 2 (engine := New(); engine.Use(...)), got %d", ref.AnchorStmtCount)
+	if ref.OutsideCallsFingerprint == "" {
+		t.Fatalf("want OutsideCallsFingerprint tracked (engine := New() is outside the narrowed statement 2 anchor and is call-shaped), got empty")
 	}
 	if ref.AnchorStmtTotal != 3 {
 		t.Fatalf("want AnchorStmtTotal 3 (engine := New(); engine.Use(...); return engine), got %d", ref.AnchorStmtTotal)
@@ -176,5 +176,99 @@ func TestCheckSymbolIgnoresHarmlessNonCallInsertionOutsideNarrowedAnchor(t *test
 	req := reqByID(t, rep, "FR-4")
 	if req.State != ReqOK {
 		t.Fatalf("got %v, want ok (a harmless insertion, G60's own shift case)", req.State)
+	}
+}
+
+var editedCallCheckReqs = []store.Requirement{
+	{ID: "FR-9", Kind: "outcome", Text: "AbortWithStatusJSON aborts the chain and writes the given status.", Quote: "AbortWithStatusJSON aborts the chain and writes the given status."},
+}
+
+const editedCallCheckReply = `{"items":[{"req":"FR-9","status":"implemented","how":"Writes JSON via writeJSON.","symbols":[{"id":"x.AbortWithStatusJSON","role":"implements","sub_stmts":[2,2]}]}]}`
+
+const editedCallCheckSrc = "package x\n\n" +
+	"func assert1(ok bool, msg string) {}\n" +
+	"func writeJSON(code int) {}\n\n" +
+	"func AbortWithStatusJSON(code int) {\n" +
+	"\tassert1(code < 500, \"bad status\")\n" + // outside the anchor, call-shaped
+	"\twriteJSON(code)\n" + // the anchor
+	"}\n"
+
+// TestCheckSymbolFlagsCallContentEditedInPlaceOutsideNarrowedAnchor is
+// gin's own tenth round, Y3, end to end: a limit check's own
+// comparison operator edited in place outside an already-narrowed
+// anchor -- the SAME call statement, the SAME total count, so neither
+// AnchorStmtCount/OutsideCallsFingerprint's old bare-count form nor
+// AnchorStmtTotal (G63) ever saw it; the anchor's own content
+// (writeJSON(code)) is completely untouched.
+func TestCheckSymbolFlagsCallContentEditedInPlaceOutsideNarrowedAnchor(t *testing.T) {
+	st, r, _ := setup(t, editedCallCheckSrc, editedCallCheckReqs, editedCallCheckReply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func assert1(ok bool, msg string) {}\n"+
+		"func writeJSON(code int) {}\n\n"+
+		"func AbortWithStatusJSON(code int) {\n"+
+		"\tassert1(code <= 500, \"bad status\")\n"+ // < changed to <=, same call, same count
+		"\twriteJSON(code)\n"+
+		"}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "FR-9")
+	if req.State != ReqChanged {
+		t.Fatalf("got %v, want changed", req.State)
+	}
+	if len(req.Symbols) != 1 || !req.Symbols[0].OutsideAnchorChanged {
+		t.Fatalf("got %+v, want OutsideAnchorChanged true", req.Symbols)
+	}
+}
+
+// TestCheckSymbolFlagsCallReplacedByNoOpOutsideNarrowedAnchor is
+// gin's own tenth round, Y4/Y5, end to end: a call outside the
+// narrowed anchor swapped for a harmless non-call statement -- the
+// TOTAL statement count unchanged (so G63's own AnchorStmtTotal
+// decrease check never fires), but the call itself is gone, which
+// OutsideCallsFingerprint's content-based set must still catch.
+func TestCheckSymbolFlagsCallReplacedByNoOpOutsideNarrowedAnchor(t *testing.T) {
+	st, r, _ := setup(t, editedCallCheckSrc, editedCallCheckReqs, editedCallCheckReply)
+
+	r.Write("f.go", "package x\n\n"+
+		"func assert1(ok bool, msg string) {}\n"+
+		"func writeJSON(code int) {}\n\n"+
+		"func AbortWithStatusJSON(code int) {\n"+
+		"\t_ = code\n"+ // assert1(...) removed outright, replaced by a no-op; same total count
+		"\twriteJSON(code)\n"+
+		"}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "FR-9")
+	if req.State != ReqChanged {
+		t.Fatalf("got %v, want changed", req.State)
+	}
+	if len(req.Symbols) != 1 || !req.Symbols[0].OutsideAnchorChanged {
+		t.Fatalf("got %+v, want OutsideAnchorChanged true", req.Symbols)
+	}
+}
+
+// TestCheckSymbolIgnoresUnrelatedCallOutsideNarrowedAnchorWhenUnedited
+// is the control: with the call outside the anchor left completely
+// untouched, the requirement must stay ok.
+func TestCheckSymbolIgnoresUnrelatedCallOutsideNarrowedAnchorWhenUnedited(t *testing.T) {
+	st, r, _ := setup(t, editedCallCheckSrc, editedCallCheckReqs, editedCallCheckReply)
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "FR-9")
+	if req.State != ReqOK {
+		t.Fatalf("got %v, want ok", req.State)
+	}
+	if req.Symbols[0].OutsideAnchorChanged {
+		t.Fatalf("want OutsideAnchorChanged false")
 	}
 }

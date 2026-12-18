@@ -210,13 +210,17 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 				}
 			}
 			if newRef.SubStmts != nil || newRef.SubField != "" {
-				// Same reasoning as SubStmts/SubField above (G55):
-				// refresh the whole function's own current CALL
-				// statement count too, so acking does not immediately
-				// read as "new code outside the anchor" against a
-				// count that was never updated.
-				if n, err := ix.TopLevelCallStatementCount(sr.ID); err == nil {
-					newRef.AnchorStmtCount = n
+				// Same reasoning as SubStmts/SubField above (G55, G66):
+				// refresh the whole function's own current set of call
+				// statements outside the anchor too, so acking does not
+				// immediately read as "something changed outside the
+				// anchor" against a fingerprint that was never updated.
+				start, end := 0, 0
+				if newRef.SubStmts != nil {
+					start, end = newRef.SubStmts[0], newRef.SubStmts[1]
+				}
+				if fp, err := ix.CallStatementsOutsideRange(sr.ID, start, end); err == nil {
+					newRef.OutsideCallsFingerprint = fp
 				}
 			}
 			if newRef.SubStmts != nil {

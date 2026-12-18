@@ -382,11 +382,13 @@ func TestLiteralFieldStatementErrorsWhenTwoStatementsQualify(t *testing.T) {
 	}
 }
 
-// TestTopLevelCallStatementCountCountsOnlyCallStatements is G55's own
-// direct check: a plain, non-call statement (an if/for block, an
-// increment, a bare-identifier return, a composite-literal
-// assignment) never counts at all -- only a top-level CALL does.
-func TestTopLevelCallStatementCountCountsOnlyCallStatements(t *testing.T) {
+// TestCallStatementsOutsideRangeCountsOnlyCallStatements is G55's own
+// direct check, carried forward to G66's own replacement: a plain,
+// non-call statement (an if/for block, an increment, a bare-
+// identifier return, a composite-literal assignment) never
+// contributes to the set at all -- only a top-level CALL does.
+// stmtStart 0 means "no range to exclude," the whole function.
+func TestCallStatementsOutsideRangeCountsOnlyCallStatements(t *testing.T) {
 	ix, _ := buildOne(t, "package x\n\n"+
 		"func logIt() {}\n\n"+
 		"func F(n int) int {\n"+
@@ -397,22 +399,60 @@ func TestTopLevelCallStatementCountCountsOnlyCallStatements(t *testing.T) {
 		"\tlogIt()\n"+ // a real call: counts
 		"\treturn n\n"+ // a bare-identifier return, never counts
 		"}\n", "x.F")
-	n, err := ix.TopLevelCallStatementCount("x.F")
+	withCall, err := ix.CallStatementsOutsideRange("x.F", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 1 {
-		t.Fatalf("want 1 (only logIt()), got %d", n)
+
+	ix2, _ := buildOne(t, "package x\n\n"+
+		"func logIt() {}\n\n"+
+		"func F(n int) int {\n"+
+		"\tif n > 0 {\n"+
+		"\t\treturn n\n"+
+		"\t}\n"+
+		"\tn++\n"+
+		"\treturn n\n"+ // logIt() removed; nothing call-shaped left at all
+		"}\n", "x.F")
+	withoutCall, err := ix2.CallStatementsOutsideRange("x.F", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withCall == withoutCall {
+		t.Fatal("want the fingerprint to change when the only call statement is removed")
 	}
 }
 
-// TestTopLevelCallStatementCountExcludesFieldOverrideAssignments is
+// TestCallStatementsOutsideRangeExcludesTheRangeItself confirms a
+// call INSIDE stmtStart..stmtEnd never contributes -- only calls
+// OUTSIDE the given range do.
+func TestCallStatementsOutsideRangeExcludesTheRangeItself(t *testing.T) {
+	ix, _ := buildOne(t, "package x\n\n"+
+		"func logIt() {}\n\n"+
+		"func checkIt() bool { return true }\n\n"+
+		"func F() bool {\n"+
+		"\tlogIt()\n"+ // statement 1: inside the excluded range
+		"\treturn checkIt()\n"+ // statement 2: outside
+		"}\n", "x.F")
+	excludingStmt1, err := ix.CallStatementsOutsideRange("x.F", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	excludingNothing, err := ix.CallStatementsOutsideRange("x.F", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if excludingStmt1 == excludingNothing {
+		t.Fatal("want excluding statement 1 to change the result -- logIt() must drop out of the set")
+	}
+}
+
+// TestCallStatementsOutsideRangeExcludesFieldOverrideAssignments is
 // the real gin case (X7) G55 must not regress: a field refactored out
 // of its struct literal into a plain assignment, same effective
 // value, must not read as new code just because moving it added a
 // statement -- a field-override assignment never counts, even if its
 // own right-hand side happens to be a call.
-func TestTopLevelCallStatementCountExcludesFieldOverrideAssignments(t *testing.T) {
+func TestCallStatementsOutsideRangeExcludesFieldOverrideAssignments(t *testing.T) {
 	ix, _ := buildOne(t, "package x\n\n"+
 		"type Engine struct{ Timeout int }\n\n"+
 		"func defaultTimeout() int { return 5 }\n\n"+
@@ -421,12 +461,153 @@ func TestTopLevelCallStatementCountExcludesFieldOverrideAssignments(t *testing.T
 		"\tengine.Timeout = defaultTimeout()\n"+ // a field override, even though its RHS is a call
 		"\treturn engine\n"+
 		"}\n", "x.New")
-	n, err := ix.TopLevelCallStatementCount("x.New")
+	withOverride, err := ix.CallStatementsOutsideRange("x.New", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 0 {
-		t.Fatalf("want 0 (the field-override assignment never counts, regardless of its own right-hand side), got %d", n)
+
+	ix2, _ := buildOne(t, "package x\n\n"+
+		"type Engine struct{ Timeout int }\n\n"+
+		"func defaultTimeout() int { return 5 }\n\n"+
+		"func New() *Engine {\n"+
+		"\tengine := &Engine{}\n"+
+		"\treturn engine\n"+ // the field override removed entirely
+		"}\n", "x.New")
+	withoutOverride, err := ix2.CallStatementsOutsideRange("x.New", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withOverride != withoutOverride {
+		t.Fatal("want a field-override assignment, even with a call right-hand side, to never contribute to the set")
+	}
+}
+
+// TestCallStatementsOutsideRangeChangesWhenACallsOwnContentIsEdited
+// is G66's own motivating case (gin's tenth round, Y3): a limit
+// check's own comparison operator edited in place, SAME call
+// statement, SAME count -- invisible to a bare count, visible to a
+// content fingerprint.
+func TestCallStatementsOutsideRangeChangesWhenACallsOwnContentIsEdited(t *testing.T) {
+	ix, _ := buildOne(t, "package x\n\n"+
+		"func assert1(ok bool, msg string) {}\n\n"+
+		"func F(n int) int {\n"+
+		"\tassert1(n < 10, \"too many\")\n"+ // outside the anchor
+		"\treturn n\n"+ // the anchor
+		"}\n", "x.F")
+	before, err := ix.CallStatementsOutsideRange("x.F", 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ix2, _ := buildOne(t, "package x\n\n"+
+		"func assert1(ok bool, msg string) {}\n\n"+
+		"func F(n int) int {\n"+
+		"\tassert1(n <= 10, \"too many\")\n"+ // < changed to <=, same call, same count
+		"\treturn n\n"+
+		"}\n", "x.F")
+	after, err := ix2.CallStatementsOutsideRange("x.F", 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("want the fingerprint to change when a call's own argument is edited in place")
+	}
+}
+
+// TestCallStatementsOutsideRangeChangesWhenACallIsReplacedByANoOp is
+// G66's other motivating case (Y4/Y5): a call replaced outright by a
+// harmless non-call statement, the TOTAL statement count UNCHANGED --
+// invisible to drift's own total-count removal check (G63), visible
+// here since the call itself disappears from the set.
+func TestCallStatementsOutsideRangeChangesWhenACallIsReplacedByANoOp(t *testing.T) {
+	ix, _ := buildOne(t, "package x\n\n"+
+		"func abort() {}\n\n"+
+		"func F(code int) int {\n"+
+		"\tabort()\n"+ // outside the anchor
+		"\treturn code\n"+ // the anchor
+		"}\n", "x.F")
+	before, err := ix.CallStatementsOutsideRange("x.F", 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ix2, _ := buildOne(t, "package x\n\n"+
+		"func abort() {}\n\n"+
+		"func F(code int) int {\n"+
+		"\t_ = code\n"+ // abort() replaced by a no-op; same statement COUNT
+		"\treturn code\n"+
+		"}\n", "x.F")
+	after, err := ix2.CallStatementsOutsideRange("x.F", 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("want the fingerprint to change when a call is replaced by a non-call statement, even with the total count unchanged")
+	}
+}
+
+// TestCallStatementsOutsideRangeIgnoresHarmlessNonCallInsertion is
+// the regression guard for the FULL content-fingerprint design this
+// project tried and rejected: a harmless NON-call statement inserted
+// outside the anchor (the exact shape of gin's own S1) must not
+// change the result at all.
+func TestCallStatementsOutsideRangeIgnoresHarmlessNonCallInsertion(t *testing.T) {
+	ix, _ := buildOne(t, "package x\n\n"+
+		"func logIt() {}\n\n"+
+		"func F(n int) int {\n"+
+		"\tlogIt()\n"+
+		"\treturn n\n"+
+		"}\n", "x.F")
+	before, err := ix.CallStatementsOutsideRange("x.F", 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ix2, _ := buildOne(t, "package x\n\n"+
+		"func logIt() {}\n\n"+
+		"func F(n int) int {\n"+
+		"\tlogIt()\n"+
+		"\t_ = 1\n"+ // a harmless, non-call insertion
+		"\treturn n\n"+
+		"}\n", "x.F")
+	after, err := ix2.CallStatementsOutsideRange("x.F", 3, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatal("want a harmless non-call insertion to leave the fingerprint unchanged")
+	}
+}
+
+// TestCallStatementsOutsideRangeIgnoresReordering confirms the set is
+// order-independent: two calls outside the anchor merely swapped,
+// with nothing added, removed or edited, must not read as changed.
+func TestCallStatementsOutsideRangeIgnoresReordering(t *testing.T) {
+	ix, _ := buildOne(t, "package x\n\n"+
+		"func a() {}\nfunc b() {}\n\n"+
+		"func F(n int) int {\n"+
+		"\ta()\n"+
+		"\tb()\n"+
+		"\treturn n\n"+ // the anchor
+		"}\n", "x.F")
+	before, err := ix.CallStatementsOutsideRange("x.F", 3, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ix2, _ := buildOne(t, "package x\n\n"+
+		"func a() {}\nfunc b() {}\n\n"+
+		"func F(n int) int {\n"+
+		"\tb()\n"+
+		"\ta()\n"+
+		"\treturn n\n"+
+		"}\n", "x.F")
+	after, err := ix2.CallStatementsOutsideRange("x.F", 3, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatal("want reordering two calls, nothing added or removed, to leave the fingerprint unchanged")
 	}
 }
 

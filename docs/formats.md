@@ -190,50 +190,65 @@ method) is not rejected: it is simply dropped, falling back to linking
 the whole symbol, so one bad range on one symbol never costs the rest
 of a reply.
 
-(G55) Whenever `sub_stmts` or `sub_field` resolves, `anchor_stmt_count`
-also records the WHOLE symbol's own top-level call-statement count
-(`codeindex.Index.TopLevelCallStatementCount`) at fill/ack time -- 0
-when neither resolves, or for a link set from before this field
-existed; both read as "not tracked," never as "zero statements," so
-an old link set degrades to its prior (whole-symbol) behavior rather
-than falsely reporting new code on its first check after upgrading.
-Lets `specpin verify` notice a brand-new top-level statement added to
-the symbol's own body OUTSIDE the narrowed anchor: once a whole-symbol
-link auto-narrows to one statement (gin's own `Default`, narrowed to
-its `Use(Logger(), Recovery())` line), the narrowed statement itself
-never changing left a later, unrelated statement added anywhere else
-in the same function (an unrequested admin route wired in afterward)
-completely unwatched, since nothing outside the narrowed anchor was
-being compared at all. Counts only CALL-shaped statements (an
-`ExprStmt`, `ReturnStmt` or `AssignStmt` whose own right side is a
-call), excluding a plain field-override assignment regardless of its
-own right side -- a bare statement count was tried first and rejected:
-splitting one statement into several (`return &Engine{...}` into
-`engine := &Engine{...}; engine.Field = x; return engine`) raised the
-count even though nothing about the function actually changed, a real
-false positive on an otherwise benign refactor.
+(G55, replaced by G66) Whenever `sub_stmts` or `sub_field` resolves,
+`outside_calls_fingerprint` also records a fingerprint of the SET of
+the WHOLE symbol's own top-level CALL statements OUTSIDE the narrowed
+anchor (`codeindex.Index.CallStatementsOutsideRange`) at fill/ack time
+-- "" when neither resolves, or for a link set from before this field
+existed; both read as "not tracked," never as "no calls outside the
+anchor," so an old link set degrades to its prior (whole-symbol)
+behavior rather than falsely reporting new code on its first check
+after upgrading. Lets `specpin verify` notice a top-level call
+statement added, removed, OR edited in place anywhere in the symbol's
+own body OUTSIDE the narrowed anchor: once a whole-symbol link
+auto-narrows to one statement (gin's own `Default`, narrowed to its
+`Use(Logger(), Recovery())` line), the narrowed statement itself never
+changing left a later, unrelated statement added anywhere else in the
+same function (an unrequested admin route wired in afterward)
+completely unwatched -- G55's original bare count already caught that
+addition, but gin's tenth round found two shapes a bare count cannot
+see at all: a limit check's own comparison operator edited in place
+(same call, same count) and a call swapped outright for a harmless
+non-call statement (the count only ever reacted to an INCREASE, never
+a same-count edit or a decrease). G66 replaced the count with a
+content fingerprint of the set to catch all three uniformly, built by
+sorting each call statement's own fingerprint before hashing so a
+harmless REORDER of calls outside the anchor never flags. Scoped to
+CALL-shaped statements only (an `ExprStmt`, `ReturnStmt` or
+`AssignStmt` whose own right side is a call), excluding a plain
+field-override assignment regardless of its own right side -- a full
+fingerprint over EVERY statement was tried first and rejected twice
+(once for the bare count's own original design, once again when G66
+first considered it): splitting one statement into several (`return
+&Engine{...}` into `engine := &Engine{...}; engine.Field = x; return
+engine`) changes the set/count even though nothing about the function
+actually changed, and a harmless non-call statement inserted above an
+already-narrowed anchor must also stay invisible here (see the G63
+paragraph below) -- both real false positives on an otherwise benign
+edit.
 
 (G63) `anchor_stmt_total` is also used for a second, separate check:
-a DECREASE in the total (not `anchor_stmt_count`'s call-only count)
-means a statement was REMOVED from outside a `sub_stmts` anchor,
+a DECREASE in the total (not `outside_calls_fingerprint`'s call-only
+set) means a statement was REMOVED from outside a `sub_stmts` anchor,
 regardless of whether that statement was itself call-shaped -- a real
 field-testing miss (gin's tenth round): a too-many-handlers check
 removed from one function, and a call removed from another, both sat
 just before their own anchors and went completely unseen, since
-`anchor_stmt_count`'s own call-only metric only ever reacts to an
-INCREASE (an `if` block is not call-shaped at all, so its own removal
-never showed up there). An INCREASE still has to stay scoped to
-`anchor_stmt_count` alone, never the total: using the total for an
-increase too would also flag a harmless NON-call statement inserted
-above an already-narrowed anchor (the exact shift `anchor_stmt_total`'s
-own G60 re-anchoring already correctly treats as no real change) --
-tried and rejected directly, confirmed by a real regression against
-that exact case before landing on this split.
+`outside_calls_fingerprint`'s own call-only metric only ever reacts to
+a CALL changing (an `if` block is not call-shaped at all, so its own
+removal never showed up there). A harmless non-call statement
+INSERTED above an already-narrowed anchor still has to stay scoped out
+of both checks: using the total for an increase too, or widening the
+fingerprint to every statement, would also flag that harmless
+insertion (the exact shift `anchor_stmt_total`'s own G60 re-anchoring
+already correctly treats as no real change) -- tried and rejected
+directly, confirmed by a real regression against that exact case
+before landing on this split.
 
 (G60) Whenever `sub_stmts` specifically resolves, `anchor_stmt_total`
 also records the whole function's own TOTAL top-level statement count
 (`codeindex.Index.TopLevelStatementCount` -- every statement, unlike
-`anchor_stmt_count`'s call-only one) at fill/ack time -- 0 for `sub_field`
+`outside_calls_fingerprint`'s call-only one) at fill/ack time -- 0 for `sub_field`
 alone (immune to this by construction: it is matched by key, never by
 position) or a link set from before this field existed, both reading
 as "not tracked." `sub_stmts` addresses a statement by its own
@@ -662,16 +677,19 @@ reference's own current location, not the unchanged linked symbol's --
 blaming the linked symbol's own lines here would show stale, unrelated
 history.
 
-(G55, G63) A symbol's `outside_anchor_changed` (renamed from
+(G55, G63, G66) A symbol's `outside_anchor_changed` (renamed from
 `new_code_outside_anchor`, which stopped being accurate the moment
 this also started covering a removal) is `true` when its own
 `sub_stmts`/`sub_field` anchor is itself unchanged, but something
 changed OUTSIDE it -- either direction:
-  - an INCREASE in top-level CALL statements
-    (`codeindex.Index.TopLevelCallStatementCount`) past its stored
-    `anchor_stmt_count` -- see `anchor_stmt_count`'s own doc comment
-    above for the real gin case this closes (an admin route wired
-    into `Default` after its already-narrowed `Use(...)` line).
+  - ANY change to the SET of top-level CALL statements
+    (`codeindex.Index.CallStatementsOutsideRange`) against its stored
+    `outside_calls_fingerprint` -- added, removed, or edited in place
+    -- see `outside_calls_fingerprint`'s own doc comment above for the
+    real gin cases this closes (an admin route wired into `Default`
+    after its already-narrowed `Use(...)` line; a limit check's own
+    comparison operator edited in place; a call swapped for a
+    harmless non-call statement).
   - (G63, `sub_stmts` only) a DECREASE in the TOTAL top-level
     statement count (`codeindex.Index.TopLevelStatementCount`) below
     its stored `anchor_stmt_total` -- a statement removed from

@@ -335,18 +335,26 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 				}
 				if ref.SubStmts != nil || ref.SubField != "" {
 					// Recorded whenever EITHER narrower anchor resolved
-					// (G55): a brand-new top-level CALL statement added
-					// anywhere else in the same function later -- gin's
-					// own H10, an admin route wired into Default() after
-					// its own narrowed Use(...) line -- would otherwise
-					// go completely unwatched once a whole-symbol link
-					// narrows to just one statement or field. Errors
-					// (should not happen; SubStmts/SubField already
-					// resolved against the same symbol just above) leave
-					// it at its zero value, read as "not tracked," never
-					// a false "0 statements."
-					if n, err := ix.TopLevelCallStatementCount(s.ID); err == nil {
-						ref.AnchorStmtCount = n
+					// (G55, G66): a call statement added, removed, or
+					// edited in place anywhere else in the same function
+					// later -- gin's own H10, an admin route wired into
+					// Default() after its own narrowed Use(...) line, or
+					// a limit check's own comparison edited in place
+					// (Y3) -- would otherwise go completely unwatched
+					// once a whole-symbol link narrows to just one
+					// statement or field. A sub_field anchor has no
+					// statement-level "inside" to exclude, so 0, 0 means
+					// "the whole function." Errors (should not happen;
+					// SubStmts/SubField already resolved against the
+					// same symbol just above) leave it at its zero
+					// value, read as "not tracked," never a false "no
+					// calls outside the anchor."
+					start, end := 0, 0
+					if ref.SubStmts != nil {
+						start, end = ref.SubStmts[0], ref.SubStmts[1]
+					}
+					if fp, err := ix.CallStatementsOutsideRange(s.ID, start, end); err == nil {
+						ref.OutsideCallsFingerprint = fp
 					}
 				}
 				if ref.SubStmts != nil {
@@ -354,8 +362,8 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 					// shift, or have a statement removed from outside
 					// it discovered this way -- SubField is matched by
 					// key, immune by construction. Recorded the same
-					// way AnchorStmtCount is, errors left at the zero
-					// value ("not tracked").
+					// way OutsideCallsFingerprint is, errors left at the
+					// zero value ("not tracked").
 					if n, err := ix.TopLevelStatementCount(s.ID); err == nil {
 						ref.AnchorStmtTotal = n
 					}

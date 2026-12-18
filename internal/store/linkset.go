@@ -128,32 +128,42 @@ type SymbolRef struct {
 	// package init() quietly overwrote it at startup was invisible to
 	// anything comparing only the var's own declaration).
 	InitFingerprint string `json:"init_fingerprint,omitempty"`
-	// AnchorStmtCount is the symbol's own WHOLE top-level CALL
-	// statement count (codeindex.Index.TopLevelCallStatementCount),
-	// captured whenever SubStmts or SubField resolves and this ref is
-	// filled or acked -- lets drift notice a brand-new top-level CALL
-	// statement added to the symbol's own body OUTSIDE the narrowed
-	// anchor (a real field-testing miss, G55: once a whole-symbol
-	// link auto-narrows to one statement, a new statement added later
-	// anywhere else in the same function -- gin's own H10, an
-	// unrequested admin route wired into Default() after its own
-	// Use(...) line -- went completely unwatched). Scoped to CALL
-	// statements only, never every statement (G63): a harmless
-	// non-call statement inserted above an already-narrowed anchor
-	// (gin's own tenth round, S1 -- a shift G60 already correctly
-	// treats as no real change) must not ALSO flag via this check,
-	// which counting every statement would cause. 0 when SubStmts and
-	// SubField are both nil, or for a link set from before this field
-	// existed; both read as "not tracked," not "zero statements," so
-	// an old link set degrades to its prior behavior rather than
-	// falsely reporting new code on its very first check after
-	// upgrading.
-	AnchorStmtCount int `json:"anchor_stmt_count,omitempty"`
+	// OutsideCallsFingerprint is a fingerprint of the SET of the
+	// symbol's own top-level CALL statements OUTSIDE the narrowed
+	// anchor (codeindex.Index.CallStatementsOutsideRange), captured
+	// whenever SubStmts or SubField resolves and this ref is filled
+	// or acked -- lets drift notice a call statement added, removed,
+	// or edited IN PLACE anywhere else in the same function. Replaces
+	// the earlier G55 mechanism (AnchorStmtCount, a bare count that
+	// only ever reacted to an INCREASE): once a whole-symbol link
+	// auto-narrows to one statement, an unrequested admin route wired
+	// in afterward (H10) is exactly the shape AnchorStmtCount already
+	// caught, but a call's own argument edited in place, or a call
+	// replaced outright by a no-op, left the COUNT unchanged either
+	// way (a real field-testing miss, gin's tenth round: Y3, a limit
+	// check's own comparison operator edited; Y4/Y5, a call swapped
+	// for a harmless statement) -- invisible to a count, visible to a
+	// content fingerprint. Scoped to CALL statements only, never
+	// every statement: a harmless non-call statement inserted above
+	// an already-narrowed anchor (gin's own S1, a shift G60 already
+	// correctly treats as no real change) must stay invisible here
+	// too, by construction -- a full content fingerprint over every
+	// statement was tried first and rejected, because it regressed
+	// S1 and the long-standing "an edit to a genuinely unrelated
+	// statement must not drift a narrowed link" guarantee
+	// (TestAckPreservesSubRange), both for the same reason.
+	// "" when SubStmts and SubField are both nil, or for a link set
+	// from before this field existed; both read as "not tracked,"
+	// never a false "no calls outside the anchor," so an old link set
+	// degrades to its prior behavior rather than falsely reporting
+	// new code on its very first check after upgrading.
+	OutsideCallsFingerprint string `json:"outside_calls_fingerprint,omitempty"`
 	// AnchorStmtTotal is the WHOLE function's own total top-level
 	// statement count (codeindex.Index.TopLevelStatementCount -- every
-	// statement, unlike AnchorStmtCount's call-only one), captured
-	// whenever SubStmts is set and this ref is filled or acked. Two
-	// uses, both needing the TOTAL rather than the call-only count.
+	// statement, unlike OutsideCallsFingerprint's call-only one),
+	// captured whenever SubStmts is set and this ref is filled or
+	// acked. Two uses, both needing the TOTAL rather than the
+	// call-only count.
 	//
 	// (G60) Telling a genuine in-place edit to the anchored statement
 	// (the function's own total count unchanged, so nothing was
@@ -173,17 +183,19 @@ type SymbolRef struct {
 	// anchor -- a too-many-handlers check removed from
 	// combineHandlers, and Abort() removed from AbortWithStatusJSON,
 	// both sitting just before their own anchors, went completely
-	// unseen on AnchorStmtCount's own call-only metric, which only
-	// ever reacts to an INCREASE. The total catches a removal
-	// regardless of whether the removed statement was itself
-	// call-shaped; using it for an INCREASE too would also catch a
-	// harmless non-call insertion (AnchorStmtCount's own S1 case,
-	// above), so an increase stays scoped to AnchorStmtCount alone.
+	// unseen on OutsideCallsFingerprint's own call-only metric, which
+	// never tracked a non-call statement (an `if` block) at all,
+	// present or absent. The total catches a removal regardless of
+	// whether the removed statement was itself call-shaped; using it
+	// for an INCREASE too would also catch a harmless non-call
+	// insertion (OutsideCallsFingerprint's own S1 case, above), so an
+	// increase stays scoped to that mechanism alone.
 	//
 	// 0 when SubStmts is nil, or for a link set from before this
 	// field existed -- both read as "not tracked," the same
-	// convention AnchorStmtCount already uses, degrading to the safer
-	// "don't trust this position blindly, and don't flag a removal"
+	// convention OutsideCallsFingerprint already uses, degrading to
+	// the safer "don't trust this position blindly, and don't flag a
+	// removal"
 	// behavior rather than a false "nothing shifted or removed."
 	AnchorStmtTotal int `json:"anchor_stmt_total,omitempty"`
 }
