@@ -190,15 +190,21 @@ method) is not rejected: it is simply dropped, falling back to linking
 the whole symbol, so one bad range on one symbol never costs the rest
 of a reply.
 
-(G55, replaced by G66) Whenever `sub_stmts` or `sub_field` resolves,
+(G55, replaced by G66; scope corrected by G70) Whenever `sub_stmts`
+resolves and `sub_field` does NOT (a PURE statement anchor),
 `outside_calls_fingerprint` also records a fingerprint of the SET of
 the WHOLE symbol's own top-level CALL statements OUTSIDE the narrowed
 anchor (`codeindex.Index.CallStatementsOutsideRange`) at fill/ack time
--- "" when neither resolves, or for a link set from before this field
-existed; both read as "not tracked," never as "no calls outside the
-anchor," so an old link set degrades to its prior (whole-symbol)
-behavior rather than falsely reporting new code on its first check
-after upgrading. Lets `specpin verify` notice a top-level call
+-- "" when `sub_stmts` itself never resolves, or for a link set from
+before this field existed; both read as "not tracked," never as "no
+calls outside the anchor," so an old link set degrades to its prior
+(whole-symbol) behavior rather than falsely reporting new code on its
+first check after upgrading. G70's own paragraph below explains why
+`sub_field` ever ALSO being set excludes this entirely now, rather
+than using `sub_stmts`'s own position (a numeric range) or, absent
+one, treating the WHOLE function as "outside" -- both real gin
+regressions (S12, Y2) a tenth-round harness run caught. Lets
+`specpin verify` notice a top-level call
 statement added, removed, OR edited in place anywhere in the symbol's
 own body OUTSIDE the narrowed anchor: once a whole-symbol link
 auto-narrows to one statement (gin's own `Default`, narrowed to its
@@ -280,6 +286,88 @@ forward, rather than trusting the stored position blindly; when
 nothing can be verified at all, it drops to whole-symbol tracking
 (`sub_stmts` absent from the new link) instead of pinning a
 fingerprint to content that might not be the right statement.
+
+(G67) `ref_fingerprints`' own discovery for a `sub_stmts` anchor
+(`codeindex.Index.ReferencedSymbolsInRange`) also follows a sibling
+statement OUTSIDE the anchor that shares a local identifier with one
+of the anchor's own CALL arguments -- gin's own tenth round, "D1":
+`combineHandlers`' own anchor (`make(HandlersChain, finalSize)`) never
+itself mentions the package-level const `abortIndex`; only a limit
+check just before it (`assert1(finalSize < int(abortIndex), ...)`)
+does, correlated through the shared local variable `finalSize`.
+Deliberately scoped to a call's own arguments, not its receiver or
+the whole statement, and requiring an actual shared identifier, not
+mere proximity: two unrelated statements in the same function sharing
+no identifier at all (`TestReferencedSymbolsInRangeOnlyLooksAtThoseStatements`'s
+own "redirect"/"maxMem" pair) must still never leak a reference across
+them -- the whole reason `ref_fingerprints` was scoped to the anchor's
+own statements in the first place.
+
+(G68) `ref_fingerprints`' own discovery for a `sub_field` anchor
+(`codeindex.Index.ReferencedSymbolsInField`) also follows every OTHER
+"x.OtherField = value" override statement sharing the SAME receiver
+variable as `sub_field`'s own override, if it is set that way at all
+-- gin's own tenth round, "FR-9": `LoggerWithConfig`'s own closure
+builds one `param` struct across many override statements; `sub_field`
+narrows to one of them ("Path") while `param.StatusCode = ...` and
+`param.Latency = ...` are two further pieces of the exact same struct,
+set elsewhere in the same function. A SEPARATE, new
+`sibling_overrides_fingerprint` (`codeindex.Index.SiblingOverridesOutsideField`,
+the same sorted, order-independent SHA-256 construction
+`outside_calls_fingerprint` uses, scoped to override assignments on
+that one receiver instead of calls outside a range) catches the
+CONTENT of those siblings changing too -- added, removed, or edited in
+place (gin's own "S14"/"S17", a status-code override dropped outright;
+"S18", a latency override's own value edited in place), none of which
+touch `sub_field`'s own statement at all. Both are "" specifically
+when the field is set only by a struct literal's own key, never an
+override: a literal key has no receiver variable to correlate
+through at all (the literal itself is anonymous), so the long-standing
+sibling-literal-key guarantee
+(`TestSubFieldStableWhenUnrelatedFieldChanges`,
+`TestCheckSymbolScopesChangedReferenceToItsOwnSubField`) never even
+reaches this code path. Two sibling requirements each narrowed via a
+SEPARATE override on the SAME receiver (unlike two sibling literal
+keys) are a deliberate, accepted exception to that guarantee: editing
+either one now flags both, the same way two requirements sharing one
+exact `sub_stmts` anchor already both flag together -- they are
+genuinely two pieces of the same struct being assembled in the same
+narrow region, not two independently separable literal keys.
+
+(G69) A reference `shieldedThroughOwnedBridge` would otherwise shield
+because some OTHER requirement owns it WHOLE is never shielded when
+THIS ref's own narrowed anchor (`sub_stmts` or `sub_field`) directly
+names it too, via the SAME lookup G67/G68 above use -- gin's own "D1"
+again: `abortIndex` is owned whole by `LIM-2`, and would have been
+wrongly shielded from `FR-4` (which reaches it only through
+`combineHandlers`' own anchor, G67's own correlation) even though it
+is exactly what `FR-4`'s own narrowed anchor was linked to watch, not
+an incidental bridge traversal of the whole function (what shielding
+exists to prevent). Every existing shielded case links its OWN
+checked ref WHOLE, never narrowed, so this refinement never engages
+for any of them.
+
+(G70) `outside_calls_fingerprint` is captured and compared ONLY for a
+PURE `sub_stmts` anchor, never once `sub_field` ALSO governs -- a
+correction to G66's own original scope, which used `sub_stmts`'s own
+position when present (0, 0, meaning "exclude nothing," when absent
+entirely). Both choices caused a real gin regression once a harness
+run finally tested every scenario, not just the ones a prior round's
+own fix directly targeted: `sub_field` is matched by KEY, immune to
+position by construction, but `outside_calls_fingerprint`'s own
+function takes a NUMERIC statement range -- a harmless statement
+inserted before `sub_stmts`'s own position (gin's own "S12") shifts
+what that position even refers to, and nothing re-resolves it the way
+G60 does for `sub_stmts`'s own fingerprint comparison (that
+resolution only runs when `sub_stmts` itself governs the comparison,
+which `sub_field` governing skips entirely). A `sub_field`-only ref
+(no `sub_stmts` at all) hit a worse version of the same confusion:
+"exclude nothing" meant the WHOLE function counted as "outside," so
+removing one harmless debug call anywhere in a constructor flagged
+EVERY field-narrowed requirement linked to it at once (gin's own
+"Y2", five requirements at once). `sibling_overrides_fingerprint`
+(G68) is the correct, position-independent mechanism for a `sub_field`
+anchor's own "outside" concern; nothing is lost by excluding it here.
 
 `sub_field` is optional too, also only meaningful on a `func` or
 `method` symbol, and narrows the link to one named field of a struct
@@ -677,12 +765,13 @@ reference's own current location, not the unchanged linked symbol's --
 blaming the linked symbol's own lines here would show stale, unrelated
 history.
 
-(G55, G63, G66) A symbol's `outside_anchor_changed` (renamed from
-`new_code_outside_anchor`, which stopped being accurate the moment
-this also started covering a removal) is `true` when its own
+(G55, G63, G66, G68, G70) A symbol's `outside_anchor_changed` (renamed
+from `new_code_outside_anchor`, which stopped being accurate the
+moment this also started covering a removal) is `true` when its own
 `sub_stmts`/`sub_field` anchor is itself unchanged, but something
 changed OUTSIDE it -- either direction:
-  - ANY change to the SET of top-level CALL statements
+  - (a PURE `sub_stmts` anchor only, `sub_field` unset -- G70) ANY
+    change to the SET of top-level CALL statements
     (`codeindex.Index.CallStatementsOutsideRange`) against its stored
     `outside_calls_fingerprint` -- added, removed, or edited in place
     -- see `outside_calls_fingerprint`'s own doc comment above for the
@@ -690,6 +779,13 @@ changed OUTSIDE it -- either direction:
     after its already-narrowed `Use(...)` line; a limit check's own
     comparison operator edited in place; a call swapped for a
     harmless non-call statement).
+  - (G68, `sub_field` only, via an override) ANY change to the SET of
+    sibling override statements on the same receiver variable against
+    its stored `sibling_overrides_fingerprint` -- added, removed, or
+    edited in place (a status-code override dropped outright; a
+    latency override's own value edited in place). Never set for a
+    field resolved only through a struct literal's own key (no
+    receiver to correlate through).
   - (G63, `sub_stmts` only) a DECREASE in the TOTAL top-level
     statement count (`codeindex.Index.TopLevelStatementCount`) below
     its stored `anchor_stmt_total` -- a statement removed from
@@ -697,8 +793,9 @@ changed OUTSIDE it -- either direction:
     call-shaped (see `anchor_stmt_total`'s own doc comment above).
 Set only when it is the actual reason `state` reports `changed`, the
 same rule `changed_refs` already follows. Never set when the relevant
-stored field was never tracked (0 -- no anchor at all, or a link set
-from before it existed).
+stored field was never tracked (0/"" -- no anchor at all, a link set
+from before it existed, or `sub_field` resolved only through a
+literal key).
 
 A symbol's `override_lines`, when present, names every extra
 location -- beyond its own `lines`/`sub_lines` -- that its own

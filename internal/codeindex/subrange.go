@@ -238,6 +238,49 @@ func (ix *Index) CallStatementsOutsideRange(symbolID string, stmtStart, stmtEnd 
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// SiblingOverridesOutsideField (G68) returns a fingerprint of the SET
+// of every sibling override statement siblingOverrideAssigns finds
+// for field -- the same sorted, order-independent SHA-256
+// construction CallStatementsOutsideRange (G66) uses above, just
+// scoped to override assignments sharing field's own receiver
+// variable instead of calls outside a statement range. Catches a
+// sibling override statement added, removed, or edited in place
+// (gin's own tenth round: S14/S17, the StatusCode override dropped
+// outright; S18, the Latency override's own value expression edited
+// in place) -- all three invisible to comparing only field's own
+// FingerprintField, which never looks at any OTHER field's own
+// statement at all.
+//
+// "" specifically when field has no override of its own at all (set
+// only by a struct literal's own key -- see siblingOverrideAssigns'
+// own doc comment for why that case is never trackable this way, not
+// a gap), or for a link set from before this field existed; both
+// read as "not tracked," the same convention OutsideCallsFingerprint
+// already uses. Once field DOES have an override, this always
+// returns a real hash, even of zero CURRENT siblings -- so a sibling
+// override added later still changes the result, the same add/
+// remove/edit symmetry CallStatementsOutsideRange gives calls.
+func (ix *Index) SiblingOverridesOutsideField(symbolID, field string) (string, error) {
+	_, _, fd, _, err := ix.selectField(symbolID, field)
+	if err != nil {
+		return "", err
+	}
+	if len(fieldOverrideAssigns(fd, field)) == 0 {
+		return "", nil
+	}
+	var fps []string
+	for _, as := range siblingOverrideAssigns(fd, field) {
+		fps = append(fps, fingerprint(as))
+	}
+	sort.Strings(fps)
+	h := sha256.New()
+	for _, fp := range fps {
+		h.Write([]byte(fp))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 // isFieldOverrideAssign reports whether stmt is a plain "x.field =
 // value" assignment to ANY field name -- fieldOverrideAssigns' own
 // shape, generalized here (no single field name to match against)
@@ -388,6 +431,81 @@ func lastOverrideStmtsFor(fd *ast.FuncDecl, stmts []ast.Stmt) []ast.Stmt {
 		}
 	}
 	return extra
+}
+
+// callArgCorrelatedStmtsFor (G67) returns every OTHER top-level statement
+// in fd that shares a local identifier with a CALL-shaped statement's
+// own arguments (callIn) within stmts -- gin's own tenth round, D1:
+// combineHandlers' own anchor (`make(HandlersChain, finalSize)`)
+// shares `finalSize` with the limit check just before it
+// (`assert1(finalSize < int(abortIndex), "too many handlers")`), the
+// only statement that references abortIndex at all. Reference
+// discovery (ReferencedSymbolsInRange) only ever used package-level
+// consts/vars/funcs a requirement's own narrowed statements directly
+// name -- a real field-testing gap once a requirement auto-narrows to
+// one statement that itself depends on a GUARD computed by a sibling
+// statement just outside it.
+//
+// Deliberately scoped to a CALL's own ARGUMENTS, never its receiver
+// or the whole statement: TestReferencedSymbolsInRangeOnlyLooksAtThoseStatements's
+// own "redirect"/"maxMem" pair (two unrelated statements, sharing no
+// identifier at all) must still see nothing shared, and widening to
+// every identifier in the anchor (its own receiver, its own callee
+// name) would correlate far more loosely than this shape needs. No
+// scope or shadowing tracking -- the same accepted over-report-
+// never-under-report tradeoff ReferencedSymbols' own doc comment
+// already makes for a name match anywhere else in this project.
+func callArgCorrelatedStmtsFor(fd *ast.FuncDecl, stmts []ast.Stmt) []ast.Stmt {
+	names := map[string]bool{}
+	for _, stmt := range stmts {
+		call := callIn(stmt)
+		if call == nil {
+			continue
+		}
+		for _, arg := range call.Args {
+			for _, id := range identsIn(arg) {
+				if id != "_" {
+					names[id] = true
+				}
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	selected := map[ast.Stmt]bool{}
+	for _, s := range stmts {
+		selected[s] = true
+	}
+	var extra []ast.Stmt
+	for _, stmt := range fd.Body.List {
+		if selected[stmt] {
+			continue
+		}
+		for _, id := range identsIn(stmt) {
+			if names[id] {
+				extra = append(extra, stmt)
+				break
+			}
+		}
+	}
+	return extra
+}
+
+// identsIn returns, in no particular order, the name of every
+// *ast.Ident anywhere in n -- including a selector's own base and its
+// own field/method name, deliberately: this project tracks no scope
+// or shadowing anywhere (ReferencedSymbols' own doc comment), so a
+// name match is a name match regardless of position.
+func identsIn(n ast.Node) []string {
+	var names []string
+	ast.Inspect(n, func(node ast.Node) bool {
+		if id, ok := node.(*ast.Ident); ok {
+			names = append(names, id.Name)
+		}
+		return true
+	})
+	return names
 }
 
 // fieldNamesSetIn returns, deduplicated, in source order, the name of

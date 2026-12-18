@@ -124,17 +124,22 @@ type SymbolReport struct {
 	// OutsideAnchorChanged is true when this symbol's own anchor is
 	// itself unchanged, but something OUTSIDE it changed since this
 	// ref was last filled or acked -- the actual reason State reports
-	// SymChanged, when it is the reason (G55, G63, G66). A real
+	// SymChanged, when it is the reason (G55, G63, G66, G68). A real
 	// field-testing miss: once a whole-symbol link auto-narrows to
 	// one statement (gin's own O-1, narrowed to Default's own
 	// Use(...) line), a call statement added, removed, or edited in
-	// place ELSEWHERE in the function (H10, an unrequested admin
-	// route wired in; Y3, a limit check's own comparison edited;
-	// store.SymbolRef.OutsideCallsFingerprint, ANY change), or a
-	// non-call statement REMOVED from outside a narrowed SubStmts
-	// anchor (a tenth-round miss: OutsideCallsFingerprint's own
-	// call-only metric cannot see a removed if-block at all;
-	// store.SymbolRef.AnchorStmtTotal, a DECREASE, SubStmts only) --
+	// place ELSEWHERE in the function, for a PURE sub_stmts anchor
+	// only (H10, an unrequested admin route wired in; Y3, a limit
+	// check's own comparison edited; store.SymbolRef.OutsideCallsFingerprint,
+	// ANY change; G70 excludes this once SubField also governs --
+	// see that field's own doc comment), or a non-call statement
+	// REMOVED from outside a narrowed SubStmts anchor (a tenth-round
+	// miss: OutsideCallsFingerprint's own call-only metric cannot see
+	// a removed if-block at all; store.SymbolRef.AnchorStmtTotal, a
+	// DECREASE, SubStmts only), or a sibling override statement on a
+	// SubField anchor's own receiver variable added, removed, or
+	// edited in place (gin's tenth round, S14/S17/S18;
+	// store.SymbolRef.SiblingOverridesFingerprint, G68, ANY change) --
 	// went completely unwatched, since nothing outside the narrowed
 	// anchor was being compared at all. Never set when the relevant
 	// stored field was never tracked (empty/0, a link set from
@@ -1024,23 +1029,42 @@ func checkSymbol(ref store.SymbolRef, ix *codeindex.Index, linkedDirectly, linke
 			}
 		}
 		outsideAnchorChanged := false
-		if state == SymOK && (ref.SubStmts != nil || ref.SubField != "") && ref.OutsideCallsFingerprint != "" {
-			// Only meaningful for a narrowed ref (G55, G66): a bare
-			// whole-symbol link already watches every statement, and
-			// an empty OutsideCallsFingerprint means either no anchor
-			// at all or a link set from before this field existed --
-			// "not tracked," never a false "no calls outside the
-			// anchor." ANY change to the set of CALL statements
-			// outside the anchor counts -- added, removed, or edited
-			// in place (never every statement -- see
-			// OutsideCallsFingerprint's own doc comment for why: a
+		if state == SymOK && ref.SubStmts != nil && ref.SubField == "" && ref.OutsideCallsFingerprint != "" {
+			// Only meaningful for a PURE sub_stmts anchor (G55, G66):
+			// a bare whole-symbol link already watches every
+			// statement, and an empty OutsideCallsFingerprint means
+			// either no such anchor at all or a link set from before
+			// this field existed -- "not tracked," never a false "no
+			// calls outside the anchor." ANY change to the set of
+			// CALL statements outside the anchor counts -- added,
+			// removed, or edited in place (never every statement --
+			// see OutsideCallsFingerprint's own doc comment for why: a
 			// harmless non-call insertion, G63's own S1 case, must
-			// not flag).
-			start, end := 0, 0
-			if ref.SubStmts != nil {
-				start, end = ref.SubStmts[0], ref.SubStmts[1]
+			// not flag). Deliberately excluded once SubField ALSO
+			// governs (G70): see validate.go's own capture-time
+			// comment for the real gin regressions (S12, Y2) this
+			// numeric-range check caused once a SubField anchor's own
+			// position could shift, or had no position at all --
+			// SiblingOverridesFingerprint (G68) below is the correct,
+			// position-independent mechanism for that shape.
+			if fp, err := ix.CallStatementsOutsideRange(ref.ID, ref.SubStmts[0], ref.SubStmts[1]); err == nil && fp != ref.OutsideCallsFingerprint {
+				state = SymChanged
+				outsideAnchorChanged = true
 			}
-			if fp, err := ix.CallStatementsOutsideRange(ref.ID, start, end); err == nil && fp != ref.OutsideCallsFingerprint {
+		}
+		if state == SymOK && ref.SubField != "" && ref.SiblingOverridesFingerprint != "" {
+			// (G68) The sub_field counterpart of the check just above:
+			// ANY change to the set of sibling override statements on
+			// the same receiver variable as this ref's own SubField --
+			// added, removed, or edited in place (gin's tenth round:
+			// S14/S17, a status-code override dropped outright; S18, a
+			// latency override's own value edited in place). Never
+			// tracked at all for a pure struct-literal key
+			// (SiblingOverridesFingerprint's own "" for that shape), so
+			// the long-standing sibling-literal-key guarantee
+			// (TestSubFieldStableWhenUnrelatedFieldChanges) never
+			// reaches this branch.
+			if fp, err := ix.SiblingOverridesOutsideField(ref.ID, ref.SubField); err == nil && fp != ref.SiblingOverridesFingerprint {
 				state = SymChanged
 				outsideAnchorChanged = true
 			}
@@ -1252,6 +1276,31 @@ func shieldedThroughOwnedBridge(ix *codeindex.Index, ref store.SymbolRef, linked
 		for _, dd := range deeper {
 			shielded[dd.ID] = true
 		}
+	}
+	// (G69) Never shield a reference ref's OWN narrowed anchor
+	// specifically names -- gin's own tenth round, D1: combineHandlers'
+	// narrowed anchor directly correlates abortLimit (via the shared
+	// finalSize, callArgCorrelatedStmtsFor), but abortLimit is ALSO
+	// owned whole by a sibling requirement, so the check above would
+	// otherwise shield it here too -- wrongly, since this is not an
+	// incidental bridge traversal of the WHOLE function (what the
+	// check above exists to catch), it is exactly what the narrowed
+	// anchor itself was linked to watch. Deliberately recomputed from
+	// the SAME narrow lookup Fill/Ack use (ReferencedSymbolsInRange/
+	// InField), never ref's own stored RefFingerprints (which could
+	// predate this ref's own current narrowing after a move). Every
+	// existing shielded case (TestCheckSymbolDoesNotDuplicateChangeThroughOwnedBridge
+	// and friends) links its OWN checked ref WHOLE, never narrowed, so
+	// this never engages for any of them.
+	var narrow []codeindex.Symbol
+	switch {
+	case ref.SubField != "":
+		narrow, _ = ix.ReferencedSymbolsInField(ref.ID, ref.SubField)
+	case ref.SubStmts != nil:
+		narrow, _ = ix.ReferencedSymbolsInRange(ref.ID, ref.SubStmts[0], ref.SubStmts[1])
+	}
+	for _, n := range narrow {
+		delete(shielded, n.ID)
 	}
 	return shielded
 }

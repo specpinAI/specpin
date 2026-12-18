@@ -373,6 +373,74 @@ func TestReferencedSymbolsInRangeOnlyLooksAtThoseStatements(t *testing.T) {
 	}
 }
 
+// combineHandlersCorrelatedSrc is gin's own tenth round, D1, shape:
+// a limit check (assert1) guarding the anchor's own make() call,
+// sharing the anchor's own local variable (finalSize) -- the only
+// statement that references the package-level const abortLimit at
+// all.
+const combineHandlersCorrelatedSrc = "package x\n\n" +
+	"const abortLimit = 63\n\n" +
+	"func assert1(ok bool, msg string) {}\n\n" +
+	"func combineHandlers(n, m int) []int {\n" +
+	"\tfinalSize := n + m\n" +
+	"\tassert1(finalSize < abortLimit, \"too many handlers\")\n" +
+	"\tmerged := make([]int, finalSize)\n" +
+	"\treturn merged\n" +
+	"}\n"
+
+// TestReferencedSymbolsInRangeFindsReferenceThroughCorrelatedSiblingCall
+// is G67 (gin's tenth round, D1): the anchor
+// (statement 3, make([]int, finalSize)) does not itself mention
+// abortLimit at all -- only the limit check just before it
+// (statement 2) does. Sharing the local variable finalSize with the
+// anchor's own call arguments is what correlates the two statements;
+// without it, abortLimit would stay invisible to a ref narrowed to
+// statement 3 alone, the exact miss the external validation pack's
+// own harness found.
+func TestReferencedSymbolsInRangeFindsReferenceThroughCorrelatedSiblingCall(t *testing.T) {
+	ix, _ := buildOne(t, combineHandlersCorrelatedSrc, "x.combineHandlers")
+
+	refs, err := ix.ReferencedSymbolsInRange("x.combineHandlers", 3, 3) // "merged := make([]int, finalSize)"
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"x.abortLimit", "x.assert1"}
+	if len(refs) != len(want) {
+		t.Fatalf("want exactly %v via the shared finalSize correlation, got %+v", want, refs)
+	}
+	for i, w := range want {
+		if refs[i].ID != w {
+			t.Fatalf("refs[%d] = %q, want %q (full: %+v)", i, refs[i].ID, w, refs)
+		}
+	}
+}
+
+// TestReferencedSymbolsInRangeIgnoresSiblingNotSharingACallArgument is
+// the regression guard: a sibling statement that shares NO identifier
+// with the anchor's own call arguments must not pull in anything,
+// even when it is a call statement referencing a package-level
+// symbol of its own -- correlation is required, proximity alone is
+// not enough.
+func TestReferencedSymbolsInRangeIgnoresSiblingNotSharingACallArgument(t *testing.T) {
+	src := "package x\n\n" +
+		"const Unrelated = 1\n\n" +
+		"func logIt(x int) {}\n\n" +
+		"func sum(a, b int) int { return a + b }\n\n" +
+		"func F(n, m int) int {\n" +
+		"\tlogIt(Unrelated)\n" + // shares no identifier with the anchor below
+		"\treturn sum(n, m)\n" + // the anchor: a call, args n, m
+		"}\n"
+	ix, _ := buildOne(t, src, "x.F")
+
+	refs, err := ix.ReferencedSymbolsInRange("x.F", 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].ID != "x.sum" {
+		t.Fatalf("want exactly [x.sum] (the anchor's own call), never x.Unrelated or x.logIt (no shared identifier), got %+v", refs)
+	}
+}
+
 // TestReferencedSymbolsFindsCrossPackageVar is the real gap a fourth
 // gin field-test round found (binding.JSON swapped for a different
 // implementation): a package-qualified bare reference (pkg.Name) to

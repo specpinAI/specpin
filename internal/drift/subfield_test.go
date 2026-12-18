@@ -480,3 +480,83 @@ func TestSubFieldTracksAFieldAbsentFromTheLiteral(t *testing.T) {
 		t.Fatalf("Handlers now has a value, want changed: got %v", got)
 	}
 }
+
+// TestSubFieldOnlyIgnoresUnrelatedCallRemovedElsewhereInTheFunction is
+// G70: the external validation pack's own gin case Y2, end to end. A
+// SubField-only ref (no SubStmts at all, New's own real shape) must
+// NOT watch the WHOLE function's own set of call statements for
+// G66's OutsideCallsFingerprint -- a harmless debug call removed
+// anywhere in the constructor must not flag every field-narrowed
+// requirement linked to it. Before G70, "no range to exclude" (0, 0)
+// meant the whole function counted as "outside," so this exact
+// removal flagged.
+func TestSubFieldOnlyIgnoresUnrelatedCallRemovedElsewhereInTheFunction(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "New defaults the redirect on.", Quote: "New defaults the redirect on."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`
+	src := "package x\n\n" +
+		"type Engine struct{ RedirectTrailingSlash bool }\n\n" +
+		"func debugPrintWARNINGNew() {}\n\n" +
+		"func New() *Engine {\n" +
+		"\tdebugPrintWARNINGNew()\n" +
+		"\treturn &Engine{RedirectTrailingSlash: true}\n" +
+		"}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct{ RedirectTrailingSlash bool }\n\n"+
+		"func debugPrintWARNINGNew() {}\n\n"+
+		"func New() *Engine {\n"+
+		"\treturn &Engine{RedirectTrailingSlash: true}\n"+ // the debug call removed
+		"}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqOK {
+		t.Fatalf("removing an unrelated debug call is not O-1's own concern: got %v, want ok", got)
+	}
+}
+
+// TestSubFieldWithSubStmtsIgnoresAHarmlessShiftBeforeTheAnchor is G70:
+// the external validation pack's own gin case S12, end to end. A ref
+// with BOTH SubField and SubStmts set (SecureJSON's own real shape --
+// SubField governs the fingerprint comparison, which selectField
+// already resolves position-independently) must not let
+// OutsideCallsFingerprint's own NUMERIC range use SubStmts' now-stale
+// position once a harmless statement is inserted before it: G60's
+// own shift-resolution only runs in checkSymbol's SubStmts-only
+// switch branch, which SubField governing skips entirely, so before
+// G70 the stale position silently excluded the WRONG statement and
+// read a newly "outside" call that was never really new.
+func TestSubFieldWithSubStmtsIgnoresAHarmlessShiftBeforeTheAnchor(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "SecureJSON renders with the configured prefix.", Quote: "SecureJSON renders with the configured prefix."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.SecureJSON","role":"implements","sub_field":"Prefix","sub_stmts":[1,1]}]}]}`
+	src := "package x\n\n" +
+		"type Out struct{ Prefix string }\n\n" +
+		"func render(o Out) {}\n\n" +
+		"func SecureJSON(code int, prefix string) {\n" +
+		"\trender(Out{Prefix: prefix})\n" +
+		"}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Out struct{ Prefix string }\n\n"+
+		"func render(o Out) {}\n\n"+
+		"func SecureJSON(code int, prefix string) {\n"+
+		"\t_ = code\n"+ // a harmless insertion, shifting render(...) to statement 2
+		"\trender(Out{Prefix: prefix})\n"+
+		"}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqOK {
+		t.Fatalf("a harmless statement inserted before the anchor is not O-1's own concern: got %v, want ok", got)
+	}
+}

@@ -1333,3 +1333,226 @@ func TestBuildExplainInputCapsContextBlocksAndNotesWhatWasOmitted(t *testing.T) 
 		t.Fatalf("want a note that 1 context block was omitted, got %q", in.NewCode)
 	}
 }
+
+var combineHandlersReqs = []store.Requirement{
+	{ID: "FR-4", Kind: "outcome", Text: "combineHandlers merges handlers up to a fixed limit.", Quote: "combineHandlers merges handlers up to a fixed limit."},
+}
+
+const combineHandlersReply = `{"items":[{"req":"FR-4","status":"implemented","how":"Merges via make().","symbols":[{"id":"x.combineHandlers","role":"implements","sub_stmts":[3,3]}]}]}`
+
+const combineHandlersSrc = "package x\n\n" +
+	"const abortLimit = 63\n\n" +
+	"func assert1(ok bool, msg string) {}\n\n" +
+	"func combineHandlers(n, m int) []int {\n" +
+	"\tfinalSize := n + m\n" +
+	"\tassert1(finalSize < abortLimit, \"too many handlers\")\n" +
+	"\tmerged := make([]int, finalSize)\n" +
+	"\treturn merged\n" +
+	"}\n"
+
+// TestCheckSymbolFlagsReferenceThroughCorrelatedSiblingStatement is
+// the external validation pack's own tenth-round miss, D1, end to
+// end: combineHandlers' own anchor (statement 3, make(...)) never
+// itself mentions abortLimit -- only the limit check just before it
+// (statement 2, assert1) does, correlated through the shared local
+// variable finalSize. Lowering abortLimit must still flag FR-4, even
+// though the anchored statement's own text never changes.
+func TestCheckSymbolFlagsReferenceThroughCorrelatedSiblingStatement(t *testing.T) {
+	st, r, _ := setup(t, combineHandlersSrc, combineHandlersReqs, combineHandlersReply)
+
+	r.Write("f.go", "package x\n\n"+
+		"const abortLimit = 31\n\n"+
+		"func assert1(ok bool, msg string) {}\n\n"+
+		"func combineHandlers(n, m int) []int {\n"+
+		"\tfinalSize := n + m\n"+
+		"\tassert1(finalSize < abortLimit, \"too many handlers\")\n"+
+		"\tmerged := make([]int, finalSize)\n"+
+		"\treturn merged\n"+
+		"}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "FR-4")
+	if req.State != ReqChanged {
+		t.Fatalf("got %v, want changed", req.State)
+	}
+}
+
+// TestCheckSymbolIgnoresUnrelatedConstWhenAnchorSharesNoIdentifier is
+// the control: TestReferencedSymbolsInRangeOnlyLooksAtThoseStatements's
+// own shape, end to end -- two unrelated statements, sharing no
+// identifier at all, must still never leak a reference across them.
+func TestCheckSymbolIgnoresUnrelatedConstWhenAnchorSharesNoIdentifier(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "O-1", Kind: "outcome", Text: "Configure sets the redirect flag.", Quote: "Configure sets the redirect flag."},
+	}
+	reply := `{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.Configure","role":"implements","sub_stmts":[1,1]}]}]}`
+	src := "package x\n\nconst MaxUpload = 32 << 20\n\n" +
+		"func Configure() (bool, int64) {\n\tredirect := true\n\tmaxMem := MaxUpload\n\treturn redirect, maxMem\n}\n"
+	st, r, _ := setup(t, src, reqs, reply)
+
+	r.Write("f.go", "package x\n\nconst MaxUpload = 64 << 20\n\n"+
+		"func Configure() (bool, int64) {\n\tredirect := true\n\tmaxMem := MaxUpload\n\treturn redirect, maxMem\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "O-1")
+	if req.State != ReqOK {
+		t.Fatalf("redirect's own statement shares no identifier with MaxUpload's: got %v, want ok", req.State)
+	}
+}
+
+var loggerParamReqs = []store.Requirement{
+	{ID: "FR-9", Kind: "outcome", Text: "The log line includes the path, the status, and the latency.", Quote: "The log line includes the path, the status, and the latency."},
+}
+
+const loggerParamReply = `{"items":[{"req":"FR-9","status":"implemented","how":"Builds the log param.","symbols":[{"id":"x.Build","role":"implements","sub_field":"Path"}]}]}`
+
+const loggerParamSrc = "package x\n\n" +
+	"type Param struct {\n\tPath string\n\tStatusCode int\n\tLatency int\n}\n\n" +
+	"func statusOf() int { return 200 }\n\n" +
+	"func Build(path string) Param {\n" +
+	"\tparam := Param{}\n" +
+	"\tparam.StatusCode = statusOf()\n" +
+	"\tparam.Latency = 5\n" +
+	"\tparam.Path = path\n" +
+	"\treturn param\n" +
+	"}\n"
+
+// TestCheckSymbolFlagsSiblingOverrideDroppedOutsideNarrowedField is
+// the external validation pack's own tenth-round miss, S14/S17, end
+// to end: FR-9 narrows to sub_field "Path", but StatusCode is a
+// further piece of the exact same struct, set elsewhere in the same
+// function -- dropping it outright must still flag FR-9, even though
+// Path's own statement never changes.
+func TestCheckSymbolFlagsSiblingOverrideDroppedOutsideNarrowedField(t *testing.T) {
+	st, r, _ := setup(t, loggerParamSrc, loggerParamReqs, loggerParamReply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Param struct {\n\tPath string\n\tStatusCode int\n\tLatency int\n}\n\n"+
+		"func statusOf() int { return 200 }\n\n"+
+		"func Build(path string) Param {\n"+
+		"\tparam := Param{}\n"+
+		"\tparam.Latency = 5\n"+ // StatusCode's own override dropped
+		"\tparam.Path = path\n"+
+		"\treturn param\n"+
+		"}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "FR-9")
+	if req.State != ReqChanged {
+		t.Fatalf("got %v, want changed", req.State)
+	}
+	if len(req.Symbols) != 1 || !req.Symbols[0].OutsideAnchorChanged {
+		t.Fatalf("got %+v, want OutsideAnchorChanged true", req.Symbols)
+	}
+}
+
+// TestCheckSymbolFlagsSiblingOverrideEditedInPlaceOutsideNarrowedField
+// is the external validation pack's own tenth-round miss, S18, end to
+// end: Latency's own value expression edited in place, same
+// statement, same field name -- still a further piece of the same
+// struct FR-9's own text concerns.
+func TestCheckSymbolFlagsSiblingOverrideEditedInPlaceOutsideNarrowedField(t *testing.T) {
+	st, r, _ := setup(t, loggerParamSrc, loggerParamReqs, loggerParamReply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Param struct {\n\tPath string\n\tStatusCode int\n\tLatency int\n}\n\n"+
+		"func statusOf() int { return 200 }\n\n"+
+		"func Build(path string) Param {\n"+
+		"\tparam := Param{}\n"+
+		"\tparam.StatusCode = statusOf()\n"+
+		"\tparam.Latency = 5 - 5\n"+ // Latency's own value edited in place
+		"\tparam.Path = path\n"+
+		"\treturn param\n"+
+		"}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := reqByID(t, rep, "FR-9")
+	if req.State != ReqChanged {
+		t.Fatalf("got %v, want changed", req.State)
+	}
+}
+
+// TestCheckSymbolIgnoresUnrelatedEditWhenFieldIsAPureLiteralKey is
+// the control, the exact shape
+// TestSubFieldStableWhenUnrelatedFieldChanges already guards at the
+// codeindex level: a field set only by a literal key (no receiver to
+// correlate through at all) must stay exactly as narrow as before --
+// this new mechanism must never engage for it.
+func TestCheckSymbolIgnoresUnrelatedEditWhenFieldIsAPureLiteralKey(t *testing.T) {
+	st, r, _ := setup(t, subFieldSrc, []store.Requirement{subFieldReqs[0]},
+		`{"items":[{"req":"O-1","status":"implemented","how":"x","symbols":[{"id":"x.New","role":"implements","sub_field":"RedirectTrailingSlash"}]}]}`)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Engine struct {\n\tRedirectTrailingSlash bool\n\tForwardedByClientIP  bool\n}\n\n"+
+		"func New() *Engine {\n\treturn &Engine{\n\t\tRedirectTrailingSlash: true,\n\t\tForwardedByClientIP:  false,\n\t}\n}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "O-1").State; got != ReqOK {
+		t.Fatalf("a sibling LITERAL key changed, not an override; O-1 names a different field: got %v, want ok", got)
+	}
+}
+
+// TestCheckSymbolBothSiblingOverrideFieldsFlagEachOthersEdit documents
+// a deliberate, accepted tradeoff: unlike two sibling LITERAL-key
+// fields (TestCheckSymbolScopesChangedReferenceToItsOwnSubField,
+// which must stay fully independent -- a real, previously-fixed
+// misattribution bug, G18), two requirements each narrowed via a
+// SEPARATE OVERRIDE statement on the SAME receiver variable are now
+// BOTH watching each other's own sibling-override set, so editing
+// either one flags both. This mirrors the already-accepted
+// combineHandlers shape (FR-4 and LIM-2 sharing one exact anchor, both
+// correctly flagging together) rather than reopening G18: the two
+// fields here are genuinely two pieces of the SAME struct being
+// assembled in the SAME narrow code region, not two independent,
+// cleanly-separable literal keys. If this ever needs to be split
+// apart again, a sibling's own claim (another ref's SubField on the
+// very same symbol) is the natural place to exclude it -- not
+// attempted here since no real field-testing case has asked for it.
+func TestCheckSymbolBothSiblingOverrideFieldsFlagEachOthersEdit(t *testing.T) {
+	reqs := []store.Requirement{
+		{ID: "FR-A", Kind: "outcome", Text: "The log line includes the status.", Quote: "The log line includes the status."},
+		{ID: "FR-B", Kind: "outcome", Text: "The log line includes the latency.", Quote: "The log line includes the latency."},
+	}
+	reply := `{"items":[
+		{"req":"FR-A","status":"implemented","how":"x","symbols":[{"id":"x.Build","role":"implements","sub_field":"StatusCode"}]},
+		{"req":"FR-B","status":"implemented","how":"x","symbols":[{"id":"x.Build","role":"implements","sub_field":"Latency"}]}
+	]}`
+	st, r, _ := setup(t, loggerParamSrc, reqs, reply)
+
+	r.Write("f.go", "package x\n\n"+
+		"type Param struct {\n\tPath string\n\tStatusCode int\n\tLatency int\n}\n\n"+
+		"func statusOf() int { return 404 }\n\n"+ // StatusCode's own value changed
+		"func Build(path string) Param {\n"+
+		"\tparam := Param{}\n"+
+		"\tparam.StatusCode = statusOf()\n"+
+		"\tparam.Latency = 5\n"+
+		"\tparam.Path = path\n"+
+		"\treturn param\n"+
+		"}\n")
+
+	rep, err := Check(st, buildIndex(t, r.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reqByID(t, rep, "FR-A").State; got != ReqChanged {
+		t.Fatalf("FR-A's own field changed directly: got %v, want changed", got)
+	}
+	if got := reqByID(t, rep, "FR-B").State; got != ReqChanged {
+		t.Fatalf("FR-B shares param with FR-A's own sibling override: got %v, want changed", got)
+	}
+}

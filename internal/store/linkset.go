@@ -198,6 +198,29 @@ type SymbolRef struct {
 	// removal"
 	// behavior rather than a false "nothing shifted or removed."
 	AnchorStmtTotal int `json:"anchor_stmt_total,omitempty"`
+	// SiblingOverridesFingerprint (G68) is a fingerprint of the SET of
+	// every OTHER "x.OtherField = value" override statement sharing
+	// SubField's own receiver variable
+	// (codeindex.Index.SiblingOverridesOutsideField), captured
+	// whenever SubField resolves via an override (never a struct
+	// literal's own key -- see that function's own doc comment) and
+	// this ref is filled or acked -- mirrors OutsideCallsFingerprint
+	// (G66), just for a sub_field anchor's own sibling fields instead
+	// of a sub_stmts anchor's own sibling calls. Lets drift notice a
+	// sibling field's own override statement added, removed, or
+	// edited in place anywhere else in the same function (gin's own
+	// tenth round: S14/S17, a status-code override dropped outright;
+	// S18, a latency override's own value edited in place) -- all
+	// three otherwise invisible, since FingerprintField only ever
+	// looks at this one field's own statement.
+	//
+	// "" when field is set only by a struct literal's own key (no
+	// receiver variable to correlate through at all), or for a link
+	// set from before this field existed -- both read as "not
+	// tracked," never a false "no sibling overrides," so an old link
+	// set degrades to its prior behavior rather than falsely
+	// reporting new code on its first check after upgrading.
+	SiblingOverridesFingerprint string `json:"sibling_overrides_fingerprint,omitempty"`
 }
 
 // LinkItem is one requirement's link: its status, a plain-English

@@ -492,3 +492,147 @@ func TestFieldValueReturnsTheLastOverridesValue(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, `"override"`)
 	}
 }
+
+// loggerParamFieldSrc is gin's own tenth round shape (FR-9): a
+// closure assembles one struct across several override statements on
+// the same receiver (param); sub_field narrows to one of them
+// ("Path") while "StatusCode" and "Latency" are two further pieces of
+// the exact same struct, set elsewhere in the same function.
+const loggerParamFieldSrc = "package x\n\n" +
+	"type Param struct {\n\tPath string\n\tStatusCode int\n\tLatency int\n}\n\n" +
+	"func statusOf() int { return 200 }\n\n" +
+	"func Build(path string) Param {\n" +
+	"\tparam := Param{}\n" +
+	"\tparam.StatusCode = statusOf()\n" +
+	"\tparam.Latency = 5\n" +
+	"\tparam.Path = path\n" +
+	"\treturn param\n" +
+	"}\n"
+
+// TestSiblingOverridesOutsideFieldChangesWhenASiblingOverrideIsDropped
+// is gin's own tenth round, S14/S17: a sibling override statement
+// (StatusCode) removed outright, on the same receiver (param) as
+// field's own override (Path) -- G68, G66's own other half,
+// SiblingOverridesOutsideField, must see this even though Path's own
+// statement never changed at all.
+func TestSiblingOverridesOutsideFieldChangesWhenASiblingOverrideIsDropped(t *testing.T) {
+	ix, _ := buildOne(t, loggerParamFieldSrc, "x.Build")
+	before, err := ix.SiblingOverridesOutsideField("x.Build", "Path")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	src2 := "package x\n\n" +
+		"type Param struct {\n\tPath string\n\tStatusCode int\n\tLatency int\n}\n\n" +
+		"func statusOf() int { return 200 }\n\n" +
+		"func Build(path string) Param {\n" +
+		"\tparam := Param{}\n" +
+		"\tparam.Latency = 5\n" + // StatusCode's own override dropped
+		"\tparam.Path = path\n" +
+		"\treturn param\n" +
+		"}\n"
+	ix2, _ := buildOne(t, src2, "x.Build")
+	after, err := ix2.SiblingOverridesOutsideField("x.Build", "Path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("want the fingerprint to change when a sibling override is dropped outright")
+	}
+}
+
+// TestSiblingOverridesOutsideFieldChangesWhenASiblingOverrideIsEditedInPlace
+// is gin's own tenth round, S18: a sibling override's own value
+// expression edited in place, same statement, same field name --
+// invisible to a bare presence/absence check, visible to a content
+// fingerprint.
+func TestSiblingOverridesOutsideFieldChangesWhenASiblingOverrideIsEditedInPlace(t *testing.T) {
+	ix, _ := buildOne(t, loggerParamFieldSrc, "x.Build")
+	before, err := ix.SiblingOverridesOutsideField("x.Build", "Path")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	src2 := "package x\n\n" +
+		"type Param struct {\n\tPath string\n\tStatusCode int\n\tLatency int\n}\n\n" +
+		"func statusOf() int { return 200 }\n\n" +
+		"func Build(path string) Param {\n" +
+		"\tparam := Param{}\n" +
+		"\tparam.StatusCode = statusOf()\n" +
+		"\tparam.Latency = 5 - 5\n" + // Latency's own value edited in place
+		"\tparam.Path = path\n" +
+		"\treturn param\n" +
+		"}\n"
+	ix2, _ := buildOne(t, src2, "x.Build")
+	after, err := ix2.SiblingOverridesOutsideField("x.Build", "Path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("want the fingerprint to change when a sibling override's own value is edited in place")
+	}
+}
+
+// TestSiblingOverridesOutsideFieldEmptyForAPureLiteralKey confirms
+// the safe boundary: a field set only by a struct literal's own key,
+// never an override assignment, has no receiver variable to
+// correlate through at all, so this is never trackable for it --
+// "", not a hash of zero siblings. This is exactly the shape
+// TestSubFieldStableWhenUnrelatedFieldChanges and
+// TestCheckSymbolScopesChangedReferenceToItsOwnSubField already
+// guard, so this new mechanism must never engage there.
+func TestSiblingOverridesOutsideFieldEmptyForAPureLiteralKey(t *testing.T) {
+	ix, _ := buildOne(t, engineDefaultsFunc, "x.New")
+	got, err := ix.SiblingOverridesOutsideField("x.New", "RedirectTrailingSlash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "" {
+		t.Fatalf("want \"\" (not trackable for a pure literal key), got %q", got)
+	}
+}
+
+// TestSiblingOverridesOutsideFieldIgnoresOverrideOnADifferentReceiver
+// confirms the correlation is scoped to the SAME receiver variable --
+// an override on a DIFFERENT local variable, even to a same-named
+// field, must not count as a sibling.
+func TestSiblingOverridesOutsideFieldIgnoresOverrideOnADifferentReceiver(t *testing.T) {
+	src := "package x\n\n" +
+		"type Param struct{ Path string }\n\n" +
+		"func Build(path, other string) Param {\n" +
+		"\tparam := Param{}\n" +
+		"\tparam.Path = path\n" +
+		"\tunrelated := Param{}\n" +
+		"\tunrelated.Path = other\n" +
+		"\t_ = unrelated\n" +
+		"\treturn param\n" +
+		"}\n"
+	ix, _ := buildOne(t, src, "x.Build")
+	// "unrelated.Path = other" shares the field name "Path" but a
+	// DIFFERENT receiver -- siblingOverrideAssigns also excludes any
+	// assignment to the SAME field name, so the only candidate here
+	// is correctly excluded for two independent reasons at once.
+	got, err := ix.SiblingOverridesOutsideField("x.Build", "Path")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Compare against a fixture with no "unrelated" statement at all
+	// -- if the different-receiver override truly contributed
+	// nothing, both must hash to the exact same zero-sibling value.
+	srcNoSibling := "package x\n\n" +
+		"type Param struct{ Path string }\n\n" +
+		"func Build(path, other string) Param {\n" +
+		"\tparam := Param{}\n" +
+		"\tparam.Path = path\n" +
+		"\treturn param\n" +
+		"}\n"
+	ix2, _ := buildOne(t, srcNoSibling, "x.Build")
+	want, err := ix2.SiblingOverridesOutsideField("x.Build", "Path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("want the different-receiver override to contribute nothing, got %q, want %q", got, want)
+	}
+}

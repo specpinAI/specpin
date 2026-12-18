@@ -220,6 +220,69 @@ func fieldOverrideExprs(fd *ast.FuncDecl, field string) []ast.Expr {
 	return exprs
 }
 
+// receiverIdentOf returns the base identifier name of as' own first
+// selector left-hand side (the "param" in "param.Path = path"), ""
+// and false when the LHS is not a plain `ident.field` selector (a
+// map index, a nested selector, anything this project does not
+// special-case elsewhere either).
+func receiverIdentOf(as *ast.AssignStmt) (string, bool) {
+	for _, lhs := range as.Lhs {
+		if sel, ok := lhs.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok {
+				return id.Name, true
+			}
+		}
+	}
+	return "", false
+}
+
+// siblingOverrideAssigns (G68) returns every OTHER "x.OtherField = value"
+// assignment anywhere in fd that overrides a DIFFERENT field on the
+// SAME receiver variable as field's own override (fieldOverrideAssigns),
+// if field is itself set that way at all -- gin's own tenth round,
+// FR-9: LoggerWithConfig's closure builds one `param` struct across
+// many override statements; sub_field narrowing to "Path" alone left
+// `param.StatusCode = ...`/`param.Latency = ...`, two further pieces
+// of the exact same struct being assembled right here, completely
+// unwatched.
+//
+// nil when field has no override at all (set only by a struct
+// literal's own key): a literal key has no receiver variable to
+// correlate through -- the literal itself is anonymous -- so the
+// long-standing sibling-literal-key guarantee
+// (TestSubFieldStableWhenUnrelatedFieldChanges,
+// TestCheckSymbolScopesChangedReferenceToItsOwnSubField) never even
+// reaches this code path, let alone needs an exception carved into
+// it.
+func siblingOverrideAssigns(fd *ast.FuncDecl, field string) []*ast.AssignStmt {
+	overrides := fieldOverrideAssigns(fd, field)
+	if len(overrides) == 0 {
+		return nil
+	}
+	recv, ok := receiverIdentOf(overrides[len(overrides)-1])
+	if !ok {
+		return nil
+	}
+	var siblings []*ast.AssignStmt
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		as, ok := n.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		for _, lhs := range as.Lhs {
+			sel, ok := lhs.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name == field {
+				continue
+			}
+			if base, ok := sel.X.(*ast.Ident); ok && base.Name == recv {
+				siblings = append(siblings, as)
+			}
+		}
+		return true
+	})
+	return siblings
+}
+
 // isStructLitType reports whether t, a composite literal's own Type
 // expression, is a struct's: a named type (a bare identifier, or a
 // package-qualified name) or an explicit struct type -- never a map,

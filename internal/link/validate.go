@@ -333,28 +333,50 @@ func Fill(items []store.LinkItem, reqs []store.Requirement, ix *codeindex.Index)
 						ref.InitFingerprint = fp
 					}
 				}
-				if ref.SubStmts != nil || ref.SubField != "" {
-					// Recorded whenever EITHER narrower anchor resolved
-					// (G55, G66): a call statement added, removed, or
-					// edited in place anywhere else in the same function
-					// later -- gin's own H10, an admin route wired into
+				if ref.SubStmts != nil && ref.SubField == "" {
+					// Recorded for a PURE sub_stmts anchor only (G55,
+					// G66): a call statement added, removed, or edited
+					// in place anywhere else in the same function later
+					// -- gin's own H10, an admin route wired into
 					// Default() after its own narrowed Use(...) line, or
 					// a limit check's own comparison edited in place
 					// (Y3) -- would otherwise go completely unwatched
 					// once a whole-symbol link narrows to just one
-					// statement or field. A sub_field anchor has no
-					// statement-level "inside" to exclude, so 0, 0 means
-					// "the whole function." Errors (should not happen;
-					// SubStmts/SubField already resolved against the
-					// same symbol just above) leave it at its zero
-					// value, read as "not tracked," never a false "no
-					// calls outside the anchor."
-					start, end := 0, 0
-					if ref.SubStmts != nil {
-						start, end = ref.SubStmts[0], ref.SubStmts[1]
-					}
-					if fp, err := ix.CallStatementsOutsideRange(s.ID, start, end); err == nil {
+					// statement. Deliberately excluded once SubField
+					// ALSO governs (G70): SubField is matched by KEY,
+					// immune to position by construction, but this
+					// function takes a NUMERIC statement range -- a
+					// harmless statement inserted before SubStmts'
+					// own position (gin's own S12) shifts what that
+					// position even refers to, and nothing here ever
+					// re-resolves it the way G60 does for SubStmts'
+					// own fingerprint comparison, since that
+					// resolution only runs when SubStmts itself
+					// governs (checkSymbol's switch). A SubField-only
+					// ref (no SubStmts at all) hit a worse version of
+					// the same confusion: 0, 0 ("no range to exclude")
+					// meant the WHOLE function counted as "outside,"
+					// so removing one harmless debug call anywhere in
+					// a constructor flagged EVERY field-narrowed
+					// requirement linked to it at once (gin's own Y2).
+					// SiblingOverridesFingerprint (G68) already covers
+					// a SubField anchor's own "outside" concern
+					// correctly, by receiver correlation rather than a
+					// numeric range -- nothing is lost.
+					if fp, err := ix.CallStatementsOutsideRange(s.ID, ref.SubStmts[0], ref.SubStmts[1]); err == nil {
 						ref.OutsideCallsFingerprint = fp
+					}
+				}
+				if ref.SubField != "" {
+					// G68: a sibling override statement on the same
+					// receiver variable as SubField's own override,
+					// added, removed, or edited elsewhere in the same
+					// function later (gin's own S14/S17/S18) -- never
+					// trackable for a pure struct-literal key
+					// (SiblingOverridesOutsideField's own "" for that
+					// shape).
+					if fp, err := ix.SiblingOverridesOutsideField(s.ID, ref.SubField); err == nil {
+						ref.SiblingOverridesFingerprint = fp
 					}
 				}
 				if ref.SubStmts != nil {

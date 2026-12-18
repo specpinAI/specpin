@@ -209,18 +209,25 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 					newRef.InitFingerprint = fp
 				}
 			}
-			if newRef.SubStmts != nil || newRef.SubField != "" {
-				// Same reasoning as SubStmts/SubField above (G55, G66):
-				// refresh the whole function's own current set of call
-				// statements outside the anchor too, so acking does not
-				// immediately read as "something changed outside the
-				// anchor" against a fingerprint that was never updated.
-				start, end := 0, 0
-				if newRef.SubStmts != nil {
-					start, end = newRef.SubStmts[0], newRef.SubStmts[1]
-				}
-				if fp, err := ix.CallStatementsOutsideRange(sr.ID, start, end); err == nil {
+			if newRef.SubStmts != nil && newRef.SubField == "" {
+				// Same reasoning as SubStmts above (G55, G66), PURE
+				// sub_stmts anchors only (G70 -- see validate.go's own
+				// Fill-time capture for why SubField ever ALSO being
+				// set excludes this): refresh the whole function's
+				// own current set of call statements outside the
+				// anchor too, so acking does not immediately read as
+				// "something changed outside the anchor" against a
+				// fingerprint that was never updated.
+				if fp, err := ix.CallStatementsOutsideRange(sr.ID, newRef.SubStmts[0], newRef.SubStmts[1]); err == nil {
 					newRef.OutsideCallsFingerprint = fp
+				}
+			}
+			if newRef.SubField != "" {
+				// G68: refresh the sibling-override fingerprint too,
+				// same reasoning as OutsideCallsFingerprint just
+				// above.
+				if fp, err := ix.SiblingOverridesOutsideField(sr.ID, newRef.SubField); err == nil {
+					newRef.SiblingOverridesFingerprint = fp
 				}
 			}
 			if newRef.SubStmts != nil {

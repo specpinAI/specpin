@@ -3143,3 +3143,215 @@ round's own fix. The redesign the external pack itself proposed
 entirely unbuilt, per the user's own explicit phase-1 instruction;
 whether to pursue it at all is deferred until the current build is
 tested against a second real repo.
+
+## Round 31: the user rejects "good enough" -- D1/FR-4 and S14/S17/S18/FR-9 traced and fixed for real, plus a serious regression Round 30 itself introduced, found only by testing the FULL harness instead of just the targeted cases
+
+Round 30 closed Y3/Y4/Y5 and reported D1/FR-4 and S14/S17/S18/FR-9 as
+open, framed as requiring the same unresolved narrowing-scope
+question Round 29's item 2 already failed to find a clean criterion
+for. The user's response: that framing only holds if detection is
+otherwise "working perfectly" -- it is not, so the work continues.
+This round traces both remaining misses to their OWN precise root
+cause (not Round 29's), finds both are safely fixable without
+reopening G18 or re-attempting G64, and -- critically -- runs the
+FULL 76-scenario harness afterward rather than just the newly-fixed
+cases, which caught a real regression (G66's own `outside_calls_fingerprint`,
+shipped last round) that only the targeted Y3/Y4/Y5 cases had ever
+exercised.
+
+**Root-causing D1 and FR-9, precisely, against the real stored link
+items (not assumed from the scenario's own title).** `cat`-ing the
+real gin link set directly: `FR-4` and `LIM-2` both narrow to
+`combineHandlers`' own statement 3 (`make(HandlersChain, finalSize)`);
+the limit check that actually reads `abortIndex` sits at statement 2
+(`assert1(finalSize < int(abortIndex), "too many handlers")`), OUTSIDE
+both anchors, and shares no reference-tracking with them at all --
+`ReferencedSymbolsInRange` only ever looks at the anchor's own
+statements. `FR-9` narrows `LoggerWithConfig` to `sub_field "Path"`
+(`param.Path = path`); `param.StatusCode = c.Writer.Status()` and
+`param.Latency = ...` are two further pieces of the exact same
+`param` struct, assembled by separate override statements in the same
+closure, never watched by anything narrowed to a different field
+name. Neither case is the "multi-concern text, several statements
+each matching a different word" shape Round 29's item 2 failed on --
+both are purely STRUCTURAL: a statement correlated to the anchor by a
+shared local variable (D1), or a sibling field on the same receiver
+variable (FR-9) -- neither needs any text-matching or ratio heuristic
+at all.
+
+**G67. `ReferencedSymbolsInRange` also follows a sibling statement
+correlated through a shared CALL-argument identifier.** **Work.** New
+`callArgCorrelatedStmtsFor(fd, stmts)`: collects every identifier
+(`identsIn`, via `ast.Inspect`, no scope or shadowing tracking -- the
+same accepted over-report-never-under-report tradeoff `ReferencedSymbols`'
+own doc comment already makes) appearing in a CALL-shaped statement's
+(`callIn`) own arguments within `stmts`, then returns every OTHER
+top-level statement anywhere in `fd` that mentions any of those same
+identifiers. Wired into `referencedSymbolsInRangeCore` alongside the
+existing `overrideStmtsFor`. Scoped deliberately to a call's own
+ARGUMENTS, never its receiver or the whole statement: widening to
+"any identifier in the anchor" would correlate far more loosely than
+gin's own case needs, and the existing regression guard
+(`TestReferencedSymbolsInRangeOnlyLooksAtThoseStatements`'s own
+"redirect"/"maxMem" pair, no shared identifier at all) must still see
+nothing. **Tests.**
+`TestReferencedSymbolsInRangeFindsReferenceThroughCorrelatedSiblingCall`
+(the real D1 shape, direct), `TestReferencedSymbolsInRangeIgnoresSiblingNotSharingACallArgument`
+(the regression guard, `codeindex`); `TestCheckSymbolFlagsReferenceThroughCorrelatedSiblingStatement`,
+`TestCheckSymbolIgnoresUnrelatedConstWhenAnchorSharesNoIdentifier`
+(end to end, `drift`) -- confirmed, via a temporary revert, the
+positive tests fail with the exact reported symptom.
+
+**G68. A new `sibling_overrides_fingerprint` catches a `sub_field`
+anchor's own sibling OVERRIDE statements changing.** **Work.** New
+`siblingOverrideAssigns(fd, field)` (`codeindex`): finds field's own
+override assignment (`fieldOverrideAssigns`, existing), takes its
+receiver variable's identifier (`receiverIdentOf`, new -- the base of
+a plain `ident.field` selector LHS), then returns every OTHER
+"x.OtherField = value" statement anywhere in `fd` on that SAME
+receiver. New `SiblingOverridesOutsideField(symbolID, field)`: the
+same sorted, order-independent SHA-256 construction
+`CallStatementsOutsideRange` (G66) uses, over these siblings'
+own fingerprints -- catches add, remove, or in-place edit uniformly,
+same reasoning as G66. New `store.SymbolRef.SiblingOverridesFingerprint`,
+captured by `Fill`/`Ack` whenever `SubField != ""`, compared by
+`checkSymbol` the same way `OutsideCallsFingerprint` already is.
+ALSO wired into `ReferencedSymbolsInField`'s own discovery (so an
+EXTERNAL reference a sibling override makes is tracked too, not just
+its own content). Returns "" (not trackable) specifically when field
+has no override at all -- a pure struct-literal key has no receiver
+variable to correlate through, the literal itself being anonymous --
+which is EXACTLY why the long-standing sibling-literal-key guarantee
+(`TestSubFieldStableWhenUnrelatedFieldChanges`, G18's own
+`TestCheckSymbolScopesChangedReferenceToItsOwnSubField`) never
+regresses: this mechanism structurally cannot reach that shape at
+all. A deliberate, documented exception to that same guarantee: two
+SIBLING REQUIREMENTS each narrowed via a SEPARATE override on the SAME
+receiver now both flag on either one's own edit
+(`TestCheckSymbolBothSiblingOverrideFieldsFlagEachOthersEdit`) --
+unlike two literal-key siblings, which must stay independent (a real,
+previously-fixed misattribution bug), two override siblings are
+genuinely two pieces of the SAME struct being assembled in the SAME
+narrow region, the same already-accepted shape as `FR-4`+`LIM-2`
+sharing one exact `sub_stmts` anchor. **Tests.** Seven `codeindex`
+tests (drop/edit-in-place changing the fingerprint, a pure literal
+key returning "", a different receiver's own override contributing
+nothing); three `drift` end-to-end tests (S14/S17's own drop, S18's
+own in-place edit, the control) plus the sibling-flagging
+documentation test above -- confirmed, via a temporary revert, the
+positive end-to-end tests fail with the exact reported symptom.
+
+**G69. `shieldedThroughOwnedBridge` must never shield what ref's OWN
+narrowed anchor directly names.** Found while verifying D1 against the
+real repo, not in a synthetic fixture: G67 correctly populated
+`FR-4`'s own `ref_fingerprints` with `abortIndex`, but `abortIndex` is
+ALSO owned WHOLE by the sibling requirement `LIM-2` -- G62's own
+bridge-shielding (Round 29) then wrongly suppressed `FR-4`'s report of
+it, on the theory that `LIM-2` already reports it in full, the exact
+duplicate-avoidance G62 exists for. That reasoning only holds for an
+INCIDENTAL bridge traversal of the WHOLE function (G62's own real
+case, `handleHTTPRequest` reaching `default404Body` with no narrowing
+at all); it does not hold when the reference is reached specifically
+through REF'S OWN NARROWED ANCHOR, which is exactly what that anchor
+was linked to watch, not a side effect of reaching the rest of the
+function. **Work.** `shieldedThroughOwnedBridge` now additionally
+computes ref's own narrow-scoped reference set (`ReferencedSymbolsInRange`/
+`InField`, the SAME lookup G67/G68 use for capture, never ref's own
+stored `RefFingerprints`, which can predate a move) and deletes every
+one of those IDs from the shielded set before returning. Checked
+directly against every existing shielded-case test: all four link
+their OWN checked ref WHOLE, never narrowed, so this refinement never
+engages for any of them -- confirmed by reading each fixture, not
+assumed. **Tests.** Covered by G67's own end-to-end test
+(`TestCheckSymbolFlagsReferenceThroughCorrelatedSiblingStatement`
+would otherwise fail under the OLD shielding behavior too, since
+`abortIndex` is owned whole in that fixture's own doc as well); no
+separate unit test added for the shielding refinement itself, since
+isolating it synthetically would just re-derive the same fixture.
+
+**G70. `outside_calls_fingerprint`'s own scope was wrong since G66
+shipped -- found only by running the FULL harness, not just Y3/Y4/Y5.**
+Re-running every scenario (not just D1/S14/S17/S18) after G67-G69
+turned up three NEW false alarms -- "S12", "Y1", "Y2", "Y8" -- that
+turned out to ALREADY exist right after G66's own commit (`212f4b6`),
+confirmed by building that exact commit and re-running the same
+cases directly: a LATENT regression from LAST round, invisible until
+this round's own full-suite discipline surfaced it. Root cause: G66's
+own `outside_calls_fingerprint` used `sub_stmts`'s own position when
+set, or -- when ONLY `sub_field` was set, no `sub_stmts` at all --
+treated 0, 0 as "exclude nothing," the WHOLE function counts as
+"outside." Two distinct real gin regressions followed. "Y2": `New`'s
+five `sub_field`-only requirements (`FR-1`/`FR-2`/`FR-5`/`FR-13`/
+`O-2`) ALL flagged together when one harmless debug call
+(`debugPrintWARNINGNew()`) was removed anywhere in the constructor --
+"exclude nothing" meant every one of `New`'s own calls counted as
+"outside" for every field alike. "S12": `SecureJSON` has BOTH
+`sub_field "Prefix"` AND `sub_stmts [1,1]` set (`sub_field` governs
+the actual fingerprint comparison, which `selectField` already
+resolves position-independently by re-searching the whole body); a
+harmless statement inserted before position 1 shifts what that
+position even refers to, but `outside_calls_fingerprint`'s own check
+uses the STALE, stored `sub_stmts` position directly -- `checkSymbol`'s
+own G60 shift-resolution only runs inside the `sub_stmts`-governs
+switch branch, which `sub_field` governing skips entirely, so nothing
+ever re-resolves it for this check specifically, even though the
+PRIMARY fingerprint comparison stays correctly unaffected by the
+shift. **Work.** Capture (`Fill`/`Ack`) and compare (`checkSymbol`)
+all three re-gated from `(SubStmts != nil || SubField != "")` to
+`SubStmts != nil && SubField == ""` -- a PURE `sub_stmts` anchor only,
+never once `sub_field` ALSO governs. Nothing of value is lost: a
+`sub_field`-only anchor never had a meaningful numeric "outside" to
+begin with (this was `outside_calls_fingerprint`'s own naive
+0,0-means-whole-function default from G66, not a real design choice),
+and G68's own `sibling_overrides_fingerprint` is the correct,
+position-independent mechanism for THAT anchor's own "outside"
+concern -- confirmed directly: re-running the full harness after this
+fix shows `S12` clean, and `Y1`/`Y2`/`Y8` drop back to their own
+ALREADY-PRE-EXISTING, unrelated `O-2`-only flags (the field-absence
+narrowing gap from Round 20/G52, not anything this round touched).
+**Tests.** `TestSubFieldOnlyIgnoresUnrelatedCallRemovedElsewhereInTheFunction`
+(the real Y2 shape), `TestSubFieldWithSubStmtsIgnoresAHarmlessShiftBeforeTheAnchor`
+(the real S12 shape) -- confirmed, via a temporary revert of BOTH the
+capture-side gate/fallback and the compare-side gate (restoring G66's
+own original logic exactly), both fail with the exact reported
+symptom (`got changed, want ok`).
+
+**Verification against the real repo, not just the internal suite.**
+Built the fix, re-ran `setup` (a fresh link set, so Fill captures the
+NEW fields rather than reusing stale pre-fix data) against the SAME
+pinned gin clone, then ran the FULL 76-scenario harness three times in
+sequence (after G67-G69, after adding G70, and a final confirming
+run), scored each with `score.py`, and diffed every case's own
+`flagged` set directly against a FRESH baseline built from the
+pre-Round-30 commit (`1c9127c`) rather than trusting memory of
+earlier numbers. Final diff, every change explained: `D1` gains
+`FR-4`; `S14`/`S17`/`S18` gain `FR-9`; `Y3`/`Y4`/`Y5`/`Y6` gain
+`FR-4`/`LIM-2`/`FR-7` (Y3-5 from Round 30, carried forward; `Y6`, a
+panic MESSAGE string reworded with the check logic itself untouched,
+is G66's own already-accepted content-fingerprint tradeoff -- it
+cannot tell a cosmetic string edit from a semantic one, by the same
+design that correctly catches Y3's real comparison-operator edit, and
+was not attempted to be separated out this round); `Y1`/`Y8` LOSE
+`FR-1`/`FR-2`/`FR-5`/`FR-13` (G70's own fix, false alarms removed, not
+real drift). Zero true positives lost anywhere. Final score: **55/55
+planted drifts caught (0 missed)**, up from 46/55 at the start of
+Round 30 -- and **46 false alarms**, DOWN from the original 51
+baseline (even after everything else this round and last round
+added), because G70 alone removed more false alarms than G67-G69
+together could have plausibly added.
+
+**Consequences.** All nine of the external harness's own original
+misses are now closed: three by Round 30 (Y3/Y4/Y5), six by this
+round (D1/FR-4 via G67+G69; S14/S17/S18/FR-9 via G68; G70 as a
+necessary companion fix found only by testing the full suite rather
+than the targeted cases alone). The standing `partial`-reads-as-
+drifted design question (Round 13), full build-constraint evaluation,
+and the narrowing-ratio question (G64, Round 29) remain the only
+items still open on the core detection mechanism. The external pack's
+own proposed redesign (whole-function links by default, an LLM judge
+for precision) remains entirely unbuilt; per the user's own
+"catch every drift properly" instruction this round, the premise for
+deferring it ("detection is otherwise working") no longer holds the
+way it did at the start of Round 30 -- whether to revisit that
+redesign, or test the current, now-fixed build against a second real
+repo first, is the user's own call going forward.

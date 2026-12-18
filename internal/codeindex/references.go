@@ -181,8 +181,14 @@ func (ix *Index) extendOneLevelDeeper(rootID string, level1 []Symbol, exclude ma
 // symbolID's stmtStart..stmtEnd'th statements (the same range
 // sub_stmts addresses), plus any later plain assignment elsewhere in
 // the function to a field the selected statements themselves set
-// (the same two places FingerprintRange hashes together), instead of
-// the whole function body -- so two requirements linked to different
+// (the same two places FingerprintRange hashes together), plus any
+// sibling statement correlated through a shared local identifier
+// used as one of the selected statements' own CALL arguments
+// (callArgCorrelatedStmtsFor, G67 -- gin's own tenth round, D1: a limit
+// check guarding the anchor's own call, sharing its own local
+// variable, referencing a package-level const the anchor's own
+// statement never mentions at all) -- instead of the whole function
+// body, so two requirements linked to different, UNCORRELATED
 // statements of the same function never share a reference that
 // neither one's own statements actually name. Found necessary by a
 // real field-testing round: a package-level constant referenced
@@ -211,6 +217,7 @@ func (ix *Index) referencedSymbolsInRangeCore(symbolID string, stmtStart, stmtEn
 		return nil, err
 	}
 	all := append(append([]ast.Stmt{}, stmts...), overrideStmtsFor(fd, stmts)...)
+	all = append(all, callArgCorrelatedStmtsFor(fd, stmts)...)
 	level1 := ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: all}, importedPackageNames(f))
 	return ix.extendOneLevelDeeper(symbolID, level1, exclude), nil
 }
@@ -218,8 +225,11 @@ func (ix *Index) referencedSymbolsInRangeCore(symbolID string, stmtStart, stmtEn
 // ReferencedSymbolsInField is ReferencedSymbols scoped to field's own
 // value expression within symbolID, plus any later plain assignment
 // to that same field name elsewhere in the function (the same two
-// places FingerprintField hashes together) -- the same reasoning as
-// ReferencedSymbolsInRange, for the narrower field anchor.
+// places FingerprintField hashes together), plus any sibling
+// override statement on the same receiver variable
+// (siblingOverrideAssigns, G68 -- gin's own tenth round, FR-9) -- the same
+// reasoning as ReferencedSymbolsInRange, for the narrower field
+// anchor.
 func (ix *Index) ReferencedSymbolsInField(symbolID, field string) ([]Symbol, error) {
 	return ix.referencedSymbolsInFieldCore(symbolID, field, nil)
 }
@@ -248,6 +258,19 @@ func (ix *Index) referencedSymbolsInFieldCore(symbolID, field string, exclude ma
 	stmts := make([]ast.Stmt, len(exprs))
 	for i, e := range exprs {
 		stmts[i] = &ast.ExprStmt{X: e}
+	}
+	// Sibling override statements on the SAME receiver variable as
+	// field's own override (siblingOverrideAssigns) -- gin's own
+	// tenth round, FR-9: a `param.StatusCode = c.Writer.Status()`
+	// override, sharing `param` with field's own `param.Path = path`
+	// override, references something sub_field's own narrow anchor on
+	// "Path" alone would otherwise never see. Only engages when field
+	// is itself override-set at all; a pure struct-literal key has no
+	// receiver to correlate through (see that function's own doc
+	// comment), so the long-standing sibling-literal-key guarantee
+	// below is unaffected.
+	for _, as := range siblingOverrideAssigns(fd, field) {
+		stmts = append(stmts, as)
 	}
 	level1 := ix.referencedSymbolsIn(sym, symbolID, &ast.BlockStmt{List: stmts}, importedPackageNames(f))
 	return ix.extendOneLevelDeeper(symbolID, level1, exclude), nil
