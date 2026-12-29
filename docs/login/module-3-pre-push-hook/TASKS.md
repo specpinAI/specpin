@@ -2,5 +2,5 @@
 
 Details are in [IMPLEMENTATION.md](IMPLEMENTATION.md).
 
-- [ ] 3.1 `hookScript()` checks that `specpin` is there
-- [ ] 3.2 `TestHookWithoutSpecpinOnPath` and `TestHookStillBlocksOnDriftOnly`
+- [x] 3.1 `hookScript()` checks that `specpin` is there
+- [x] 3.2 `TestHookWithoutSpecpinOnPath` and `TestHookStillBlocksOnDriftOnly`
