@@ -66,6 +66,25 @@ The imported doc is treated as untrusted: the prompt fences it and tells the age
 
 A doc has at most one unapproved version. Importing again before you approve replaces it.
 
+## Logging in
+
+Everything above works offline and without an account. Logging in is only for the commands that talk to the SpecPin server:
+
+```sh
+specpin login     # shows a code and opens your browser, where you approve it
+specpin whoami    # who is logged in
+specpin logout    # ends the login, here and on the server
+```
+
+Over SSH, `login` prints a link that you can open on any computer. `--no-browser` does the same, `--name` sets the name on the Devices page, and `--force` switches to another account.
+
+| Variable | What it does |
+|---|---|
+| `SPECPIN_TOKEN` | Used instead of the saved login, for CI |
+| `SPECPIN_SERVER` | Another server. The default is `https://dev.specpin.dev` |
+
+The login is saved in your user config folder (`~/Library/Application Support/specpin` on macOS, `~/.config/specpin` on Linux, `%AppData%\specpin` on Windows), never in the repo.
+
 ## The agent command
 
 `specpin init` writes one of these into `.specpin/config.json`:
