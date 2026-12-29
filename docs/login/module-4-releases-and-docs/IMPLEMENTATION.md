@@ -12,5 +12,8 @@ A tag such as `v0.1.0` builds specpin for macOS, Linux and Windows, amd64 and ar
 
 - **The install script makes its folder if needed.** New Macs don't have `/usr/local/bin`.
 - **The install script says what went wrong** when the checksum doesn't match, and installs nothing.
+- **The install script warns** when its folder isn't on the PATH.
+- **`SPECPIN_RELEASES_URL`** points the script at another download folder. It was tried that way with a local snapshot: a good file, a wrong checksum and a missing one. `install.ps1` hasn't been run yet: it needs a Windows machine and a first release.
+- **`release.yml` may only read this repo.** The guide gave it write access, which it doesn't need.
 - **`goreleaser check` is a CI job of its own**, so it runs once and not for every Go version.
 - **`dist/` is ignored by git.** A local snapshot writes there.

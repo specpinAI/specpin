@@ -9,8 +9,8 @@ The common tracker for this repo's part of `specpin login`. The plan is the logi
 | 1 | [Rules and client](module-1-rules-and-client/IMPLEMENTATION.md) | C1, C2, C3 | [4](module-1-rules-and-client/TASKS.md) | 4 |
 | 2 | [Commands](module-2-commands/IMPLEMENTATION.md) | C4, C5 | [6](module-2-commands/TASKS.md) | 6 |
 | 3 | [Pre-push hook](module-3-pre-push-hook/IMPLEMENTATION.md) | C6 | [2](module-3-pre-push-hook/TASKS.md) | 2 |
-| 4 | [Releases and docs](module-4-releases-and-docs/IMPLEMENTATION.md) | C7, C8 | [6](module-4-releases-and-docs/TASKS.md) | 0 |
-| | **Total** | | **18** | **12** |
+| 4 | [Releases and docs](module-4-releases-and-docs/IMPLEMENTATION.md) | C7, C8 | [6](module-4-releases-and-docs/TASKS.md) | 4 |
+| | **Total** | | **18** | **16** |
 
 Tick a task when its code and tests are done, and update the Done column here.
 
