@@ -15,9 +15,9 @@ The common tracker for this repo's part of `specpin login`. The plan is the logi
 Tick a task when its code and tests are done, and update the Done column here.
 
 ## Check before the pull request
-- [ ] Every module's done check has passed
-- [ ] `gofmt -l .`, `go vet ./...` and `go test -race ./...` are clean
-- [ ] The end-to-end gate has run locally, with the real server, dashboard and CLI
+- [x] Every module's done check has passed
+- [x] `gofmt -l .`, `go vet ./...` and `go test -race ./...` are clean
+- [x] The end-to-end gate has run locally, with the real server, dashboard and CLI
 
 ## Waits for Aashu
 - [ ] Review and merge the pull request, after the server's and the dashboard's
