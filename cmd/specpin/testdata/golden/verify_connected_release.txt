@@ -1,0 +1,15 @@
+Rules v16, pulled just now. On release/1.2.
+
+Notifications
+  FR-2 missing: A user is told about a refund.
+      wallet/wallet.go:9 Notify, missing in <sha> by SpecPin Test today: "the release without the newer code"
+
+Wallet
+  FR-1 skipped for release/1.2: A second person approves a refund.
+
+Project-wide
+  NFR-1 missing: Everything is logged.
+      waiting on the owner: backport it to release/1.2, or skip it
+      wallet/wallet.go:11 Log, missing in <sha> by SpecPin Test today: "the release without the newer code"
+
+1 match, 2 missing, 1 skipped.

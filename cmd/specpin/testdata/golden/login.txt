@@ -1,0 +1,23 @@
+$ specpin login
+To log in, open this link and check that the page shows the same code:
+
+  <tmp>/cli/activate?code=ABCD-EFGH
+
+  Code: ABCD-EFGH
+
+Opened your browser.
+Waiting for you to approve it... (Ctrl-C to cancel)
+Logged in as aashu@example.com on <tmp>.
+$ specpin login
+You're already logged in as aashu@example.com.
+To switch accounts, run specpin logout first.
+$ specpin whoami
+Logged in as Aashu (aashu@example.com)
+Server: <tmp>
+Login valid until at least <date> (extended while you use it)
+$ specpin logout
+Logged out of <tmp>.
+$ specpin logout
+You weren't logged in to <tmp>.
+$ specpin whoami
+specpin: you're not logged in to <tmp>. Run specpin login

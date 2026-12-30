@@ -1,0 +1,6 @@
+Looking up origin -> github.com/specpinai/specpinbackend
+Connected: project Wallet, repo specpinAI/SpecpinBackend.
+You are: owner.
+Wrote specpin.yaml. Commit it so teammates and CI find the project:
+  git add specpin.yaml && git commit -m "Connect specpin"
+Next: specpin pull

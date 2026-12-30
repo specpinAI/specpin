@@ -75,6 +75,9 @@ func Tag(st *store.Store, slug string, respond Respond, agentName string, now ti
 }
 
 func tag(st *store.Store, slug string, respond Respond, agentName string, now time.Time, attempts int) (*Result, error) {
+	if st.Connected() {
+		return nil, store.ErrApprovedOnDashboard
+	}
 	d, err := st.Doc(slug)
 	if err != nil {
 		return nil, err
@@ -206,6 +209,9 @@ var ErrDirty = errors.New("you have uncommitted changes, so the code is not at a
 // uncommitted changes (unless allowDirty is true, in which case the
 // version is recorded as dirty).
 func Approve(st *store.Store, slug, commit string, acceptRenumbers, allowDirty bool, now time.Time) (*store.Version, error) {
+	if st.Connected() {
+		return nil, store.ErrApprovedOnDashboard
+	}
 	d, err := st.Doc(slug)
 	if err != nil {
 		return nil, err

@@ -135,7 +135,12 @@ func prepare(st *store.Store, slug string, opts Options) (*prepared, error) {
 
 	reqsToSend := allReqs
 	var carried []store.LinkItem
-	if opts.OnlyChanged {
+	if opts.OnlyChanged && d.Repo != "" && approvedLS != nil {
+		reqsToSend, carried, err = changedRules(st, allReqs, prevItems)
+		if err != nil {
+			return nil, err
+		}
+	} else if opts.OnlyChanged {
 		if approvedLS == nil {
 			return nil, fmt.Errorf("%s %w; run `specpin link %s` without --only changed first", slug, ErrNoApprovedLinkSet, slug)
 		}
@@ -190,6 +195,10 @@ func prepare(st *store.Store, slug string, opts Options) (*prepared, error) {
 				return nil, fmt.Errorf("%s has no requirement %q", slug, id)
 			}
 		}
+	}
+
+	if d.Repo != "" {
+		carried = append(carried, orphaned(allReqs, prevItems)...)
 	}
 
 	var prepBatches []preparedBatch
@@ -281,6 +290,7 @@ func runBatches(st *store.Store, p *prepared, slug string, respond Respond, agen
 			}
 			if len(batchProblems) == 0 {
 				filled, notes := Fill(items, b.reqs, p.ix)
+				stamp(filled, b.reqs)
 				allItems = append(allItems, filled...)
 				allNotes = append(allNotes, notes...)
 				ok = true

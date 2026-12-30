@@ -1,0 +1,72 @@
+package link
+
+import (
+	"specpin.dev/specpin/internal/remote"
+	"specpin.dev/specpin/internal/store"
+)
+
+// changedRules is --only changed for pulled rules: it splits them into those
+// to ask about (never linked, or reworded since) and the links to keep. A
+// rule a person has rechecked isn't asked about again.
+func changedRules(st *store.Store, reqs []store.Requirement, prev []store.LinkItem) (send []store.Requirement, carried []store.LinkItem, err error) {
+	c, err := remote.Load(st.Root)
+	if err != nil {
+		return nil, nil, err
+	}
+	links := remote.List(prev)
+	remote.Mark(links, c)
+	ask := map[string]bool{}
+	for _, l := range links {
+		if l.State != store.LinkCurrent {
+			ask[l.RuleKey] = true
+		}
+	}
+	byReq := map[string]store.LinkItem{}
+	for _, it := range prev {
+		byReq[it.Req] = it
+	}
+	for _, r := range reqs {
+		if it, ok := byReq[r.ID]; ok && !ask[r.ID] {
+			carried = append(carried, it)
+		} else {
+			send = append(send, r)
+		}
+	}
+	return send, carried, nil
+}
+
+// orphaned returns the links to rules that aren't in reqs any more. Only a
+// person removes those (`specpin recheck <ID> --unlink`), so linking again
+// keeps them.
+func orphaned(reqs []store.Requirement, prev []store.LinkItem) []store.LinkItem {
+	have := map[string]bool{}
+	for _, r := range reqs {
+		have[r.ID] = true
+	}
+	var out []store.LinkItem
+	for _, it := range prev {
+		if !have[it.Req] {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// stamp records on every new link which version of the pulled rule it was
+// made against. Local requirements have no version, so nothing changes there.
+func stamp(items []store.LinkItem, reqs []store.Requirement) {
+	marks := map[string]store.RuleMark{}
+	for _, r := range reqs {
+		if r.RuleVersion > 0 {
+			marks[r.ID] = store.RuleMark{RuleVersion: r.RuleVersion, RuleTextHash: r.TextHash, State: store.LinkCurrent}
+		}
+	}
+	for i := range items {
+		for j := range items[i].Symbols {
+			items[i].Symbols[j].RuleMark = marks[items[i].Req]
+		}
+		if len(items[i].Symbols) == 0 {
+			items[i].RuleMark = marks[items[i].Req]
+		}
+	}
+}

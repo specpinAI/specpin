@@ -68,6 +68,7 @@ func Accept(st *store.Store, slug, reply, by, commit string, opts Options, now t
 			continue
 		}
 		filled, notes := Fill(batchItems, b.reqs, p.ix)
+		stamp(filled, b.reqs)
 		allItems = append(allItems, filled...)
 		allNotes = append(allNotes, notes...)
 	}
