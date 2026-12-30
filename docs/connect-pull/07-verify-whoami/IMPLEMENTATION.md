@@ -67,3 +67,25 @@ Unchanged, except that when the repo has a remote it ends with "To get your team
 | `TestLocalCommandsStayOffline` (extend) | init, link, verify and recheck make no network call (the fake server counts zero hits) |
 
 **Done when:** the tests pass and verify in a connected clone uses the pulled rules.
+
+## What was found, and what differs
+
+| The guide assumed | What was found, or done |
+|---|---|
+| ⚠ The link record has room for three fields | A link is a symbol in a link set (`.specpin/docs/<doc>/links/l<K>.json`). `rule_version`, `rule_text_hash` and `state` are stored on the symbol, and on the link itself when the agent found no code. `remote.LoadLinks` and `Links.Save` (C6) read and write them |
+| ⚠ verify loads rules in one place | It loads docs. In a connected repo the only doc in use is `project-rules` (`docs/decisions/0005`), so the drift check itself didn't change. `internal/drift/pulled.go` adds the marks and the release answers |
+| Links are marked by pull only | verify works the marks out again in memory, so a link set approved after the last pull is judged too. It writes nothing |
+| `specpin explain FR-3` | There is no such command. The recheck block shows the old and new wording itself and names only `specpin recheck` |
+| "Orphaned (the rule was retired)" | "(the rule was retired, or this repo doesn't get it any more)": a rule that moved to another module is orphaned here too |
+| ⚠ The local rule commands | `import`, `tag` and `approve <doc>`. All three are refused, and so is approving in the local UI. `approve --links` still works |
+| ⚠ Where init adds the exclude line | `gitx.Exclude` in `cmdInit`. Unchanged |
+
+**Decided here, because the guide left it open:**
+
+- **How a repo links pulled rules at all.** `specpin link` works on `project-rules`, and in a connected repo the doc's name can be left out everywhere: `specpin link`, `specpin ack FR-3`, `specpin relink FR-3`. `link --only changed` asks only about rules that are new or need recheck, and keeps orphaned links, because only a person removes those.
+- **A rule changed and its code drifted.** Both are shown. A recheck never hides drift, and drift never hides the recheck.
+- **`specpin docs`** lists `project-rules` and says how many local docs aren't used while the repo is connected. They come back when specpin.yaml is gone.
+- **`verify --doc`** is refused in a connected repo, because there is only one doc.
+- **init** ends with `Next: specpin pull`, or `specpin link` once there are rules, when the repo is already connected.
+
+The local UI shows the pulled rules like any doc. It has no screen for rechecking; that is `specpin recheck`.

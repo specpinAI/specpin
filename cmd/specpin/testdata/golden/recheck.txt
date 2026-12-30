@@ -1,0 +1,4 @@
+FR-1 v3: Two other people approve a refund.
+  was v2: A second person approves a refund.
+  wallet.ApproveRefund. Does it still match? [y]es / [u]nlink / [n]ot now:   wallet.PayRefund. Does it still match? [y]es / [u]nlink / [n]ot now: FR-1: 1 link confirmed against v3.
+FR-1: 1 link removed.

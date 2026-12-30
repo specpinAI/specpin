@@ -16,6 +16,7 @@ import (
 	"specpin.dev/specpin/internal/api"
 	"specpin.dev/specpin/internal/auth"
 	"specpin.dev/specpin/internal/browser"
+	"specpin.dev/specpin/internal/projectfile"
 )
 
 // Variables so tests can replace them, like `now`.
@@ -270,7 +271,8 @@ func cmdWhoami(args []string, out io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	me, err := api.New(server, token, version).Me(ctx)
+	c := api.New(server, token, version)
+	me, err := c.Me(ctx)
 	if err != nil {
 		return err
 	}
@@ -282,5 +284,38 @@ func cmdWhoami(args []string, out io.Writer) error {
 	case auth.FromFile:
 		fmt.Fprintf(out, "Login valid until at least %s (extended while you use it)\n", l.ExpiresAt.Local().Format("2 Jan 2006"))
 	}
+	whoamiProject(ctx, c, out)
 	return nil
+}
+
+// whoamiProject adds the project, repo and role inside a connected repo.
+// What goes wrong here is one short line: whoami itself has already answered.
+func whoamiProject(ctx context.Context, c *api.Client, out io.Writer) {
+	root, err := repoRoot()
+	if err != nil {
+		return
+	}
+	pf, _, err := projectfile.Read(root)
+	if errors.Is(err, projectfile.ErrNotConnected) {
+		return
+	}
+	if err != nil {
+		fmt.Fprintf(out, "Project: %v\n", err)
+		return
+	}
+	name := pf.ProjectName
+	if name == "" {
+		name = pf.Project
+	}
+	st, err := c.RepoStatus(ctx, pf.Repo)
+	switch {
+	case err == nil:
+		fmt.Fprintf(out, "Project: %s - repo %s - you are %s - rules v%d\n", st.Project.Name, st.Repo.DisplayName, st.Role, st.RulesVersion)
+	case api.HasCode(err, api.CodeNotAMember):
+		fmt.Fprintf(out, "Project: %s - you're not a member\n", name)
+	case api.HasCode(err, api.CodeRepoNotConnected):
+		fmt.Fprintf(out, "Project: %s - this repo was removed from it\n", name)
+	default:
+		fmt.Fprintf(out, "Project: %s - couldn't check it: %v\n", name, err)
+	}
 }

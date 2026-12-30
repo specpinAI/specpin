@@ -76,6 +76,12 @@ func (f *repoServer) handle(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/api/v1/me":
 		ok(w, map[string]any{"id": "u1", "email": "rahul@acme.in", "name": "Rahul"})
+	case r.Method == "GET" && r.URL.Path == "/api/v1/repos/"+f.repo:
+		if f.status != 0 {
+			writeJSON(w, f.status, map[string]any{"success": false, "code": f.code, "message": "no"})
+			return
+		}
+		ok(w, wire.RepoStatus{Repo: repo, Project: wire.ProjectRef{ID: projID, Name: "Wallet"}, Role: "owner", RulesVersion: f.version})
 	case r.Method == "POST" && r.URL.Path == "/api/v1/repos/resolve":
 		var req wire.ResolveRequest
 		_ = json.Unmarshal(body, &req)

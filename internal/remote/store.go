@@ -50,7 +50,7 @@ type Copy struct {
 // FromResponse builds a new copy from a server answer with changed: true.
 func FromResponse(r *wire.RulesResponse, by string, now time.Time) *Copy {
 	rules := append([]wire.Rule{}, r.Rules...)
-	sort.Slice(rules, func(i, j int) bool { return LessKey(rules[i].Key, rules[j].Key) })
+	SortByKey(rules, func(r wire.Rule) string { return r.Key })
 	return &Copy{
 		WireVersion: r.WireVersion, Project: r.Project, Repo: r.Repo, Version: r.Version,
 		Filter: r.Filter, PulledAt: now.UTC(), CheckedAt: now.UTC(), PulledBy: by,

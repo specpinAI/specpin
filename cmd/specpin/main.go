@@ -61,6 +61,7 @@ Usage:
   specpin whoami                          show who is logged in
   specpin connect [--remote name] [--force] [--json]  tie this repo to its SpecPin project, and write specpin.yaml
   specpin pull [--dry-run] [--json]       get the project's approved rules for this repo
+  specpin recheck <ID> [--yes|--unlink]   after a rule changed: confirm its links still match, or remove them
   specpin version
 `
 
@@ -150,6 +151,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdConnect(rest, out, errOut)
 	case "pull":
 		return cmdPull(rest, out, errOut)
+	case "recheck":
+		return cmdRecheck(rest, os.Stdin, out)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil
@@ -211,7 +214,19 @@ func cmdInit(args []string, out io.Writer) error {
 	if excluded {
 		fmt.Fprintln(out, "Added it to .git/info/exclude, so it is never committed. No tracked file was changed.")
 	}
-	fmt.Fprintf(out, "Agent: %s (%s)\n\nNext: specpin import <file>\n", *name, strings.Join(command, " "))
+	fmt.Fprintf(out, "Agent: %s (%s)\n\n", *name, strings.Join(command, " "))
+	if st.Connected() {
+		if _, err := remote.Load(root); err != nil {
+			fmt.Fprintln(out, "Next: specpin pull")
+		} else {
+			fmt.Fprintln(out, "Next: specpin link")
+		}
+		return nil
+	}
+	fmt.Fprintln(out, "Next: specpin import <file>")
+	if remotes, err := gitx.Remotes(root); err == nil && len(remotes) > 0 {
+		fmt.Fprintln(out, "To get your team's approved rules, run specpin connect.")
+	}
 	return nil
 }
 
@@ -234,6 +249,28 @@ func open() (*store.Store, error) {
 	return st, nil
 }
 
+// errOnDashboard is a usage error's exit code without the usage text: the
+// command was typed right, it just isn't how this repo gets its rules.
+var errOnDashboard = &exitError{code: 2, msg: store.ErrApprovedOnDashboard.Error()}
+
+// withPulledDoc fills in the doc's name in a connected repo, where there is
+// only one: `specpin ack FR-3` is enough there. want is how many arguments
+// the command takes with a doc's name.
+func withPulledDoc(pos []string, want int) []string {
+	if len(pos) != want-1 {
+		return pos
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return pos
+	}
+	st, err := store.Open(cwd)
+	if errors.Is(err, store.ErrNoRules) || (err == nil && st.Connected()) {
+		return append([]string{store.PulledDoc}, pos...)
+	}
+	return pos
+}
+
 func cmdImport(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
 	slug := fs.String("doc", "", "doc name (default: from the file name, or matched by title)")
@@ -251,6 +288,9 @@ func cmdImport(args []string, out io.Writer) error {
 	st, err := open()
 	if err != nil {
 		return err
+	}
+	if st.Connected() {
+		return errOnDashboard
 	}
 	data, err := os.ReadFile(pos[0])
 	if err != nil {
@@ -348,6 +388,9 @@ func cmdTag(args []string, out, errOut io.Writer) error {
 	st, err := open()
 	if err != nil {
 		return err
+	}
+	if st.Connected() {
+		return errOnDashboard
 	}
 
 	if *printPrompt {
@@ -560,6 +603,7 @@ func cmdShow(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	pos = withPulledDoc(pos, 1)
 	if len(pos) != 1 {
 		return usageError("show takes one doc name")
 	}
@@ -595,6 +639,9 @@ func cmdShow(args []string, out io.Writer) error {
 func describe(v *store.Version) string {
 	switch v.Status {
 	case store.Approved:
+		if v.RulesVersion > 0 {
+			return fmt.Sprintf("rules v%d, pulled on %s", v.RulesVersion, v.ApprovedAt.Local().Format("2 Jan 2006"))
+		}
 		s := "approved"
 		if v.ApprovedBy != "" {
 			s += " by " + v.ApprovedBy
@@ -624,12 +671,16 @@ func cmdApprove(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	pos = withPulledDoc(pos, 1)
 	if len(pos) != 1 {
 		return usageError("approve takes one doc name")
 	}
 	st, err := open()
 	if err != nil {
 		return err
+	}
+	if st.Connected() && !*links {
+		return errOnDashboard
 	}
 
 	if *links {
@@ -712,6 +763,7 @@ func cmdHistory(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	pos = withPulledDoc(pos, 1)
 	if len(pos) != 1 {
 		return usageError("history takes one doc name")
 	}
@@ -813,6 +865,7 @@ func cmdDiff(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	pos = withPulledDoc(pos, 1)
 	if len(pos) < 1 || len(pos) > 3 {
 		return usageError("diff takes one doc name and up to two version numbers")
 	}
@@ -893,6 +946,15 @@ func cmdDocs(out io.Writer) error {
 	docs, err := st.Docs()
 	if err != nil {
 		return err
+	}
+	if st.Connected() {
+		local, err := st.LocalDocs()
+		if err != nil {
+			return err
+		}
+		if len(local) > 0 {
+			defer fmt.Fprintf(out, "\nNot used while this repo is connected, because its rules come from the dashboard: %s imported here.\n", count(len(local), "doc"))
+		}
 	}
 	if len(docs) == 0 {
 		fmt.Fprintln(out, "No docs yet. Bring one in with `specpin import <file>`.")
@@ -983,6 +1045,7 @@ func cmdLink(args []string, out, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
+	pos = withPulledDoc(pos, 1)
 	if len(pos) != 1 {
 		return usageError("link takes one doc name")
 	}
@@ -1171,6 +1234,7 @@ func cmdLinks(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	pos = withPulledDoc(pos, 1)
 	if len(pos) != 1 {
 		return usageError("links takes one doc name")
 	}

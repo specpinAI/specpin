@@ -14,6 +14,8 @@ import (
 	"specpin.dev/specpin/internal/agent"
 	"specpin.dev/specpin/internal/drift"
 	"specpin.dev/specpin/internal/gitx"
+	"specpin.dev/specpin/internal/remote"
+	"specpin.dev/specpin/internal/store"
 )
 
 func cmdVerify(args []string, out, errOut io.Writer) error {
@@ -39,6 +41,9 @@ func cmdVerify(args []string, out, errOut io.Writer) error {
 	st, err := open()
 	if err != nil {
 		return err
+	}
+	if len(wantDocs) > 0 && st.Connected() {
+		return usageError("this repo checks the rules it pulled from the dashboard, so there is no --doc to pick")
 	}
 	for _, name := range wantDocs {
 		if _, err := st.Doc(name); err != nil {
@@ -99,6 +104,8 @@ func cmdVerify(args []string, out, errOut io.Writer) error {
 		fmt.Fprintln(out, string(b))
 	case *quiet:
 		fmt.Fprintln(out, summaryLine(rep.Summary))
+	case rep.Rules != nil:
+		printVerifyPulled(out, rep)
 	default:
 		printVerifyHuman(out, rep)
 	}
@@ -121,6 +128,7 @@ func cmdAck(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	pos = withPulledDoc(pos, 2)
 	if len(pos) != 2 {
 		return usageError("ack takes a doc name and a requirement ID")
 	}
@@ -143,6 +151,7 @@ func cmdFix(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	pos = withPulledDoc(pos, 2)
 	if len(pos) != 2 {
 		return usageError("fix takes a doc name and a requirement ID")
 	}
@@ -331,10 +340,116 @@ func printOmitted(out io.Writer, omitted []drift.OmittedSymbol) {
 	}
 }
 
+// printVerifyPulled is printVerifyHuman for a connected repo: which rules it
+// checked, what each module needs, and apart from that the links whose rule
+// changed, which are neither drift nor passing.
+func printVerifyPulled(out io.Writer, rep *drift.Report) {
+	r := rep.Rules
+	fmt.Fprintf(out, "Rules v%d, pulled %s.", r.Version, ago(r.PulledAt))
+	if r.Release != "" {
+		fmt.Fprintf(out, " On %s.", r.Release)
+	}
+	fmt.Fprintln(out)
+	if now().Sub(r.CheckedAt) > remote.StaleAfter {
+		fmt.Fprintf(out, "Rules last checked %s. Run specpin pull.\n", ago(r.CheckedAt))
+	}
+	fmt.Fprintln(out)
+
+	total := 0
+	for _, d := range rep.Docs {
+		total += len(d.Requirements)
+		if d.LinkSet == 0 && len(d.Requirements) > 0 {
+			fmt.Fprintf(out, "Not linked yet. Run specpin link to map %s to code.\n\n", count(len(d.Requirements), "rule"))
+			continue
+		}
+		if d.BlameUnavailable != "" {
+			fmt.Fprintf(out, "%s\n\n", d.BlameUnavailable)
+		}
+		byModule := map[string][]drift.ReqReport{}
+		var modules []string
+		for _, r := range d.Requirements {
+			if !needsLine(r.State) {
+				continue
+			}
+			if _, seen := byModule[r.Module]; !seen {
+				modules = append(modules, r.Module)
+			}
+			byModule[r.Module] = append(byModule[r.Module], r)
+		}
+		sort.Slice(modules, func(i, j int) bool { return remote.LessModule(modules[i], modules[j]) })
+		for _, m := range modules {
+			fmt.Fprintln(out, remote.ModuleTitle(m))
+			printRequirements(out, d.Doc, byModule[m], r.Release)
+			fmt.Fprintln(out)
+		}
+		if len(d.Omitted) > 0 {
+			printOmitted(out, d.Omitted)
+			fmt.Fprintln(out)
+		}
+		printLinksToCheck(out, d.LinksToCheck)
+	}
+	if total == 0 {
+		fmt.Fprintln(out, "The project has no rules for this repo yet. Approve some on the dashboard, then run specpin pull.")
+		return
+	}
+	fmt.Fprintln(out, summaryLine(rep.Summary))
+}
+
+// printLinksToCheck prints the links whose rule changed or was retired, one
+// block per rule.
+func printLinksToCheck(out io.Writer, links []drift.LinkToCheck) {
+	for _, part := range []struct{ state, title string }{
+		{store.LinkNeedsRecheck, "Needs recheck (the rule changed since the link was made):"},
+		{store.LinkOrphaned, "Orphaned (the rule was retired, or this repo doesn't get it any more):"},
+	} {
+		printed := false
+		for i, l := range links {
+			if l.State != part.state {
+				continue
+			}
+			if !printed {
+				fmt.Fprintln(out, part.title)
+				printed = true
+			}
+			versions := ""
+			if part.state == store.LinkNeedsRecheck && l.From > 0 {
+				versions = fmt.Sprintf("  v%d -> v%d", l.From, l.To)
+			}
+			fmt.Fprintf(out, "  %s%s  %s\n", l.Req, versions, linkName(l.Symbol))
+			if i+1 < len(links) && links[i+1].Req == l.Req {
+				continue // the wording and the command come once, after the last one
+			}
+			if part.state == store.LinkOrphaned {
+				fmt.Fprintf(out, "        Run specpin recheck %s --unlink.\n", l.Req)
+				continue
+			}
+			if l.Was != "" {
+				fmt.Fprintf(out, "        was: %s\n", l.Was)
+			}
+			fmt.Fprintf(out, "        now: %s\n        Run specpin recheck %s.\n", l.Now, l.Req)
+		}
+		if printed {
+			fmt.Fprintln(out)
+		}
+	}
+}
+
+// needsLine reports whether a requirement in this state gets a line of its
+// own. ReqNeedsRecheck doesn't, because its links are listed apart.
+func needsLine(s drift.ReqState) bool {
+	return s != drift.ReqOK && s != drift.ReqNotApplicable && s != drift.ReqNeedsRecheck
+}
+
 func printDocRequirements(out io.Writer, d drift.DocReport) {
-	reqs := make([]drift.ReqReport, 0, len(d.Requirements))
-	for _, r := range d.Requirements {
-		if r.State != drift.ReqOK && r.State != drift.ReqNotApplicable {
+	printRequirements(out, d.Doc, d.Requirements, "")
+}
+
+// printRequirements prints every one of all that needs a line, worst first.
+// release is the release branch checked out, if it is one.
+func printRequirements(out io.Writer, doc string, all []drift.ReqReport, release string) {
+	reqs := make([]drift.ReqReport, 0, len(all))
+	for _, r := range all {
+		if needsLine(r.State) {
 			reqs = append(reqs, r)
 		}
 	}
@@ -351,7 +466,14 @@ func printDocRequirements(out io.Writer, d drift.DocReport) {
 	}
 
 	for _, r := range reqs {
-		fmt.Fprintf(out, "  %s %s: %s\n", r.ID, r.State, reqDetail(d.Doc, r))
+		if r.State == drift.ReqSkipped {
+			fmt.Fprintf(out, "  %s skipped for %s: %s\n", r.ID, release, r.Text)
+			continue
+		}
+		fmt.Fprintf(out, "  %s %s: %s\n", r.ID, r.State, reqDetail(doc, r))
+		if r.WaitingOnOwner {
+			fmt.Fprintf(out, "      waiting on the owner: backport it to %s, or skip it\n", release)
+		}
 		for _, s := range r.Symbols {
 			if s.State == drift.SymOK {
 				continue
@@ -371,7 +493,7 @@ func printDocRequirements(out io.Writer, d drift.DocReport) {
 			// link nothing -- found by actually running the suggested
 			// command against a real failed case, not by reading the
 			// code (a second gin field-test round).
-			fmt.Fprintf(out, "      code near this changed since it was linked; run `specpin relink %s %s` to check if it's done now\n", d.Doc, r.ID)
+			fmt.Fprintf(out, "      code near this changed since it was linked; run `specpin relink %s %s` to check if it's done now\n", doc, r.ID)
 		}
 		if e := r.Explanation; e != nil {
 			cached := ""
@@ -528,8 +650,11 @@ func summaryLine(s drift.Summary) string {
 		{s.Moved, "moved"},
 		{s.Missing, "missing"},
 		{s.Stale, "stale"},
+		{s.NeedsRecheck, "to recheck"},
 		{s.Unlinked, "not linked"},
 		{s.Omitted, "omitted"},
+		{s.Skipped, "skipped"},
+		{s.Orphaned, "orphaned"},
 	}
 	var pieces []string
 	for _, p := range parts {

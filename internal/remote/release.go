@@ -1,11 +1,28 @@
 package remote
 
 import (
-	"sort"
 	"time"
 
+	"specpin.dev/specpin/internal/gitx"
 	"specpin.dev/specpin/wire"
 )
+
+// ReleasePattern is the repo's release branch pattern: "release/*" unless the
+// owner changed it.
+func (c *Copy) ReleasePattern() string {
+	if c.Repo.ReleasePattern == "" {
+		return "release/*"
+	}
+	return c.Repo.ReleasePattern
+}
+
+// ReleaseBranch returns branch when it is a release branch, "" otherwise.
+func (c *Copy) ReleaseBranch(branch string) string {
+	if gitx.MatchRelease(c.ReleasePattern(), branch) {
+		return branch
+	}
+	return ""
+}
 
 // NewerSince lists the rules approved after a release was cut: the time of
 // each rule's current version. A release branch is checked against today's
@@ -17,26 +34,17 @@ func (c *Copy) NewerSince(cut time.Time) []wire.Rule {
 			out = append(out, r)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return LessKey(out[i].Key, out[j].Key) })
 	return out
 }
 
-// Required tells verify, on a release branch, how to treat a rule:
-// skip → not required; backport → required; pending or never asked → still
-// checked, shown as "waiting on the owner". Off a release branch every rule
-// is required. Nothing blocks either way.
-func (c *Copy) Required(release, key string) (required bool, note string) {
+// Required says how verify treats a rule on a release branch. A skipped rule
+// isn't required there. Every other one is, also while the owner hasn't
+// answered (waiting). Off a release branch (release "") every rule is
+// required.
+func (c *Copy) Required(release, key string) (required, waiting bool) {
 	if release == "" {
-		return true, ""
+		return true, false
 	}
-	switch c.Decision(release, key) {
-	case wire.DecisionSkip:
-		return false, "skipped for " + release
-	case wire.DecisionBackport:
-		return true, ""
-	case wire.DecisionPending:
-		return true, "waiting on the owner"
-	default:
-		return true, ""
-	}
+	d := c.Decision(release, key)
+	return d != wire.DecisionSkip, d == wire.DecisionPending
 }

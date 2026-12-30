@@ -53,7 +53,7 @@ func Diff(old, nu *Copy) Changes {
 		}
 	}
 	for _, l := range [][]Change{ch.New, ch.Changed, ch.Retired} {
-		sort.Slice(l, func(i, j int) bool { return LessKey(l[i].Key, l[j].Key) })
+		SortByKey(l, func(c Change) string { return c.Key })
 	}
 	return ch
 }
@@ -72,6 +72,12 @@ func sameStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// SortByKey sorts xs by the rule key each one has, and keeps the order of
+// those with the same key.
+func SortByKey[T any](xs []T, key func(T) string) {
+	sort.SliceStable(xs, func(i, j int) bool { return LessKey(key(xs[i]), key(xs[j])) })
 }
 
 // LessKey orders FR-3 before FR-20: prefix first, then the number.

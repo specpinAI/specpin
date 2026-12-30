@@ -152,8 +152,8 @@ func TestReleaseNewerAndRequired(t *testing.T) {
 	if n := c.NewerSince(cut); len(n) != 1 || n[0].Key != "FR-20" {
 		t.Fatalf("newer: %+v", n)
 	}
-	if req, note := c.Required("release/1.2", "FR-20"); req || note != "skipped for release/1.2" {
-		t.Fatalf("skip: %v %q", req, note)
+	if req, waiting := c.Required("release/1.2", "FR-20"); req || waiting {
+		t.Fatalf("skip: %v %v", req, waiting)
 	}
 	if req, _ := c.Required("", "FR-20"); !req {
 		t.Fatal("off a release branch every rule is required")
@@ -162,8 +162,8 @@ func TestReleaseNewerAndRequired(t *testing.T) {
 		t.Fatal("answers are per release")
 	}
 	c.Releases[0].Answers[0].Decision = wire.DecisionPending
-	if req, note := c.Required("release/1.2", "FR-20"); !req || note != "waiting on the owner" {
-		t.Fatalf("pending: %v %q", req, note)
+	if req, waiting := c.Required("release/1.2", "FR-20"); !req || !waiting {
+		t.Fatalf("pending: %v %v", req, waiting)
 	}
 }
 

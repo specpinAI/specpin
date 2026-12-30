@@ -30,6 +30,7 @@ func cmdExport(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	pos = withPulledDoc(pos, 1)
 	if len(pos) != 1 {
 		return usageError("export takes one doc name")
 	}

@@ -1,0 +1,15 @@
+Rules v15, pulled just now.
+
+Notifications
+  FR-2 changed: A user is told about a refund.
+      wallet/wallet.go:9 Notify, changed in <sha> by SpecPin Test today: "change three things"
+
+Wallet
+  FR-1 changed: A second person approves a refund.
+      wallet/wallet.go:5 PayRefund, changed in <sha> by SpecPin Test today: "change three things"
+
+Project-wide
+  NFR-1 changed: Everything is logged.
+      wallet/wallet.go:11 Log, changed in <sha> by SpecPin Test today: "change three things"
+
+1 match, 3 changed.
