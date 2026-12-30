@@ -24,3 +24,15 @@ Errors never echo a URL back, because it may still hold a credential. ⚠ If `in
 **Tests (in the reference):** `TestNormalizeURL` (one table of ssh, https, `.git`, case, ports and credential forms all give the same key; other hosts and local paths), `TestStripCredentialsNeverLeaks`, `TestMatchRelease`, `TestRemotesStripAndSort`, `TestRemotesInWorktree` (remotes found from a linked worktree; the exclude line goes to the shared `.git` once and `.gitignore` is never created), `TestNotARepo`, `TestRootCommitShallow`, `TestCutPoint`, `TestSubmoduleIsItsOwnRepo` (a git submodule finds its own root and remote, so it is connected on its own, as the design says).
 
 **Done when:** the tests pass on Linux, macOS and Windows CI.
+
+## What was found, and what differs
+
+| The guide assumed | What was found |
+|---|---|
+| ⚠ A git runner may exist | It does: `run`, `Root` and `ErrNotRepo` in `gitx.go`. The new code uses them, through `quiet`, which drops git's own message so a URL is never repeated. There is no second `TopLevel` |
+| `EnsureExcluded` and `CommonDir` are needed | `gitx.Exclude` already adds a line once, and finds the shared `.git` from a linked worktree. `init` uses it with `/.specpin/`, so connect and pull use the same call and the same line. Neither new function was added |
+| `filepath.Match` for the release pattern | `path.Match`: on Windows `filepath.Match` lets `*` match a `/`, and the server would then disagree |
+| `merge-base` with the local default branch | The remote's copy (`origin/main`) is asked first. A local `main` is often behind or was never checked out, and the cut point would be wrong or missing |
+| `git remote -v` ends in `(fetch)` | In a partial clone it ends in `(fetch) [blob:none]`. The pattern allows that |
+
+Three tests were added for these: `TestCutPointUsesTheRemotesDefaultBranch`, `TestErrorsNeverEchoAURL`, `TestRemotesInAPartialClone`.

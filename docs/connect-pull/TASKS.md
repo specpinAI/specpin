@@ -5,7 +5,7 @@ Step two of specpin: connect and pull. Built from the approved design "specpin c
 ## Submodules
 
 - [ ] `01-wire/` (C1): 5 of 6 tasks, see `01-wire/TASKS.md`
-- [ ] `02-gitx/` (C2): 0 of 7 tasks, see `02-gitx/TASKS.md`
+- [x] `02-gitx/` (C2): 7 of 7 tasks, see `02-gitx/TASKS.md`
 - [ ] `03-projectfile/` (C3): 0 of 4 tasks, see `03-projectfile/TASKS.md`
 - [ ] `04-api/` (C4): 0 of 4 tasks, see `04-api/TASKS.md`
 - [ ] `05-connect/` (C5): 0 of 6 tasks, see `05-connect/TASKS.md`
