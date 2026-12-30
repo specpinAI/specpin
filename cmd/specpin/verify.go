@@ -414,6 +414,9 @@ func printLinksToCheck(out io.Writer, links []drift.LinkToCheck) {
 			versions := ""
 			if part.state == store.LinkNeedsRecheck && l.From > 0 {
 				versions = fmt.Sprintf("  v%d -> v%d", l.From, l.To)
+				if l.From == l.To {
+					versions = "  (it was retired for a while)"
+				}
 			}
 			fmt.Fprintf(out, "  %s%s  %s\n", l.Req, versions, linkName(l.Symbol))
 			if i+1 < len(links) && links[i+1].Req == l.Req {

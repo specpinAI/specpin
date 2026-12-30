@@ -191,6 +191,23 @@ func TestRecheckDoesNotHideDrift(t *testing.T) {
 	}
 }
 
+// Its module was archived and came back. Nobody looked at the link meanwhile.
+func TestRuleThatCameBackNeedsRecheck(t *testing.T) {
+	f, _, _ := setupConnected(t)
+	f.version, f.rules = 16, append(walletRules()[:2], walletRules()[3])
+	mustRun(t, "pull")
+	f.version, f.rules = 17, walletRules()
+	mustRun(t, "pull")
+	out, err := runVerify(t)
+	if err != nil || !strings.Contains(out, "  FR-7  (it was retired for a while)  wallet.OldLimit\n        now: The old limit is 1,000.\n") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	mustRun(t, "recheck", "FR-7", "--yes")
+	if out, _ = runVerify(t); strings.Contains(out, "FR-7") {
+		t.Fatalf("got\n%s", out)
+	}
+}
+
 func TestVerifyStaleWarning(t *testing.T) {
 	f, _, _ := setupConnected(t)
 	setNow(t, time.Date(2027, 1, 5, 10, 0, 0, 0, time.UTC)) // 6 days later
