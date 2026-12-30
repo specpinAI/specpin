@@ -4,7 +4,7 @@ SpecPin keeps what your team agreed and what your code does in step.
 
 A product owner, partner or architect writes the doc wherever they already write: Notion, Confluence, a Markdown file. SpecPin brings it in, numbers every requirement in it with an ID that stays stable as the doc changes, and keeps every version. Later stages link those requirements to code and tell you, in plain English, when the code stops matching.
 
-Everything lives in `.specpin/` inside your repo folder and is **never committed**. SpecPin adds it to `.git/info/exclude`, so not a single tracked file changes.
+Everything lives in `.specpin/` inside your repo folder and is **never committed**. SpecPin adds it to `.git/info/exclude`, so not a single tracked file changes. (`specpin connect` writes one small file for you to commit, `specpin.yaml`; see [Your team's rules](#your-teams-rules).)
 
 > Status: v0.1 in progress. This is week 1: import, tag, approve. Linking to code, drift checks and the local UI come next.
 
@@ -62,9 +62,83 @@ The imported doc is treated as untrusted: the prompt fences it and tells the age
   sources/<sha256>.md    every imported file, exactly as it came in
   docs/<doc>/doc.json    the doc and its versions; each approved version records the commit the code was at
   docs/<doc>/v<N>.json   the requirements of version N
+  docs/<doc>/links/      which code carries each requirement
+  remote/rules.json      your project's approved rules, after specpin pull
 ```
 
 A doc has at most one unapproved version. Importing again before you approve replaces it.
+
+## Logging in
+
+Everything above works offline and without an account. Logging in is only for the commands that talk to the SpecPin server:
+
+```sh
+specpin login     # shows a code and opens your browser, where you approve it
+specpin whoami    # who is logged in
+specpin logout    # ends the login, here and on the server
+```
+
+Over SSH, `login` prints a link that you can open on any computer. `--no-browser` does the same, and `--name` sets the name on the Devices page. If you're already logged in, `login` says so and changes nothing. To switch accounts, run `specpin logout` first.
+
+| Variable | What it does |
+|---|---|
+| `SPECPIN_TOKEN` | Used instead of the saved login, for CI |
+| `SPECPIN_SERVER` | Another server. The default is `https://dev.specpin.dev` |
+
+The login is saved in your user config folder (`~/Library/Application Support/specpin` on macOS, `~/.config/specpin` on Linux, `%AppData%\specpin` on Windows), never in the repo.
+
+## Your team's rules
+
+When the rules live in a SpecPin project, an owner approves them on the dashboard and every repo pulls the ones it needs:
+
+```sh
+specpin connect      # find this repo's project, and write specpin.yaml. Commit that file
+specpin pull         # get the approved rules, and later the changes
+specpin init         # choose the agent that does the linking, once
+specpin link         # map the rules to code; then: specpin approve --links
+specpin verify       # check the code against the rules
+```
+
+- **An owner adds the repo first**, on the dashboard under Repos. `connect` finds it by its remote, and never adds one itself. If two remotes belong to different projects, `specpin connect --remote <name>` picks one.
+- **`specpin.yaml` is the one file you commit.** It names the project and the repo, so teammates and CI only need `specpin pull`. It holds no rules, no roles and no secrets. Everything else stays in `.specpin/`, out of git.
+- **There is nothing to merge.** Pulled rules are a read-only copy, so `pull` replaces it. `specpin pull --dry-run` shows what would change and writes nothing.
+- **While a repo is connected, rules are approved on the dashboard.** `import`, `tag` and `approve <doc>` say so and stop. Linking, `ack` and `fix` stay on your computer, and you can leave out the doc's name: `specpin ack FR-3`.
+- **To disconnect,** delete `specpin.yaml` and the folder `.specpin/remote/`. Your local docs are in use again.
+
+**When a rule changes,** its links need a person: does the code still match the new words? `verify` lists them apart, never as drift and never as passing, and the exit code stays the same.
+
+```
+Needs recheck (the rule changed since the link was made):
+  FR-3  v2 -> v3  wallet.ApproveRefund
+        was: Login locks after 10 failed attempts
+        now: Login locks after 5 failed attempts
+        Run specpin recheck FR-3.
+```
+
+`specpin recheck FR-3` asks about each linked function. `--yes` confirms them all, and `--unlink` removes them, which is also how links to a retired rule go.
+
+**On a release branch** (`release/*`, unless the owner chose another pattern), `specpin release check` finds the rules approved after the release was cut that this branch doesn't have. It asks the owner about each one once: backport it, or skip it. The answers come with the next `pull`, and `verify` follows them.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Fine |
+| 1 | It didn't work, and trying again may help: offline, or the server is busy |
+| 2 | The command can't be used like that |
+| 3 | `verify` found drift |
+| 4 | Couldn't check: not logged in, no access, or the server said no |
+
+### What leaves your computer
+
+| Command | What it sends |
+|---|---|
+| `connect` | The names of your remotes, their addresses without any user name, password or token (it prints each one), and the ID of the first commit |
+| `pull` | The repo's ID and the version of the rules you have |
+| `release check` | The repo's ID, the release branch's name, the commit it was cut at and when, and the IDs of the missing rules |
+| `whoami` | The repo's ID |
+
+With each call go your login, SpecPin's version and your operating system. **Code, file names, diffs, links and other branch names are never sent.** Every other command works offline.
 
 ## The agent command
 
@@ -79,7 +153,7 @@ Any CLI that reads a prompt on stdin and prints the reply works. Edit `agent.com
 
 ## Design choices
 
-- **Standard library only.** One small binary, nothing to audit but this code. Files are JSON for now.
+- **Nearly standard library only.** One small binary. The single dependency is `go.yaml.in/yaml/v3`, which reads `specpin.yaml`.
 - **Outside git, tied to git.** See [docs/decisions/0001](docs/decisions/0001-docs-live-outside-the-repo.md).
 - **Bring your own agent.** SpecPin never trains or hosts a model.
 

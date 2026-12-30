@@ -68,6 +68,7 @@
     return {
       changed: "Changed", moved: "Moved", missing: "Missing",
       partial: "Partial", not_implemented: "Not implemented",
+      needs_recheck: "Needs recheck", skipped: "Skipped",
     }[s] || s;
   }
 
@@ -854,6 +855,10 @@
         .catch(function (e) { window.alert("Could not mark fix needed: " + e.message); });
     });
     document.getElementById("pf-plan").addEventListener("click", function () {
+      if (slug === "project-rules") {
+        window.alert("This repo's rules are approved on the dashboard. Change the rule there, then run specpin pull.");
+        return;
+      }
       window.alert(
         "To change the plan, edit the doc and bring the new version in:\n\n" +
         "specpin import <file> --doc " + slug + "\n" +

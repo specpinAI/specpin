@@ -221,6 +221,7 @@ type SymbolRef struct {
 	// set degrades to its prior behavior rather than falsely
 	// reporting new code on its first check after upgrading.
 	SiblingOverridesFingerprint string `json:"sibling_overrides_fingerprint,omitempty"`
+	RuleMark
 }
 
 // LinkItem is one requirement's link: its status, a plain-English
@@ -230,6 +231,9 @@ type LinkItem struct {
 	Status  LinkStatus  `json:"status"`
 	How     string      `json:"how"`
 	Symbols []SymbolRef `json:"symbols"`
+	// RuleMark is used only when Symbols is empty: "nothing does this yet"
+	// was said about one wording of the rule too.
+	RuleMark
 }
 
 func (s *Store) linkSetPath(slug string, k int) string {

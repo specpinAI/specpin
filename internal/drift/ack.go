@@ -148,7 +148,7 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 					newFPs = append(newFPs, ix.ReferenceFingerprint(cur))
 				}
 			}
-			newRef := store.SymbolRef{ID: sr.ID, Role: ref.Role, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, Fingerprint: sym.Fingerprint}
+			newRef := store.SymbolRef{ID: sr.ID, Role: ref.Role, File: sym.File, Lines: [2]int{sym.StartLine, sym.EndLine}, Fingerprint: sym.Fingerprint, RuleMark: ref.RuleMark}
 			if ref.SubStmts != nil {
 				// Carry the sub-range forward (re-resolved against
 				// wherever the symbol is now) and refresh its own
@@ -288,7 +288,7 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 	}
 
 	newItems := append([]store.LinkItem{}, items...)
-	newItems[idx] = store.LinkItem{Req: item.Req, Status: item.Status, How: item.How, Symbols: newSymbols}
+	newItems[idx] = store.LinkItem{Req: item.Req, Status: item.Status, How: item.How, Symbols: newSymbols, RuleMark: item.RuleMark}
 
 	k := len(d.LinkSets) + 1
 	if err := st.SaveLinkItems(slug, k, ls.DocVersion, newItems); err != nil {

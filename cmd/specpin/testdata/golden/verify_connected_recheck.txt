@@ -1,0 +1,14 @@
+Rules v17, pulled just now.
+
+Needs recheck (the rule changed since the link was made):
+  FR-1  v2 -> v3  wallet.ApproveRefund
+  FR-1  v2 -> v3  wallet.PayRefund
+        was: A second person approves a refund.
+        now: Two other people approve a refund.
+        Run specpin recheck FR-1.
+
+Orphaned (the rule was retired, or this repo doesn't get it any more):
+  FR-7  wallet.OldLimit
+        Run specpin recheck FR-7 --unlink.
+
+2 match, 1 to recheck, 1 orphaned.

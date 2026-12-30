@@ -3,6 +3,7 @@ package tag
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -307,4 +308,19 @@ func promptForTest(st *store.Store, slug string) (string, error) {
 	src, _ := st.Source(v.Source)
 	prev, _ := st.Requirements(slug, d.Baseline().N)
 	return Prompt(d.Title, d.Kind, string(src), prev, st.IDsEverUsed(d, v.N)), nil
+}
+
+// The local UI approves through this package too, so the refusal is here and
+// not only in the commands.
+func TestConnectedRepoApprovesOnTheDashboard(t *testing.T) {
+	st := store.At(t.TempDir())
+	if err := os.WriteFile(filepath.Join(st.Root, "specpin.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Approve(st, "doc", "", false, false, time.Now()); !errors.Is(err, store.ErrApprovedOnDashboard) {
+		t.Errorf("approve: %v", err)
+	}
+	if _, err := Accept(st, "doc", "{}", "you", time.Now()); !errors.Is(err, store.ErrApprovedOnDashboard) {
+		t.Errorf("tag: %v", err)
+	}
 }

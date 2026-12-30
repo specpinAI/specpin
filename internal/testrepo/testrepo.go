@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Repo is a temporary git repository.
@@ -34,6 +35,11 @@ func New(t testing.TB) *Repo {
 
 func (r *Repo) git(args ...string) string {
 	r.t.Helper()
+	return r.gitEnv(nil, args...)
+}
+
+func (r *Repo) gitEnv(env []string, args ...string) string {
+	r.t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = r.Dir
 	cmd.Env = append(os.Environ(),
@@ -49,6 +55,7 @@ func (r *Repo) git(args ...string) string {
 		"GIT_CONFIG_GLOBAL="+filepath.Join(r.Dir, "unused-global-gitconfig"),
 		"GIT_CONFIG_SYSTEM="+filepath.Join(r.Dir, "unused-system-gitconfig"),
 	)
+	cmd.Env = append(cmd.Env, env...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
@@ -77,6 +84,30 @@ func (r *Repo) Commit(msg string) string {
 	r.git("add", "-A")
 	r.git("commit", "-q", "-m", msg)
 	return r.git("rev-parse", "HEAD")
+}
+
+// CommitAt is Commit with a fixed time, for tests that compare dates.
+func (r *Repo) CommitAt(msg string, at time.Time) string {
+	r.t.Helper()
+	r.git("add", "-A")
+	d := at.Format(time.RFC3339)
+	r.gitEnv([]string{"GIT_AUTHOR_DATE=" + d, "GIT_COMMITTER_DATE=" + d}, "commit", "-q", "--allow-empty", "-m", msg)
+	return r.git("rev-parse", "HEAD")
+}
+
+// AddRemote adds a remote. Nothing is fetched from it.
+func (r *Repo) AddRemote(name, url string) {
+	r.t.Helper()
+	r.git("remote", "add", name, url)
+}
+
+// Checkout switches to branch, creating it from HEAD when it doesn't exist.
+func (r *Repo) Checkout(branch string) {
+	r.t.Helper()
+	if r.git("branch", "--list", branch) == "" {
+		r.git("branch", branch)
+	}
+	r.git("checkout", "-q", branch)
 }
 
 // Remove git-removes a tracked file.

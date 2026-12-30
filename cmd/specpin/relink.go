@@ -31,6 +31,7 @@ func cmdRelink(args []string, out, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
+	pos = withPulledDoc(pos, 2)
 	if len(pos) != 2 {
 		return usageError("relink takes a doc name and a requirement ID")
 	}
