@@ -16,3 +16,9 @@ From CLI.md step C4 of the step two implementation guide. Read OVERVIEW.md for t
 **Tests (in the reference):** `TestStepTwoCalls` (header, paths, escaping, 426 mapping), `TestExitCodes`, `TestRulesSizeCap`, plus step one's tests unchanged.
 
 **Done when:** the tests pass.
+
+## What was found, and what differs
+
+The client's shape was as the guide assumed. The server's envelope is `{success, message, data, code}`; there is no `error` field to fall back on, so that part of the reference was left out. The redirect refusal added after step one stays.
+
+One thing was added. A 200 answer without `data` is now an error. A public Wi-Fi's login page answers 200 with HTML, and pull would have read it as "nothing changed" and moved `checked_at`. `TestALoginPageIsNotAnAnswer` holds that.
