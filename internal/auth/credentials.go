@@ -9,9 +9,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
+
+	"specpin.dev/specpin/internal/atomicfile"
 )
 
 const (
@@ -79,8 +80,9 @@ func (s *Store) read() (credentialsFile, error) {
 	return f, nil
 }
 
-// write replaces the file through a temp file and a rename, so a crash never
-// leaves half a file. os.CreateTemp makes the file with mode 0600.
+// write replaces the file in one step, readable only by its owner. On Windows
+// the mode only sets the read-only flag; the file is private because %AppData%
+// is only readable by its user (and administrators).
 func (s *Store) write(f credentialsFile) error {
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return err
@@ -89,44 +91,7 @@ func (s *Store) write(f credentialsFile) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(s.Dir, ".credentials-*")
-	if err != nil {
-		return err
-	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	// On Windows, Chmod only sets the read-only flag; the file is private because
-	// %AppData% is only readable by its user (and administrators).
-	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return renameRetry(tmp.Name(), s.Path())
-}
-
-// renameRetry replaces the file. On Windows a rename over a file that another
-// program (often antivirus) has open for a moment fails with "Access is
-// denied", so it tries a few times before giving up. Elsewhere the first try
-// either works or fails for good.
-func renameRetry(from, to string) error {
-	var err error
-	for i := 0; i < 5; i++ {
-		if err = os.Rename(from, to); err == nil || runtime.GOOS != "windows" {
-			break
-		}
-		time.Sleep(time.Duration(i+1) * 20 * time.Millisecond)
-	}
-	if err != nil {
-		os.Remove(from)
-	}
-	return err
+	return atomicfile.Write(s.Path(), append(data, '\n'), 0o600)
 }
 
 // Load returns the saved login for server, or nil when there is none.

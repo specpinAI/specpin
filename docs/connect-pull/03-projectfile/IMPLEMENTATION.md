@@ -27,3 +27,12 @@ Read with `go.yaml.in/yaml/v3` (decided Dec 30: a library, not a hand-rolled par
 **Tests:** `TestProjectFileRoundTrip` (write then read gives the same values; `github_repo_id` left out for repos outside GitHub), `TestUnknownKeyWarns`, `TestBadFiles` (version 2, missing version, bad IDs, broken YAML, a list, empty), `TestNotConnected`.
 
 **Done when:** the tests pass.
+
+## What was found, and what differs
+
+| The guide assumed | What was found, or done |
+|---|---|
+| Write through a temp file in the package itself; ⚠ reuse `renameRetry` on Windows | Three places now need the same write (the login, `.specpin/` and specpin.yaml), so it moved to `internal/atomicfile`, with the Windows retry. `internal/auth` and `internal/store` use it too, so `.specpin/` files gain the retry |
+| Broken YAML names the line and says `connect --force` | The library puts the line in its message ("line 3: did not find ..."). The reference repeated that text without a next step; the message now gives both |
+
+`FuzzParse` was added, because the file is committed and anyone who can push can change it (CLAUDE.md asks for a fuzz test for every parser of untrusted text).

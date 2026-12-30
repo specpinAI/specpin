@@ -24,7 +24,7 @@ If a task turns out to be wrong or impossible as written, say so and propose a c
 - **Never write outside `.specpin/`**, except `.git/info/exclude` (init), the pre-push hook (hook install), `os.UserConfigDir()/specpin/` (login, logout), and `specpin.yaml` at the repo root (written by `connect` only, never edited afterwards). Never change another tracked file in the user's repo.
 - **Only server commands touch the network.** `login`, `logout`, `whoami`, `connect`, `pull` and `release check` use `internal/api`. Code, file names and diffs are never sent, and the only branch name that is sent is the release branch `release check` asks about. Every other command works offline and never asks for a login.
 - **Secrets.** Never print, log or put in an error a token or a device code. The token lives only in the credentials file (mode 0600) or in `SPECPIN_TOKEN`.
-- **Atomic writes.** Use the temp-file-and-rename helper in `internal/store`. History files (versions, link sets, decisions) are append-only: write a new version, never edit an old one.
+- **Atomic writes.** Use `internal/atomicfile`. History files (versions, link sets, decisions) are append-only: write a new version, never edit an old one.
 - **Deterministic output.** Sort everything that is written to disk or printed. Two runs on the same input give byte-identical results.
 - **No panics on bad input.** Return errors. Fuzz every parser of untrusted text.
 - **Plain English for people.** Messages say what happened and what to do next, with the exact command. No stack traces, no internal names, no "error occurred".
@@ -49,6 +49,8 @@ internal/drift/       verify, explanations, ack                (M3)
 internal/ui/          local web UI and JSON API                (M4)
 internal/agent/       runs the user's agent CLI
 internal/gitx/        the git calls
+internal/atomicfile/  replacing a file in one step
+internal/projectfile/ specpin.yaml
 docs/plan/v0.1.md     the plan
 docs/decisions/       one file per decision that would be hard to change later
 docs/formats.md       every file format and JSON shape            (from L1)
