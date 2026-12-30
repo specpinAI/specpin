@@ -1,0 +1,6 @@
+release/1.2 was cut on <date> (merge-base <sha>).
+3 rules approved since then are missing on this branch:
+  FR-9   Login locks after 5 failed tries         already answered: skip
+  FR-20  Refund needs a reason code               asked the owner now
+  FR-21  Wallet top-up limit is 50,000            waiting on the owner
+Run specpin pull later to get the answers.

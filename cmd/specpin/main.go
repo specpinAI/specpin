@@ -61,6 +61,7 @@ Usage:
   specpin whoami                          show who is logged in
   specpin connect [--remote name] [--force] [--json]  tie this repo to its SpecPin project, and write specpin.yaml
   specpin pull [--dry-run] [--json]       get the project's approved rules for this repo
+  specpin release check [--json]          on a release branch: ask the owner about newer rules it doesn't have
   specpin recheck <ID> [--yes|--unlink]   after a rule changed: confirm its links still match, or remove them
   specpin version
 `
@@ -151,6 +152,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdConnect(rest, out, errOut)
 	case "pull":
 		return cmdPull(rest, out, errOut)
+	case "release":
+		return cmdRelease(rest, out)
 	case "recheck":
 		return cmdRecheck(rest, os.Stdin, out)
 	case "version", "--version":

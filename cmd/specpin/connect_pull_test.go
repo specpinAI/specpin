@@ -46,6 +46,7 @@ type repoServer struct {
 	releases []wire.ReleaseAnswers
 	gotSince string
 	gotKeys  []string
+	cutAt    time.Time
 	sawCreds bool
 	sent     map[string]bool // remotes in the last resolve
 }
@@ -111,7 +112,11 @@ func (f *repoServer) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/missing"):
 		var req wire.ReleaseMissingRequest
 		_ = json.Unmarshal(body, &req)
-		f.gotKeys = req.RuleKeys
+		if f.status != 0 {
+			writeJSON(w, f.status, map[string]any{"success": false, "code": f.code, "message": "no"})
+			return
+		}
+		f.gotKeys, f.cutAt = req.RuleKeys, req.CutAt
 		var as []wire.RuleDecision
 		for _, k := range req.RuleKeys {
 			d := wire.DecisionPending

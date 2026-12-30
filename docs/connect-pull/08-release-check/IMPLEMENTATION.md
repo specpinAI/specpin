@@ -31,3 +31,14 @@ Only rule keys and the cut commit leave the machine, never code or file names. T
 **Tests:** `TestReleaseCheck` in the reference (on main: exit 2; on `release/1.2`: only newer, unlinked rules are sent; the output names asked, waiting and answered rules). In the repo add `TestReleaseCheckUsesVerify` (a newer rule that is linked but failing is sent too) and `TestReleaseCheckNothingMissing`.
 
 **Done when:** the tests pass.
+
+## What was found, and what differs
+
+| The guide assumed | What was found, or done |
+|---|---|
+| ⚠ `missingOnBranch` counts "no current link" as missing; use verify's checker | It runs `drift.Verify` and counts every state except match, moved, needs recheck and not applicable. A link whose code isn't on the branch counts, which matters most here: links aren't per branch, so on an old branch the code is what's missing (`TestReleaseCheckUsesVerify`) |
+| A rule that needs recheck | Not missing: code is linked to it. Only a person can say whether it still matches |
+| The date reads "Nov 20" | "20 Nov 2026", like every other date in this CLI |
+| No default branch, or no merge-base | The message says what to run. A shallow clone, which CI usually has, gets its own: `git fetch --unshallow` |
+
+The release branch's name is part of the address the CLI asks, so it does leave the laptop. CLAUDE.md and the README say so.
