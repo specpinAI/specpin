@@ -29,6 +29,7 @@ type fakeServer struct {
 	meStatus int
 	verify   string // overrides the verification link when set
 	sawCode  string
+	sawName  string // client_name of the last login
 }
 
 func newFake(t *testing.T, replies ...string) *fakeServer {
@@ -54,6 +55,11 @@ func (f *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method + " " + r.URL.Path {
 	case "POST /auth/cli/device":
+		var body struct {
+			ClientName string `json:"client_name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.sawName = body.ClientName
 		link := f.srv.URL + "/cli/activate"
 		complete := link + "?code=ABCD-EFGH"
 		if f.verify != "" {
@@ -306,6 +312,73 @@ func TestLoginReplacesEndedLoginWithoutForce(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "has ended") {
 		t.Errorf("output lacks the reason:\n%s", out.String())
+	}
+}
+
+func TestLoginNoBrowserFlag(t *testing.T) {
+	newFake(t, "ok")
+	_, _, opened := setup(t) // not headless: a laptop
+	out := mustRun(t, "login", "--no-browser")
+	if len(*opened) != 0 || !strings.Contains(out, "/cli/activate?code=ABCD-EFGH") || strings.Contains(out, "Opened your browser") {
+		t.Fatalf("opened %v\n%s", *opened, out)
+	}
+}
+
+func TestLoginSendsDeviceName(t *testing.T) {
+	f := newFake(t, "ok", "ok")
+	setup(t)
+	mustRun(t, "login")
+	if f.sawName != "aashu-mbp" {
+		t.Errorf("by default: sent %q, want the hostname", f.sawName)
+	}
+	mustRun(t, "login", "--force", "--name", "build server")
+	if f.sawName != "build server" {
+		t.Errorf("with --name: sent %q", f.sawName)
+	}
+}
+
+func TestLoginWithSavedLoginOfflineStops(t *testing.T) {
+	f := newFake(t, "ok")
+	st, _, opened := setup(t)
+	if err := st.Save(f.srv.URL, auth.Login{Token: "spn_old", UserEmail: "aashu@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.Close() // offline
+	var out bytes.Buffer
+	if err := run([]string{"login"}, &out, &out); err == nil || !strings.Contains(err.Error(), "can't reach") {
+		t.Fatalf("got %v", err)
+	}
+	if l, err := st.Load(f.srv.URL); err != nil || l == nil || l.Token != "spn_old" {
+		t.Errorf("the saved login is gone: %+v %v", l, err)
+	}
+	if len(*opened) != 0 || out.Len() != 0 {
+		t.Errorf("opened %v, printed %q", *opened, out.String())
+	}
+}
+
+func TestLogoutLeavesEnvToken(t *testing.T) {
+	f := newFake(t)
+	st, _, _ := setup(t)
+	t.Setenv(auth.EnvToken, "spn_ci")
+
+	// Nothing saved: there is nothing to end.
+	out := mustRun(t, "logout")
+	if len(f.revoked) != 0 || !strings.Contains(out, "SPECPIN_TOKEN is set") {
+		t.Fatalf("revoked %d\n%s", len(f.revoked), out)
+	}
+
+	if err := st.Save(f.srv.URL, auth.Login{Token: "spn_a"}); err != nil {
+		t.Fatal(err)
+	}
+	out = mustRun(t, "logout")
+	if len(f.revoked) != 1 || f.revoked[0] != "Bearer spn_a" {
+		t.Errorf("revoked %v, want only the saved login", f.revoked)
+	}
+	if !strings.Contains(out, "SPECPIN_TOKEN is set") || strings.Contains(out, "spn_") {
+		t.Errorf("got\n%s", out)
+	}
+	if l, _ := st.Load(f.srv.URL); l != nil {
+		t.Error("the saved login is still there")
 	}
 }
 
