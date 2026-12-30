@@ -73,6 +73,9 @@ type Version struct {
 	ApprovedBy     string     `json:"approved_by,omitempty"`
 	BaselineCommit string     `json:"baseline_commit,omitempty"`
 	Dirty          bool       `json:"dirty,omitempty"` // approved with uncommitted changes
+	// RulesVersion is the project's rules version this was pulled at. 0 for
+	// a doc imported here.
+	RulesVersion int64 `json:"rules_version,omitempty"`
 }
 
 type Doc struct {
@@ -83,6 +86,9 @@ type Doc struct {
 	Parent   string        `json:"parent,omitempty"` // another doc's slug, for the future doc map
 	Versions []Version     `json:"versions"`
 	LinkSets []LinkSetMeta `json:"linksets,omitempty"`
+	// Repo is the ID of the repo these rules were pulled for. Only the
+	// PulledDoc has one.
+	Repo string `json:"repo,omitempty"`
 }
 
 // LatestLinkSet returns the newest link set, or nil.
@@ -138,6 +144,11 @@ type Requirement struct {
 	Text    string `json:"text"`
 	Quote   string `json:"quote"`
 	Section string `json:"section,omitempty"`
+	// Module, RuleVersion and TextHash are set on a pulled rule only. An
+	// empty Module there means the rule is project-wide.
+	Module      string `json:"module,omitempty"`
+	RuleVersion int    `json:"rule_version,omitempty"`
+	TextHash    string `json:"text_hash,omitempty"`
 }
 
 type Store struct {
@@ -178,6 +189,9 @@ func Open(dir string) (*Store, error) {
 		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
 			return &Store{Root: dir, Dir: p}, nil
 		}
+		if isConnected(dir) {
+			return nil, ErrNoRules
+		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
 			return nil, ErrNoStore
@@ -189,6 +203,9 @@ func Open(dir string) (*Store, error) {
 func (s *Store) Config() (Config, error) {
 	var c Config
 	err := readJSON(filepath.Join(s.Dir, "config.json"), &c)
+	if errors.Is(err, os.ErrNotExist) {
+		return c, errors.New("no agent is set up here yet; run `specpin init` first")
+	}
 	return c, err
 }
 
@@ -257,15 +274,24 @@ func (s *Store) SaveDoc(d *Doc) error {
 	return writeJSON(filepath.Join(s.docDir(d.Slug), "doc.json"), d)
 }
 
-// Docs lists every doc, sorted by slug.
+// Docs lists the docs in use, sorted by slug: the pulled rules in a connected
+// repo, and the imported docs in any other.
 func (s *Store) Docs() ([]*Doc, error) {
+	connected := s.Connected()
+	return s.docs(func(slug string) bool { return (slug == PulledDoc) == connected })
+}
+
+func (s *Store) docs(want func(slug string) bool) ([]*Doc, error) {
 	entries, err := os.ReadDir(filepath.Join(s.Dir, "docs"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil // pull makes .specpin/ without one until there are rules
+	}
 	if err != nil {
 		return nil, err
 	}
 	var out []*Doc
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !e.IsDir() || !want(e.Name()) {
 			continue
 		}
 		d, err := s.Doc(e.Name())
@@ -363,6 +389,12 @@ func prepareText(data []byte) ([]byte, error) {
 func (s *Store) Import(data []byte, slug, title, kind, origin string, now time.Time) (*ImportResult, error) {
 	if !slugRe.MatchString(slug) {
 		return nil, fmt.Errorf("%q is not a valid doc name: use lower-case letters, digits and dashes", slug)
+	}
+	if s.Connected() {
+		return nil, ErrApprovedOnDashboard
+	}
+	if slug == PulledDoc {
+		return nil, fmt.Errorf("%q is the name of the rules a connected repo pulls. Pick another with --doc", slug)
 	}
 	data, err := prepareText(data)
 	if err != nil {

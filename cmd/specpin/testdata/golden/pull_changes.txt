@@ -1,0 +1,6 @@
+Rules v15 -> v17.
+  new      FR-20  Refund needs a reason code
+  changed  FR-3   Login locks after 5 failed attempts
+  retired  FR-7
+2 rules saved.
+2 of your links point at changed or retired rules. Run specpin verify.

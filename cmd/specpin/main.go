@@ -20,6 +20,7 @@ import (
 	"specpin.dev/specpin/internal/agent"
 	"specpin.dev/specpin/internal/gitx"
 	"specpin.dev/specpin/internal/link"
+	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/tag"
 )
@@ -59,6 +60,7 @@ Usage:
   specpin logout                          end that login
   specpin whoami                          show who is logged in
   specpin connect [--remote name] [--force] [--json]  tie this repo to its SpecPin project, and write specpin.yaml
+  specpin pull [--dry-run] [--json]       get the project's approved rules for this repo
   specpin version
 `
 
@@ -146,6 +148,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdWhoami(rest, out)
 	case "connect":
 		return cmdConnect(rest, out, errOut)
+	case "pull":
+		return cmdPull(rest, out, errOut)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil
@@ -211,12 +215,23 @@ func cmdInit(args []string, out io.Writer) error {
 	return nil
 }
 
+// open finds the store. In a connected repo it also makes sure there are
+// pulled rules to work from. It never asks the server.
 func open() (*store.Store, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return nil, err
 	}
-	return store.Open(cwd)
+	st, err := store.Open(cwd)
+	if err != nil {
+		return nil, err
+	}
+	if st.Connected() {
+		if _, err := remote.Current(st); err != nil {
+			return nil, err
+		}
+	}
+	return st, nil
 }
 
 func cmdImport(args []string, out io.Writer) error {

@@ -70,3 +70,17 @@ The reference reads and writes links through a `linkStore` interface with a no-o
 **Tests (in the reference):** `TestSaveLoadAndNoCopy`, `TestPullReplacesAtomically` (a fake crash between write and rename leaves the old file and no temp files), `TestDamagedCopySaysPull`, `TestPullDiff` (and key order FR-3 < FR-8 < FR-20), `TestPullMarksNeedsRecheck`, `TestPullMarksOrphaned`, `TestFirstPullComparesTextHash`, `TestCarryPrevious`, `TestStale`, `TestPullFirstThenDiffThenUnchanged` (golden output for the diff; `since` is 0 then 15), `TestPullUnchanged` (on "already current" only `checked_at` moves), `TestPullDryRunWritesNothing`, `TestPullJSON`, `TestPullRemovedKeepsFiles`, `TestPullNeverAMember`, `TestPullErrorsTable`, `TestPullOffline`, `TestPullNotConnected`, `TestPullWarnsWhenNoRemoteMatches`, `TestPullUntaggedNotice`.
 
 **Done when:** the tests pass and `specpin pull` in a connected clone against a local backend saves the rules.
+
+## What was found, and what differs
+
+| The guide assumed | What was found, or done |
+|---|---|
+| Links can be read and written per link, through a `linkStore` interface | Links are kept in link sets, one per doc, and a doc is what every command works on. Pull therefore also writes the rules as a doc, `project-rules`. See `docs/decisions/0005`. `remote.LoadLinks` and `Links.Save` replace the interface; there is one real store, so no interface is needed |
+| Marking edits links in place | Link sets are append-only here (CLAUDE.md), so a pull that changes a link's state adds a new approved set. A proposal still waiting for approval stays the latest one (`TestPullKeepsAProposalWaiting`) |
+| A link needs recheck when the rule's version is above the link's | Also when the text hash differs. After `connect --force` to another project, two different rules can both be FR-3 version 1 (`TestPullAfterTheRepoChanged`) |
+| Links made before the repo was connected are matched by key | Local IDs are unique only within a doc, so a link is taken over when the text is the same, or when exactly one local doc uses the ID. Links to rules the project doesn't have stay local; they aren't called "retired" |
+| Warnings are printed with the rest | To stderr, so `--json` stays valid JSON |
+| "plus 1 contract rules" | "plus 1 contract rule"; nothing when there are none |
+| ⚠ `renameRetry` on Windows | `internal/atomicfile` does it for rules.json too |
+
+An answer that says "unchanged" about another version than the one asked for is an error, not "already current".

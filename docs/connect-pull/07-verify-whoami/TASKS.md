@@ -2,7 +2,7 @@
 
 Tick each when its code and tests are in. Step C7 in CLI.md.
 
-- [ ] C7.1 Link store adapter: rule_version, rule_text_hash and state stored with each link, other fields kept; plug it in instead of noLinks
+- [x] C7.1 Link store adapter: rule_version, rule_text_hash and state stored with each link, other fields kept; plug it in instead of noLinks
 - [ ] C7.2 A link made in a connected repo is stamped with the rule's version and hash
 - [ ] C7.3 verify in a connected repo: no copy says run pull (exit 1); first line shows the rules' version and age; stale warning after 7 days, never blocking
 - [ ] C7.4 verify checks links against the pulled rules by key, grouped by module

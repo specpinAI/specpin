@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,9 +14,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"specpin.dev/specpin/internal/auth"
 	"specpin.dev/specpin/internal/projectfile"
+	"specpin.dev/specpin/internal/remote"
+	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/testrepo"
 	"specpin.dev/specpin/wire"
 )
@@ -31,6 +36,7 @@ type repoServer struct {
 	srv      *httptest.Server
 	mu       sync.Mutex
 	hits     []string
+	repo     string // the repo /rules answers for
 	resolve  wire.ResolveResponse
 	status   int    // forced status for /rules
 	code     string // forced code for /rules
@@ -45,7 +51,7 @@ type repoServer struct {
 }
 
 func newRepoServer(t *testing.T) *repoServer {
-	f := &repoServer{t: t, version: 15, filter: wire.Filter{Mode: wire.FilterStrict, Modules: []string{"Wallet"}, Role: "backend", ContractRules: 1}}
+	f := &repoServer{t: t, repo: repoID, version: 15, filter: wire.Filter{Mode: wire.FilterStrict, Modules: []string{"Wallet"}, Role: "backend", ContractRules: 1}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
 	t.Setenv(auth.EnvServer, f.srv.URL)
@@ -66,7 +72,7 @@ func (f *repoServer) handle(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("%s %s without X-Specpin-Wire", r.Method, r.URL.Path)
 	}
 	f.hits = append(f.hits, r.Method+" "+r.URL.EscapedPath())
-	repo := wire.RepoRef{ID: repoID, DisplayName: "specpinAI/SpecpinBackend", Host: "github.com", DefaultBranch: "main", ReleasePattern: "release/*"}
+	repo := wire.RepoRef{ID: f.repo, DisplayName: "specpinAI/SpecpinBackend", Host: "github.com", DefaultBranch: "main", ReleasePattern: "release/*"}
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/api/v1/me":
 		ok(w, map[string]any{"id": "u1", "email": "rahul@acme.in", "name": "Rahul"})
@@ -316,5 +322,326 @@ func TestConnectBrokenFile(t *testing.T) {
 	}
 	if pf, _, err := projectfile.Read(repo.Dir); err != nil || pf.Repo != repoID {
 		t.Fatalf("%+v %v", pf, err)
+	}
+}
+
+// --- pull ---
+
+// hashOf is the server's hash of a rule's text.
+func hashOf(text string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text)))
+}
+
+func r(key string, v int, text string) wire.Rule {
+	return wire.Rule{ID: key, Key: key, Version: v, Kind: wire.KindFunctional, Text: text, TextHash: hashOf(text), Module: "Wallet", Roles: []string{"backend"}}
+}
+
+func connected(t *testing.T) *testrepo.Repo {
+	t.Helper()
+	repo := inRepo(t, "origin", "https://github.com/specpinAI/SpecpinBackend")
+	_ = projectfile.Write(repo.Dir, projectfile.File{Project: projID, ProjectName: "Wallet", Repo: repoID})
+	return repo
+}
+
+// localLink links rule key's local requirement (text) to symbol, the way a
+// repo did before it was connected.
+func localLink(t *testing.T, st *store.Store, slug, key, text, symbol string) {
+	t.Helper()
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	d, err := st.Doc(slug)
+	if errors.Is(err, store.ErrNoDoc) {
+		d = &store.Doc{Slug: slug, Title: slug, Versions: []store.Version{{N: 1, Status: store.Approved, ApprovedAt: &at}}}
+		err = nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reqs []store.Requirement
+	var items []store.LinkItem
+	if len(d.LinkSets) > 0 {
+		reqs, _ = st.Requirements(slug, 1)
+		items, _ = st.LinkItems(slug, d.LatestLinkSet().K)
+	}
+	reqs = append(reqs, store.Requirement{ID: key, Kind: "functional", Text: text})
+	items = append(items, store.LinkItem{Req: key, Status: store.Implemented, How: "It does.", Symbols: []store.SymbolRef{{ID: symbol, Role: store.Implements}}})
+	if err := st.SaveRequirements(slug, 1, reqs, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddApprovedLinks(d, items, store.LinkSetMeta{DocVersion: 1, CreatedAt: at, ApprovedAt: &at}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pulledLinks reads the links to the pulled rules as they are stored.
+func pulledLinks(t *testing.T, st *store.Store) []remote.Link {
+	t.Helper()
+	cp, err := remote.Load(st.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := remote.LoadLinks(st, cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l.All
+}
+
+func TestPullFirstThenDiffThenUnchanged(t *testing.T) {
+	f := newRepoServer(t)
+	repo := connected(t)
+	st := store.At(repo.Dir)
+	localLink(t, st, "wallet", "FR-3", "Login locks after 10 failed attempts", "x/wallet.ApproveRefund")
+	localLink(t, st, "wallet", "FR-7", "x", "x/wallet.OldThing")
+	localLink(t, st, "wallet", "FR-99", "Not in the project", "x/wallet.Local")
+	f.rules = []wire.Rule{r("FR-3", 1, "Login locks after 10 failed attempts"), r("FR-7", 1, "x")}
+
+	checkGolden(t, "pull_first", mustRun(t, "pull"))
+	if f.gotSince != "0" {
+		t.Fatalf("first pull sends since=0, got %q", f.gotSince)
+	}
+	ls := pulledLinks(t, st)
+	if len(ls) != 2 || ls[0].State != store.LinkCurrent || ls[0].RuleVersion != 1 {
+		t.Fatalf("same text on first pull stays current, and a rule the project doesn't have isn't taken over: %+v", ls)
+	}
+
+	f.version = 17
+	f.rules = []wire.Rule{r("FR-3", 2, "Login locks after 5 failed attempts"), r("FR-20", 1, "Refund needs a reason code")}
+	checkGolden(t, "pull_changes", mustRun(t, "pull"))
+	ls = pulledLinks(t, st)
+	if f.gotSince != "15" || ls[0].State != store.LinkNeedsRecheck || ls[1].State != store.LinkOrphaned {
+		t.Fatalf("since=%s links=%+v", f.gotSince, ls)
+	}
+	before, _ := remote.Load(repo.Dir)
+	if was, ok := before.PreviousText("FR-3", 1); !ok || was != "Login locks after 10 failed attempts" {
+		t.Fatalf("the old wording is kept while a link needs it: %+v", before.Previous)
+	}
+	d, err := st.Doc(store.PulledDoc)
+	if err != nil || len(d.Versions) != 2 || d.Baseline().RulesVersion != 17 || len(d.LinkSets) != 2 {
+		t.Fatalf("%+v %v", d, err)
+	}
+	if local, _ := st.LocalDocs(); len(local) != 1 {
+		t.Fatalf("local docs stay: %+v", local)
+	}
+
+	now = func() time.Time { return time.Now().Add(time.Hour) }
+	defer func() { now = time.Now }()
+	if out := mustRun(t, "pull"); out != "Rules v17, already current.\n" {
+		t.Fatalf("unchanged: %q", out)
+	}
+	after, _ := remote.Load(repo.Dir)
+	if !after.CheckedAt.After(before.CheckedAt) || !after.PulledAt.Equal(before.PulledAt) || after.Version != 17 {
+		t.Fatalf("only checked_at moves: before %+v after %+v", before, after)
+	}
+}
+
+// Two docs can both have an FR-3. Only the one with the same words is meant.
+func TestPullTakesOverOnlyTheRightLocalLink(t *testing.T) {
+	f := newRepoServer(t)
+	repo := connected(t)
+	st := store.At(repo.Dir)
+	localLink(t, st, "a", "FR-3", "Something else", "x/a.Wrong")
+	localLink(t, st, "b", "FR-3", "Login locks after 5 failed attempts", "x/b.Right")
+	localLink(t, st, "a", "FR-4", "One thing", "x/a.One")
+	localLink(t, st, "b", "FR-4", "Another thing", "x/b.Another")
+	f.rules = []wire.Rule{r("FR-3", 4, "Login locks after 5 failed attempts"), r("FR-4", 1, "A third thing")}
+	mustRun(t, "pull")
+	if ls := pulledLinks(t, st); len(ls) != 1 || ls[0].Symbol != "x/b.Right" || ls[0].RuleVersion != 4 || ls[0].State != store.LinkCurrent {
+		t.Fatalf("got %+v", ls)
+	}
+}
+
+// Marking links after a pull must not swallow a proposal that still waits.
+func TestPullKeepsAProposalWaiting(t *testing.T) {
+	f := newRepoServer(t)
+	repo := connected(t)
+	st := store.At(repo.Dir)
+	localLink(t, st, "wallet", "FR-3", "a", "x/wallet.A")
+	f.rules = []wire.Rule{r("FR-3", 1, "a")}
+	mustRun(t, "pull")
+	d, _ := st.Doc(store.PulledDoc)
+	d.LinkSets = append(d.LinkSets, store.LinkSetMeta{K: 2, DocVersion: 1, Status: store.LinkProposed})
+	if err := st.SaveLinkItems(d.Slug, 2, 1, []store.LinkItem{{Req: "FR-3", Status: store.NotImplemented, How: "Waiting."}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveDoc(d); err != nil {
+		t.Fatal(err)
+	}
+	f.version, f.rules = 16, []wire.Rule{r("FR-3", 2, "b")}
+	mustRun(t, "pull")
+	d, _ = st.Doc(store.PulledDoc)
+	last := d.LatestLinkSet()
+	items, _ := st.LinkItems(d.Slug, last.K)
+	if last.K != 3 || last.Status != store.LinkProposed || items[0].How != "Waiting." || d.ApprovedLinkSet().K != 2 {
+		t.Fatalf("%+v %+v", d.LinkSets, items)
+	}
+}
+
+// specpin.yaml was replaced: the other project's FR-3 is another rule, even
+// when both are at version 1.
+func TestPullAfterTheRepoChanged(t *testing.T) {
+	f := newRepoServer(t)
+	repo := connected(t)
+	st := store.At(repo.Dir)
+	localLink(t, st, "wallet", "FR-3", "a", "x/wallet.A")
+	f.rules = []wire.Rule{r("FR-3", 1, "a")}
+	mustRun(t, "pull")
+	_ = projectfile.Write(repo.Dir, projectfile.File{Project: projID, ProjectName: "Shop", Repo: repo2})
+	if err := run([]string{"docs"}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "names another repo. Run specpin pull") {
+		t.Fatalf("the old project's rules must not be used: %v", err)
+	}
+	f.repo, f.version, f.rules = repo2, 3, []wire.Rule{r("FR-3", 1, "something else")}
+	out := mustRun(t, "pull")
+	if f.gotSince != "0" || !strings.Contains(out, "Rules v3 (new copy)") {
+		t.Fatalf("since=%s\n%s", f.gotSince, out)
+	}
+	if ls := pulledLinks(t, st); len(ls) != 1 || ls[0].State != store.LinkNeedsRecheck {
+		t.Fatalf("got %+v", ls)
+	}
+}
+
+func TestPullDryRunWritesNothing(t *testing.T) {
+	f := newRepoServer(t)
+	repo := connected(t)
+	f.rules = []wire.Rule{r("FR-3", 1, "a")}
+	var out bytes.Buffer
+	if err := cmdPull([]string{"--dry-run"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.Load(repo.Dir); !errors.Is(err, store.ErrNoRules) || !strings.Contains(out.String(), "dry run") {
+		t.Fatalf("dry run wrote a copy or didn't say so: %v\n%s", err, out.String())
+	}
+}
+
+func TestPullJSON(t *testing.T) {
+	f := newRepoServer(t)
+	connected(t)
+	f.rules = []wire.Rule{r("FR-3", 1, "a")}
+	var out bytes.Buffer
+	if err := cmdPull([]string{"--json"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	var res pullResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil || res.Version != 15 || len(res.New) != 1 || res.Saved != 1 {
+		t.Fatalf("json: %v %s", err, out.String())
+	}
+}
+
+func TestPullRemovedKeepsFiles(t *testing.T) {
+	f := newRepoServer(t)
+	repo := connected(t)
+	f.rules = []wire.Rule{r("FR-3", 1, "a")}
+	if err := cmdPull(nil, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	f.status, f.code, f.version = 403, "not_a_member", 16
+	err := cmdPull(nil, io.Discard, io.Discard)
+	if exitCode(err) != 4 || err.Error() != "You're no longer a member of Wallet. Ask its owner if this is a mistake." {
+		t.Fatalf("got %v", err)
+	}
+	if c, err := remote.Load(repo.Dir); err != nil || c.Version != 15 {
+		t.Fatalf("decided Dec 30: nothing is deleted: %+v %v", c, err)
+	}
+}
+
+func TestPullNeverAMember(t *testing.T) {
+	f := newRepoServer(t)
+	connected(t)
+	f.status, f.code = 403, "not_a_member"
+	err := cmdPull(nil, io.Discard, io.Discard)
+	if exitCode(err) != 4 || !strings.Contains(err.Error(), "Ask its owner to add rahul@acme.in") {
+		t.Fatalf("teammate before being added: %v", err)
+	}
+}
+
+func TestPullErrorsTable(t *testing.T) {
+	cases := []struct {
+		status int
+		code   string
+		want   string
+		exit   int
+	}{
+		{404, "repo_not_connected", "This repo was removed from Wallet on the dashboard. Ask the owner, or delete specpin.yaml.", 4},
+		{404, "project_not_found", "The project in specpin.yaml no longer exists.", 4},
+		{401, "unauthorized", "Your login has ended. Run specpin login.", 4},
+		{426, "upgrade_required", "too old for the server", 4},
+		{429, "rate_limited", "Too many requests. Try again in a minute.", 1},
+		{502, "", "had a problem. Try again in a minute.", 1},
+	}
+	for _, c := range cases {
+		f := newRepoServer(t)
+		connected(t)
+		f.status, f.code = c.status, c.code
+		err := cmdPull(nil, io.Discard, io.Discard)
+		if exitCode(err) != c.exit || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%d %s: exit %d %v", c.status, c.code, exitCode(err), err)
+		}
+	}
+}
+
+func TestPullOffline(t *testing.T) {
+	f := newRepoServer(t)
+	connected(t)
+	f.rules = []wire.Rule{r("FR-3", 1, "a")}
+	_ = cmdPull(nil, io.Discard, io.Discard)
+	f.srv.Close()
+	now = func() time.Time { return time.Now().Add(49 * time.Hour) }
+	defer func() { now = time.Now }()
+	err := cmdPull(nil, io.Discard, io.Discard)
+	if exitCode(err) != 1 || !strings.Contains(err.Error(), "Your rules are v15 from 2 days ago; verify will use them.") {
+		t.Fatalf("offline: %v", err)
+	}
+}
+
+func TestPullNotConnected(t *testing.T) {
+	newRepoServer(t)
+	inRepo(t, "origin", "https://github.com/acme/x")
+	if err := cmdPull(nil, io.Discard, io.Discard); exitCode(err) != 1 || !strings.Contains(err.Error(), "Run specpin connect") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestPullWarnsWhenNoRemoteMatches(t *testing.T) {
+	f := newRepoServer(t)
+	repo := inRepo(t, "origin", "https://github.com/someone/copy")
+	_ = projectfile.Write(repo.Dir, projectfile.File{Project: projID, Repo: repoID})
+	f.rules = []wire.Rule{r("FR-3", 1, "a")}
+	var out bytes.Buffer
+	if err := cmdPull(nil, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "specpin.yaml points to specpinAI/SpecpinBackend but no remote here does") {
+		t.Fatalf("no warning:\n%s", out.String())
+	}
+}
+
+func TestPullUntaggedNotice(t *testing.T) {
+	f := newRepoServer(t)
+	connected(t)
+	f.filter = wire.Filter{Mode: wire.FilterStrict, Untagged: true, Role: "backend"}
+	f.rules = []wire.Rule{r("FR-3", 1, "a")}
+	var out bytes.Buffer
+	_ = cmdPull(nil, &out, &out)
+	if !strings.Contains(out.String(), "isn't tied to modules yet") || !strings.Contains(out.String(), "all modules as backend") {
+		t.Fatalf("untagged:\n%s", out.String())
+	}
+}
+
+func TestPullUnchanged(t *testing.T) {
+	f := newRepoServer(t)
+	repo := connected(t)
+	f.rules = []wire.Rule{r("FR-3", 1, "a")}
+	if err := cmdPull(nil, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := remote.Load(repo.Dir)
+	now = func() time.Time { return time.Now().Add(time.Hour) }
+	defer func() { now = time.Now }()
+	var out bytes.Buffer
+	if err := cmdPull(nil, &out, &out); err != nil || out.String() != "Rules v15, already current.\n" {
+		t.Fatalf("%v %q", err, out.String())
+	}
+	after, _ := remote.Load(repo.Dir)
+	if f.gotSince != "15" || !after.CheckedAt.After(before.CheckedAt) || !after.PulledAt.Equal(before.PulledAt) || len(after.Rules) != 1 {
+		t.Fatalf("only checked_at moves: since=%s before=%+v after=%+v", f.gotSince, before, after)
 	}
 }
