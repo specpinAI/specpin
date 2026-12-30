@@ -1,0 +1,23 @@
+# connect-pull: parent task list (specpin-cli)
+
+Step two of specpin: connect and pull. Built from the approved design "specpin connect and pull: design (step two)" and the implementation guide (OVERVIEW.md and CLI.md). Tick a submodule only when every task in its own TASKS.md is ticked.
+
+## Submodules
+
+- [ ] `01-wire/` (C1): 0 of 6 tasks, see `01-wire/TASKS.md`
+- [ ] `02-gitx/` (C2): 0 of 7 tasks, see `02-gitx/TASKS.md`
+- [ ] `03-projectfile/` (C3): 0 of 4 tasks, see `03-projectfile/TASKS.md`
+- [ ] `04-api/` (C4): 0 of 4 tasks, see `04-api/TASKS.md`
+- [ ] `05-connect/` (C5): 0 of 6 tasks, see `05-connect/TASKS.md`
+- [ ] `06-pull/` (C6): 0 of 8 tasks, see `06-pull/TASKS.md`
+- [ ] `07-verify-whoami/` (C7): 0 of 11 tasks, see `07-verify-whoami/TASKS.md`
+- [ ] `08-release-check/` (C8): 0 of 5 tasks, see `08-release-check/TASKS.md`
+- [ ] `09-docs/` (C9): 1 of 5 tasks, see `09-docs/TASKS.md`
+
+## Before calling step two done
+
+- [ ] P1. Every submodule's TASKS.md is done (09-docs's first task done first)
+- [ ] P2. gofmt -l . prints nothing, go vet ./... clean, go test -race ./... green on Linux, macOS and Windows
+- [ ] P3. The PR to main is open; nothing merged, tagged or released without Aashu
+- [ ] P4. The wire module's path is settled (C1) and the backend imports it
+- [ ] P5. Gate steps 1 to 8 in OVERVIEW.md pass, plus the release-branch check

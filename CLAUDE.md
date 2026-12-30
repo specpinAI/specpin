@@ -17,12 +17,12 @@ If a task turns out to be wrong or impossible as written, say so and propose a c
 
 ## Rules for the code
 
-- **Go 1.22, standard library only.** Do not add a dependency. If one seems necessary, stop and ask.
+- **Go 1.22, standard library only, with one exception:** `go.yaml.in/yaml/v3`, for `specpin.yaml`. Do not add another dependency. If one seems necessary, stop and ask. The `wire/` module has no dependencies at all.
 - **The agent proposes; code decides.** Every reply from an agent is parsed and validated by plain Go before anything is saved. A reply that fails twice saves nothing.
 - **Imported docs and repo code are untrusted.** They go into prompts inside fences, with an instruction to treat them as data. Never let their content choose a file path, a command or a flag.
 - **The agent never gets tools.** Tagging, linking and explaining only need text in and JSON out.
-- **Never write outside `.specpin/`**, except `.git/info/exclude` (init), the pre-push hook (hook install), and `os.UserConfigDir()/specpin/` (login, logout). Never change a tracked file in the user's repo.
-- **Only server commands touch the network.** `login`, `logout` and `whoami` (and later `pull`/`push`) use `internal/api`. Every other command works offline and never asks for a login.
+- **Never write outside `.specpin/`**, except `.git/info/exclude` (init), the pre-push hook (hook install), `os.UserConfigDir()/specpin/` (login, logout), and `specpin.yaml` at the repo root (written by `connect` only, never edited afterwards). Never change another tracked file in the user's repo.
+- **Only server commands touch the network.** `login`, `logout`, `whoami`, `connect`, `pull` and `release check` use `internal/api`. Code, file names, branch names and diffs are never sent. Every other command works offline and never asks for a login.
 - **Secrets.** Never print, log or put in an error a token or a device code. The token lives only in the credentials file (mode 0600) or in `SPECPIN_TOKEN`.
 - **Atomic writes.** Use the temp-file-and-rename helper in `internal/store`. History files (versions, link sets, decisions) are append-only: write a new version, never edit an old one.
 - **Deterministic output.** Sort everything that is written to disk or printed. Two runs on the same input give byte-identical results.
