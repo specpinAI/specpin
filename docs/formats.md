@@ -667,6 +667,61 @@ it supplies any, are ignored.
 
 At most one unapproved link set per doc, the same rule as doc versions.
 
+In a connected repo, a linked symbol also says which version of the pulled
+rule it was made against:
+
+```json
+{"id": "example.com/app/wallet.ApproveRefund", "role": "implements", "…": "…", "rule_version": 2, "rule_text_hash": "sha256:4f2a…", "state": "current"}
+```
+
+`state` is `current`, `needs_recheck` (the rule's wording changed since) or
+`orphaned` (the rule was retired, or this repo doesn't get it any more). An
+item without symbols has the same three fields itself. A person clears
+`needs_recheck` with `specpin recheck`, or by linking again; pull never does.
+All three are left out in a repo that isn't connected.
+
+## specpin.yaml
+
+At the repo root, committed. Written by `specpin connect` only
+(`internal/projectfile`):
+
+```yaml
+# specpin.yaml: ties this repo to its specpin project. Commit this file.
+# Written by `specpin connect`. Holds no rules and no secrets.
+version: 1
+project: 7d2c9e4a-1b3f-4c55-9a0e-2f6b8d1c3e70
+project_name: Wallet
+repo: 0a91f3c2-6e4d-4b7a-8c15-d93e2b7f4a16
+github_repo_id: 812345678
+```
+
+`project_name` is only for messages. `github_repo_id` is left out for a repo
+that isn't on GitHub. An unknown key is a warning, so an older binary can
+read a newer file; a higher `version` is refused. While this file exists the
+repo is *connected*: the pulled rules are the only doc in use.
+
+## Pulled rules
+
+`.specpin/remote/rules.json`, replaced whole by every `specpin pull` that
+brings a change (`internal/remote.Copy`). Its parts are the server's own
+types, in `wire/`:
+
+| Field | Meaning |
+|---|---|
+| `wire_version` | The version of the JSON shared with the server |
+| `project`, `repo` | Whose rules these are, with the repo's default branch and release pattern |
+| `version` | The project's rules version. The next pull sends it |
+| `filter` | Which rules the server picked for this repo: modules, role, contract rules |
+| `pulled_at`, `checked_at`, `pulled_by` | When the rules came, when the server was last asked, and whose login was used |
+| `rules` | Every rule: `key`, `version`, `kind`, `text`, `module`, `roles`, `contract`, `text_hash`, `source`, `approved_at` |
+| `releases` | The owner's answers for this repo's release branches |
+| `previous` | Older wordings that a link still needs for its recheck |
+
+The same rules are kept as the doc `project-rules`, one approved version per
+change, made from this file (`docs/decisions/0005`). Its versions carry
+`rules_version`, and its requirements `module`, `rule_version` and
+`text_hash`.
+
 ## Decision log
 
 `.specpin/decisions.jsonl`, one JSON object per line, append-only, never
@@ -677,7 +732,7 @@ edited:
 ```
 
 `kind` is one of `approve_doc`, `approve_links`, `ack`, `relink`,
-`fix_requested`.
+`fix_requested`, `recheck`.
 
 ## Verify report
 
@@ -1042,3 +1097,20 @@ code ignored that judgment entirely, so the one mechanism meant to
 tell a harmless edit from a real one had no effect on the one thing a
 CI gate actually checks. `--fail-on changed`'s own `DriftOnly` bar
 gets the identical exclusion, for the same reason.
+
+In a connected repo the report also has:
+
+- `rules`: the pulled rules it was checked against (`project`, `repo`,
+  `version`, `pulled_at`, `checked_at`), and `release` when a release branch
+  is checked out.
+- On a requirement, `module`, and `waiting_on_owner` while the owner hasn't
+  answered about this release branch.
+- Two more states. `needs_recheck`: the code is as it was, but the rule's
+  wording changed since it was linked. `skipped`: the owner said this release
+  branch does without the rule. `stale` never occurs there.
+- On the doc, `links_to_check`: every link whose rule changed or was retired,
+  with both versions and, when it was kept, the old wording.
+- In the summary, `needs_recheck`, `skipped` and `orphaned` (links, not
+  requirements).
+
+None of these changes the exit code.

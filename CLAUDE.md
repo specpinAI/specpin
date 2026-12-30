@@ -51,6 +51,10 @@ internal/agent/       runs the user's agent CLI
 internal/gitx/        the git calls
 internal/atomicfile/  replacing a file in one step
 internal/projectfile/ specpin.yaml
+internal/remote/      pulled rules, and the state of the links to them
+internal/api/         the server's API (server commands only)
+internal/auth/        where the login is kept
+wire/                 the JSON shared with the server, a module of its own
 docs/plan/v0.1.md     the plan
 docs/decisions/       one file per decision that would be hard to change later
 docs/formats.md       every file format and JSON shape            (from L1)

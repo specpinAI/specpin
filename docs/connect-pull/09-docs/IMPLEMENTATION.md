@@ -21,3 +21,15 @@ Two rules change, both decided Dec 30:
 ## Windows
 
 The reference is vetted with `GOOS=windows`. Paths go through `filepath`; `.git/info/exclude` is found through `git rev-parse --git-common-dir`, which works the same on Windows; the temp-file-and-rename writes reuse step one's `renameRetry` if a virus scanner holds the file (⚠ use it in `remote.Save` and `projectfile.Write` on Windows, as `internal/auth` does).
+
+## What was found, and what differs
+
+| The guide assumed | What was found, or done |
+|---|---|
+| "Never branch names" leave the laptop | One does: `release check` asks about a release branch by name. The README and CLAUDE.md say so |
+| `--json` and `--dry-run` show exactly what is sent | They show the answer, not the question. `connect` prints each address it sends; the README has a table of what every command sends |
+| Exit code 2 is for usage errors | Also for a command that can't be used here: approving locally in a connected repo, or `release check` on another branch |
+| A changelog exists | It didn't. `CHANGELOG.md` is new, and starts with login, which isn't released either |
+| The PR goes to `main` | To `dev`, as Aashu asked on 30 December 2026. `dev` was made from `main`, where login had been merged and reverted, so the first commit here brings it back |
+
+`docs/formats.md` describes `specpin.yaml`, `rules.json` and the new fields, and `docs/decisions/0005` why pulled rules are a doc.

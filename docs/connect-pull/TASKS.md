@@ -12,7 +12,7 @@ Step two of specpin: connect and pull. Built from the approved design "specpin c
 - [x] `06-pull/` (C6): 8 of 8 tasks, see `06-pull/TASKS.md`
 - [x] `07-verify-whoami/` (C7): 11 of 11 tasks, see `07-verify-whoami/TASKS.md`
 - [x] `08-release-check/` (C8): 5 of 5 tasks, see `08-release-check/TASKS.md`
-- [ ] `09-docs/` (C9): 1 of 5 tasks, see `09-docs/TASKS.md`
+- [ ] `09-docs/` (C9): 4 of 5 tasks, see `09-docs/TASKS.md`
 
 ## Before calling step two done
 
