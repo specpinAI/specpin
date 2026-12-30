@@ -29,7 +29,6 @@ go.work.sum
 # env file
 .env
 binaries/
-dist/
 
 # Editor/IDE
 # .idea/

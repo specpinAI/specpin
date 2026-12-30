@@ -35,14 +35,3 @@ jobs:
 
       - name: go test -race
         run: go test -race ./...
-
-  # A broken release file fails a pull request, not a release.
-  release-config:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: goreleaser/goreleaser-action@v6
-        with:
-          version: "~> v2"
-          args: check
