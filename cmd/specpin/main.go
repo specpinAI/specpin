@@ -58,6 +58,7 @@ Usage:
   specpin login [--no-browser] [--name name]  log in to the SpecPin server, by approving it in the browser
   specpin logout                          end that login
   specpin whoami                          show who is logged in
+  specpin connect [--remote name] [--force] [--json]  tie this repo to its SpecPin project, and write specpin.yaml
   specpin version
 `
 
@@ -71,6 +72,11 @@ func main() {
 		}
 		if errors.Is(err, errNeedsAttention) {
 			os.Exit(3)
+		}
+		var x *exitError
+		if errors.As(err, &x) {
+			fmt.Fprintln(os.Stderr, x.msg)
+			os.Exit(x.code)
 		}
 		fmt.Fprintln(os.Stderr, "specpin:", err)
 		os.Exit(1)
@@ -138,6 +144,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdLogout(rest, out)
 	case "whoami":
 		return cmdWhoami(rest, out)
+	case "connect":
+		return cmdConnect(rest, out, errOut)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil

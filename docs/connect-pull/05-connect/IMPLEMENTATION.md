@@ -37,3 +37,16 @@ connect never adds a repo to a project: that's done on the dashboard (decided De
 **Tests (in the reference, real git repos in temp folders, a fake server on 127.0.0.1):** `TestConnectOneMatch` (also proves a token in the remote URL never reaches the server or the output), `TestConnectAddsExclude` (`.specpin/` in `.git/info/exclude` once, even after a second run; `.gitignore` never created), `TestConnectAlreadyConnected` (same repo is a no-op; another needs `--force`), `TestConnectTwoMatches` (and `--remote upstream` works), `TestConnectNoMatchAndNotMember` (the caller's own email), `TestConnectNoRemoteAndNotRepo`, `TestConnectNotLoggedIn`. Add a golden file for the success output in the repo's golden-file style (⚠ check how other commands keep theirs).
 
 **Done when:** the tests pass and `specpin connect` in a clone of the CLI repo against a local backend writes specpin.yaml.
+
+## What was found, and what differs
+
+| The guide assumed | What was found, or done |
+|---|---|
+| ⚠ How golden files are kept | `checkGolden` and `testdata/golden/<name>.txt`, updated with `-update`. The success output is `connect.txt` |
+| `main.go` needs one change for `exitError` | Yes, next to the exit code 3 case |
+| Warnings are printed with the rest | They go to stderr, so `--json` stays valid JSON |
+| `--json` on one line | Indented, like every other `--json` in this CLI |
+| The link to add a repo is always `https://<host>/projects` | It uses the server's own address, so it is right for a local server on `http://` too |
+| `workDir` as a variable for tests | Not needed: the tests here change into a throwaway repo (`testrepo.Chdir`), as the others do. `testrepo` gained `AddRemote`, `Checkout` and `CommitAt` |
+
+`TestConnectJSON` and `TestConnectBrokenFile` were added. Remotes that are folders on this computer are skipped and never sent.

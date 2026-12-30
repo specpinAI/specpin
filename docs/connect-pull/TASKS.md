@@ -8,7 +8,7 @@ Step two of specpin: connect and pull. Built from the approved design "specpin c
 - [x] `02-gitx/` (C2): 7 of 7 tasks, see `02-gitx/TASKS.md`
 - [x] `03-projectfile/` (C3): 4 of 4 tasks, see `03-projectfile/TASKS.md`
 - [x] `04-api/` (C4): 4 of 4 tasks, see `04-api/TASKS.md`
-- [ ] `05-connect/` (C5): 0 of 6 tasks, see `05-connect/TASKS.md`
+- [x] `05-connect/` (C5): 6 of 6 tasks, see `05-connect/TASKS.md`
 - [ ] `06-pull/` (C6): 0 of 8 tasks, see `06-pull/TASKS.md`
 - [ ] `07-verify-whoami/` (C7): 0 of 11 tasks, see `07-verify-whoami/TASKS.md`
 - [ ] `08-release-check/` (C8): 0 of 5 tasks, see `08-release-check/TASKS.md`
