@@ -32,3 +32,22 @@ I suggest A: it is one small page, and `specpin.dev/specpin` is the path users w
 5. The repo's golden-file style for command output.
 6. Whether `internal/gitx` already has a git runner.
 7. Which choice for the wire module's path (C1): the `go-import` tag on specpin.dev, or a GitHub path.
+
+## What was found, and what differs
+
+| The guide assumed | What was found |
+|---|---|
+| Rule kinds `functional`, `non_functional`, `limitation`, `non_goal` | The CLI and the server both use `outcome`, `functional`, `nonfunctional`, `limit` and `nongoal`. The constants follow them |
+| The CLI repo is private | It is public on GitHub (30 December 2026) |
+
+**How the server's build finds this module (C1.4): option A, and it works before the tag on specpin.dev exists.** The module keeps the path `specpin.dev/specpin/wire`. The server's `go.mod` has
+
+```
+replace specpin.dev/specpin/wire => github.com/specpinAI/specpin/wire <commit>
+```
+
+so Go fetches exactly that commit from GitHub and never asks specpin.dev. While the repo is public, that needs no token. If it becomes private, the build needs the read-only token, and nothing else changes. Once specpin.dev serves the `go-import` tag, the `replace` line can go.
+
+**Tagging `wire/v0.1.0` (C1.5) waits for Aashu.** Until then the server pins a commit, which is just as exact.
+
+CI also tests `wire/`, because `go test ./...` at the root doesn't go into another module.

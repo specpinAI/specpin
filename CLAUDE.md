@@ -22,7 +22,7 @@ If a task turns out to be wrong or impossible as written, say so and propose a c
 - **Imported docs and repo code are untrusted.** They go into prompts inside fences, with an instruction to treat them as data. Never let their content choose a file path, a command or a flag.
 - **The agent never gets tools.** Tagging, linking and explaining only need text in and JSON out.
 - **Never write outside `.specpin/`**, except `.git/info/exclude` (init), the pre-push hook (hook install), `os.UserConfigDir()/specpin/` (login, logout), and `specpin.yaml` at the repo root (written by `connect` only, never edited afterwards). Never change another tracked file in the user's repo.
-- **Only server commands touch the network.** `login`, `logout`, `whoami`, `connect`, `pull` and `release check` use `internal/api`. Code, file names, branch names and diffs are never sent. Every other command works offline and never asks for a login.
+- **Only server commands touch the network.** `login`, `logout`, `whoami`, `connect`, `pull` and `release check` use `internal/api`. Code, file names and diffs are never sent, and the only branch name that is sent is the release branch `release check` asks about. Every other command works offline and never asks for a login.
 - **Secrets.** Never print, log or put in an error a token or a device code. The token lives only in the credentials file (mode 0600) or in `SPECPIN_TOKEN`.
 - **Atomic writes.** Use the temp-file-and-rename helper in `internal/store`. History files (versions, link sets, decisions) are append-only: write a new version, never edit an old one.
 - **Deterministic output.** Sort everything that is written to disk or printed. Two runs on the same input give byte-identical results.
