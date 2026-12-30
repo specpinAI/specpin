@@ -55,6 +55,9 @@ Usage:
   specpin hook install [--block] [--force]  run verify before every push (warns by default)
   specpin hook uninstall                  remove the pre-push hook SpecPin installed
   specpin ui [--port N] [--no-open]       open the local dashboard
+  specpin login [--no-browser] [--name name]  log in to the SpecPin server, by approving it in the browser
+  specpin logout                          end that login
+  specpin whoami                          show who is logged in
   specpin version
 `
 
@@ -129,6 +132,12 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdHook(rest, out)
 	case "ui":
 		return cmdUI(rest, out)
+	case "login":
+		return cmdLogin(rest, out)
+	case "logout":
+		return cmdLogout(rest, out)
+	case "whoami":
+		return cmdWhoami(rest, out)
 	case "version", "--version":
 		fmt.Fprintln(out, "specpin", version)
 		return nil

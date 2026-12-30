@@ -1,0 +1,33 @@
+version: 2
+project_name: specpin
+
+builds:
+  - id: specpin
+    main: ./cmd/specpin
+    binary: specpin
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{.Version}}"]
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    # No version in the name, so .../releases/latest/download/<name> always works for the install scripts.
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  disable: true # the commit log of this repo doesn't belong in a release
+
+release:
+  # A repo that holds only releases, never code. See release/README.md.
+  github:
+    owner: specpinAI
+    name: specpin-releases
+  name_template: "specpin {{ .Version }}"
