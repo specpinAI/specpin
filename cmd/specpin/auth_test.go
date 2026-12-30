@@ -30,6 +30,8 @@ type fakeServer struct {
 	verify   string // overrides the verification link when set
 	sawCode  string
 	sawName  string // client_name of the last login
+	devices  int    // logins started
+	noEmail  bool   // /api/v1/me gives no email
 }
 
 func newFake(t *testing.T, replies ...string) *fakeServer {
@@ -60,6 +62,7 @@ func (f *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.sawName = body.ClientName
+		f.devices++
 		link := f.srv.URL + "/cli/activate"
 		complete := link + "?code=ABCD-EFGH"
 		if f.verify != "" {
@@ -98,8 +101,12 @@ func (f *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 401, map[string]any{"success": false, "message": "please sign in", "code": "not_signed_in"})
 			return
 		}
+		email := "aashu@example.com"
+		if f.noEmail {
+			email = ""
+		}
 		writeJSON(w, 200, map[string]any{"success": true, "data": map[string]any{
-			"id": "u1", "email": "aashu@example.com", "name": "Aashu", "avatar_url": nil, "provider": "google",
+			"id": "u1", "email": email, "name": "Aashu", "avatar_url": nil, "provider": "google",
 		}})
 	case "DELETE /api/v1/cli/token":
 		f.revoked = append(f.revoked, r.Header.Get("Authorization"))
@@ -208,22 +215,44 @@ func TestLoginRefusesLinkToAnotherSite(t *testing.T) {
 	}
 }
 
-func TestLoginWhenAlreadyLoggedIn(t *testing.T) {
+func TestLoginWhenAlreadyLoggedInSaysSo(t *testing.T) {
 	f := newFake(t, "ok")
-	st, _, _ := setup(t)
-	_ = st.Save(f.srv.URL, auth.Login{Token: "spn_old", UserEmail: "aashu@example.com"})
-	var out bytes.Buffer
-	if err := run([]string{"login"}, &out, &out); err == nil || !strings.Contains(err.Error(), "--force") {
-		t.Fatalf("got %v", err)
-	}
-	if f.polls != 0 {
-		t.Fatal("asked for a new login although the saved one still works")
-	}
-	if err := run([]string{"login", "--force"}, &out, &out); err != nil {
+	st, _, opened := setup(t)
+	if err := st.Save(f.srv.URL, auth.Login{Token: "spn_old", UserEmail: "before@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if l, _ := st.Load(f.srv.URL); l.Token != "spn_secret" {
-		t.Fatalf("got %q", l.Token)
+	before, err := os.ReadFile(st.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const how = "\nTo switch accounts, run specpin logout first.\n"
+	// The email is what the server says now, not what was saved.
+	if out := mustRun(t, "login"); out != "You're already logged in as aashu@example.com."+how {
+		t.Errorf("got\n%s", out)
+	}
+	f.noEmail = true
+	if out := mustRun(t, "login"); out != "You're already logged in."+how {
+		t.Errorf("without an email: got\n%s", out)
+	}
+	if f.devices != 0 || f.polls != 0 || len(f.revoked) != 0 || len(*opened) != 0 {
+		t.Errorf("started %d logins, polled %d times, revoked %d, opened %v", f.devices, f.polls, len(f.revoked), *opened)
+	}
+	if after, err := os.ReadFile(st.Path()); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the saved login changed (%v)", err)
+	}
+}
+
+func TestLoginForceFlagIsGone(t *testing.T) {
+	f := newFake(t, "ok")
+	setup(t)
+	var out bytes.Buffer
+	err := run([]string{"login", "--force"}, &out, &out)
+	var u usageError
+	if !errors.As(err, &u) || !strings.Contains(err.Error(), "flag provided but not defined: -force") {
+		t.Errorf("got %v", err)
+	}
+	if f.devices != 0 {
+		t.Error("started a login")
 	}
 }
 
@@ -331,7 +360,8 @@ func TestLoginSendsDeviceName(t *testing.T) {
 	if f.sawName != "aashu-mbp" {
 		t.Errorf("by default: sent %q, want the hostname", f.sawName)
 	}
-	mustRun(t, "login", "--force", "--name", "build server")
+	mustRun(t, "logout")
+	mustRun(t, "login", "--name", "build server")
 	if f.sawName != "build server" {
 		t.Errorf("with --name: sent %q", f.sawName)
 	}

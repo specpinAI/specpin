@@ -76,7 +76,7 @@ specpin whoami    # who is logged in
 specpin logout    # ends the login, here and on the server
 ```
 
-Over SSH, `login` prints a link that you can open on any computer. `--no-browser` does the same, `--name` sets the name on the Devices page, and `--force` switches to another account.
+Over SSH, `login` prints a link that you can open on any computer. `--no-browser` does the same, and `--name` sets the name on the Devices page. If you're already logged in, `login` says so and changes nothing. To switch accounts, run `specpin logout` first.
 
 | Variable | What it does |
 |---|---|

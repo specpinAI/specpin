@@ -4,14 +4,14 @@
 
 | Command | What it does |
 |---|---|
-| `specpin login` | Shows the code and the link, opens the browser, waits for the approval, saves the login. `--no-browser`, `--name`, `--force` |
+| `specpin login` | Shows the code and the link, opens the browser, waits for the approval, saves the login. `--no-browser`, `--name` |
 | `specpin whoami` | Asks the server who the login belongs to |
 | `specpin logout` | Ends the login on the server and deletes it here, also without a connection |
 
 - Over SSH, or without a screen, it only prints the link.
 - It opens only pages of the server it talks to.
 - Nothing secret is ever printed.
-- A saved login that still works needs `--force` to be replaced. One that has ended is replaced without asking.
+- With a saved login that still works, `login` says so and changes nothing. To switch accounts, log out first. One that has ended is replaced without asking. (Changed on 30 December, see [remove-force](../../login-leftover/remove-force/IMPLEMENTATION.md).)
 
 **Done when:** `go test -race ./...` passes on Linux, macOS and Windows.
 

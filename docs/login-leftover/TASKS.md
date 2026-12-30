@@ -11,6 +11,7 @@ What was still open after `specpin login` worked end to end. The plan is `LEFTOV
 | [x] | L-D1 A failed Approve or Deny shows a message | SpecpinDashboard | The three tests and the existing ones pass | Partly there, finished |
 | [ ] | [L-C1](L-C1/IMPLEMENTATION.md) Four tests for decided behaviour | specpin | `go test -race ./...` passes on Linux, macOS and Windows CI | Built. Waits for macOS CI |
 | [x] | [L-C2](L-C2/IMPLEMENTATION.md) `specpin version` works | specpin | `./specpin version` prints `0.1.0-dev`, and a snapshot build prints the snapshot version | Was already there |
+| [ ] | [Remove force](remove-force/IMPLEMENTATION.md) `specpin login` has no force flag | specpin | `go test -race ./...` passes, also on Linux, macOS and Windows CI | Built. Waits for macOS CI |
 
 ## Deploy
 
@@ -18,7 +19,7 @@ What was still open after `specpin login` worked end to end. The plan is `LEFTOV
 
 ## Tests by hand on dev (Aashu)
 
-- [ ] L-T1 Log out, log in, log in again, and `--force`. Done when: All four steps behave as written
+- [ ] L-T1 Log out, log in, and log in again, which says "already logged in". Done when: All three steps behave as written
 - [ ] L-T2 A login that was revoked or has expired. Done when: All three steps behave as written
 - [ ] L-T3 Log in over SSH. Done when: All three steps behave as written
 - [ ] L-T4 Windows. Done when: All three steps behave as written

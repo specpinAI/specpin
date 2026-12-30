@@ -37,7 +37,6 @@ func cmdLogin(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	noBrowser := fs.Bool("no-browser", false, "print the link instead of opening a browser")
 	name := fs.String("name", "", "name for this computer on the Devices page (default: its hostname)")
-	force := fs.Bool("force", false, "log in again even if already logged in")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -56,16 +55,21 @@ func cmdLogin(args []string, out io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// A saved login that still works needs --force to replace (to switch
-	// accounts). One the server has ended (expired or revoked) is replaced
-	// without asking. Decided by Aashu, 29 Dec.
+	// A saved login that still works stays: there is nothing to do, and
+	// switching accounts starts with logout. One the server has ended
+	// (expired or revoked) is replaced without asking.
 	if l, err := st.Load(server); err != nil {
 		return err
-	} else if l != nil && !*force {
-		_, err := api.New(server, l.Token, version).Me(ctx)
+	} else if l != nil {
+		me, err := api.New(server, l.Token, version).Me(ctx)
 		switch {
 		case err == nil:
-			return fmt.Errorf("already logged in to %s as %s. To switch accounts, run specpin login --force", server, l.UserEmail)
+			who := ""
+			if me.Email != "" {
+				who = " as " + me.Email
+			}
+			fmt.Fprintf(out, "You're already logged in%s.\nTo switch accounts, run specpin logout first.\n", who)
+			return nil
 		case api.HasStatus(err, 401):
 			fmt.Fprintf(out, "Your saved login on %s has ended, so you'll log in again.\n", server)
 		default:
