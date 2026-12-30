@@ -15,9 +15,10 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"os/exec"
+	"runtime"
 	"time"
 
-	"specpin.dev/specpin/internal/browser"
 	"specpin.dev/specpin/internal/store"
 )
 
@@ -54,7 +55,7 @@ func Serve(ctx context.Context, st *store.Store, opts Options, out io.Writer) er
 	url := fmt.Sprintf("http://%s/?t=%s", addr, token)
 	fmt.Fprintf(out, "SpecPin is running at %s\n", url)
 	if !opts.NoOpen {
-		if err := browser.Open(url); err != nil {
+		if err := openBrowser(url); err != nil {
 			fmt.Fprintf(out, "Could not open a browser automatically: %v\n", err)
 		}
 	}
@@ -154,4 +155,19 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// openBrowser opens url in the user's default browser.
+func openBrowser(url string) error {
+	var cmd string
+	var args []string
+	switch runtime.GOOS {
+	case "darwin":
+		cmd, args = "open", []string{url}
+	case "windows":
+		cmd, args = "rundll32", []string{"url.dll,FileProtocolHandler", url}
+	default:
+		cmd, args = "xdg-open", []string{url}
+	}
+	return exec.Command(cmd, args...).Start()
 }

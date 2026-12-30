@@ -44,27 +44,11 @@ func prePushPath(root string) (string, error) {
 // PowerShell. Warn-only mode always exits 0 after running verify;
 // block mode fails the push only on verify's exit code 3 (something
 // changed, moved, missing or stale) -- a real error (1) or a usage
-// mistake (2) never blocks a push on its own. A specpin that isn't on
-// PATH is different: the check can't run at all, so block mode stops the
-// push unless SPECPIN_SKIP_HOOK=1, and warn-only mode says it was skipped.
+// mistake (2) never blocks a push on its own.
 func hookScript(block bool) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString(hookMarker + "\n")
-	b.WriteString("if ! command -v specpin >/dev/null 2>&1; then\n")
-	if block {
-		b.WriteString("  if [ \"$SPECPIN_SKIP_HOOK\" = \"1\" ]; then\n")
-		b.WriteString("    echo \"specpin isn't on your PATH; SPECPIN_SKIP_HOOK=1, so pushing without the drift check.\" >&2\n")
-		b.WriteString("    exit 0\n")
-		b.WriteString("  fi\n")
-		b.WriteString("  echo \"This repo's pre-push hook runs specpin, but specpin isn't on your PATH.\" >&2\n")
-		b.WriteString("  echo \"Install specpin, or push once without the check: SPECPIN_SKIP_HOOK=1 git push\" >&2\n")
-		b.WriteString("  exit 1\n")
-	} else {
-		b.WriteString("  echo \"specpin isn't on your PATH, so the drift check was skipped.\" >&2\n")
-		b.WriteString("  exit 0\n")
-	}
-	b.WriteString("fi\n")
 	b.WriteString("specpin verify --quiet\n")
 	if block {
 		b.WriteString("if [ \"$?\" -eq 3 ]; then\n  exit 1\nfi\n")
