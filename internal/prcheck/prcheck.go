@@ -91,19 +91,26 @@ func Compare(st *store.Store, head, target, targetName string) (*Comparison, err
 
 func id(l linkfile.Link) string { return l.RuleKey + "\x00" + l.ID }
 
+// Result is what a check found. A Note is worth knowing and no problem.
+type Result struct {
+	Findings []wire.Finding
+	Notes    []wire.Note
+}
+
 // Check checks what differs against the pulled rules. judge decides whether
 // changed code still does what its rule says; without one, every change to
 // linked code is a finding. A judge that fails doesn't stop the check: failed
 // hears about it, and the change is a finding.
-func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(error)) ([]wire.Finding, error) {
-	findings := []wire.Finding{}
+func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(error)) (*Result, error) {
+	res := &Result{Findings: []wire.Finding{}, Notes: []wire.Note{}}
+	approved := drift.ApprovedLinks(c.checker.Index(), rules, c.ours)
 	for _, d := range c.changes() {
 		l := d.Link
 		f := wire.Finding{RuleKey: l.RuleKey, RuleVersion: l.RuleVersion, Module: l.Module, Symbol: l.ID, File: l.File, Side: d.Side}
 		add := func(kind, format string, a ...any) {
 			f := f
 			f.Kind, f.Text = kind, fmt.Sprintf(format, a...)
-			findings = append(findings, f)
+			res.Findings = append(res.Findings, f)
 		}
 		var sr drift.SymbolReport
 		if l.ID != "" {
@@ -145,6 +152,10 @@ func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(er
 				}
 				continue
 			case drift.SymChanged:
+				if approved(l) {
+					res.Notes = append(res.Notes, wire.Note{RuleKey: l.RuleKey, Symbol: l.ID, Text: "approved on the dashboard"})
+					continue
+				}
 				text := changeText(l.ID, sr)
 				if judge != nil {
 					e, err := c.checker.Explain(l.RuleKey, r.Text, l.How, l.SymbolRef, sr, judge)
@@ -163,7 +174,7 @@ func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(er
 			}
 		}
 		links := []linkfile.Link{l}
-		remote.Mark(links, rules)
+		remote.Mark(links, rules, approved)
 		if links[0].State == store.LinkNeedsRecheck && !drifted {
 			if l.RuleVersion > 0 && l.RuleVersion < r.Version {
 				add(wire.KindNeedsRecheck, "linked to v%d, the rule is now v%d. Run specpin recheck %s", l.RuleVersion, r.Version, l.RuleKey)
@@ -172,7 +183,7 @@ func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(er
 			}
 		}
 	}
-	return findings, nil
+	return res, nil
 }
 
 // changes is everything to check, by rule and symbol.

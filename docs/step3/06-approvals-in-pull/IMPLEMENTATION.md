@@ -17,3 +17,11 @@ How verify and release check use an approval:
 `pull` prints the count: `3 approvals from the dashboard.` when there are any.
 
 **Done when:** the tests pass, and after an approval on the dashboard a local `specpin pull` then `specpin release check --target dev --yes` prints the finding as approved and exits 0.
+
+## What was found, and what differs
+
+- **`approvals.json` is written before `rules.json`.** If a pull is cut off between the two, the rules are still the old ones, so the next pull brings everything again.
+- **⚠ pull has to look at the code when there is an approval.** A link behind its rule's version is marked needs recheck by pull, in the committed file. To leave the approved one alone, pull compares body hashes, so it reads the code. Without approvals it doesn't.
+- **verify has one more state, `approved`,** with a count in the summary. It is never sent to the agent.
+- **The approval is a note in the release check**, `FR-1  approved on the dashboard`, and `--json` has `notes`.
+- `specpin recheck` and `specpin link --only changed` still take an approved link that is behind as one to look at. Both are run by a person on purpose.

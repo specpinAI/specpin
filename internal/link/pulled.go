@@ -15,7 +15,7 @@ func changedRules(st *store.Store, reqs []store.Requirement, prev []store.LinkIt
 		return nil, nil, err
 	}
 	links := linkfile.Flatten(prev)
-	remote.Mark(links, c)
+	remote.Mark(links, c, nil)
 	ask := map[string]bool{}
 	for _, l := range links {
 		if l.State != store.LinkCurrent {

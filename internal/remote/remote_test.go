@@ -63,7 +63,7 @@ func TestPullReplacesAtomically(t *testing.T) {
 	if err != nil || got.Version != 15 {
 		t.Fatalf("old copy must survive: %+v %v", got, err)
 	}
-	if left, _ := os.ReadDir(filepath.Dir(Path(root))); len(left) != 1 {
+	if left, _ := os.ReadDir(filepath.Dir(Path(root))); len(left) != 2 {
 		t.Fatalf("temp files left behind: %v", left)
 	}
 }
@@ -103,11 +103,11 @@ func TestPullDiff(t *testing.T) {
 
 func TestPullMarksNeedsRecheck(t *testing.T) {
 	links := []Link{link("FR-3", "ApproveRefund", store.RuleMark{RuleVersion: 2, RuleTextHash: "sha256:a", State: store.LinkCurrent, Commit: "abc1234"})}
-	if n := Mark(links, cp(17, rule("FR-3", 3, "b"))); n != 1 || links[0].State != store.LinkNeedsRecheck {
+	if n := Mark(links, cp(17, rule("FR-3", 3, "b")), nil); n != 1 || links[0].State != store.LinkNeedsRecheck {
 		t.Fatalf("version up must need recheck: %+v", links[0])
 	}
 	// A later pull with no change keeps it until a person rechecks.
-	if n := Mark(links, cp(18, rule("FR-3", 3, "b"))); n != 0 || links[0].State != store.LinkNeedsRecheck {
+	if n := Mark(links, cp(18, rule("FR-3", 3, "b")), nil); n != 0 || links[0].State != store.LinkNeedsRecheck {
 		t.Fatalf("pull must not clear it: %+v", links[0])
 	}
 	Recheck(&links[0], rule("FR-3", 3, "b"))
@@ -118,12 +118,12 @@ func TestPullMarksNeedsRecheck(t *testing.T) {
 
 func TestPullMarksOrphaned(t *testing.T) {
 	links := []Link{link("FR-7", "", store.RuleMark{RuleVersion: 1, State: store.LinkCurrent})}
-	Mark(links, cp(17, rule("FR-3", 1, "a")))
+	Mark(links, cp(17, rule("FR-3", 1, "a")), nil)
 	if links[0].State != store.LinkOrphaned {
 		t.Fatalf("retired rule: %+v", links[0])
 	}
 	// Its module comes back (unarchived): nobody checked it meanwhile.
-	Mark(links, cp(18, rule("FR-7", 1, "x")))
+	Mark(links, cp(18, rule("FR-7", 1, "x")), nil)
 	if links[0].State != store.LinkNeedsRecheck {
 		t.Fatalf("returning rule: %+v", links[0])
 	}
@@ -135,7 +135,7 @@ func TestFirstPullComparesTextHash(t *testing.T) {
 		link("FR-4", "", store.RuleMark{RuleTextHash: "sha256:old"}),
 		link("FR-5", "", store.RuleMark{}),
 	}
-	Mark(links, cp(1, rule("FR-3", 2, "same"), rule("FR-4", 1, "new"), rule("FR-5", 1, "x")))
+	Mark(links, cp(1, rule("FR-3", 2, "same"), rule("FR-4", 1, "new"), rule("FR-5", 1, "x")), nil)
 	if links[0].State != store.LinkCurrent || links[0].RuleVersion != 2 {
 		t.Errorf("same text stays current and takes the version: %+v", links[0])
 	}

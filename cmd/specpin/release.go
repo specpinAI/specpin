@@ -34,6 +34,7 @@ type releaseResult struct {
 	CodeChanged  int            `json:"code_changed"` // the same link on both sides, but not the same code
 	RulesChecked int            `json:"rules_checked"`
 	Findings     []wire.Finding `json:"findings"`
+	Notes        []wire.Note    `json:"notes"`
 }
 
 // inTerminal reports whether a person can answer a question. A variable so
@@ -121,7 +122,7 @@ func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 	case err != nil:
 		return err
 	}
-	res := releaseResult{Head: head, Target: t.Commit, TargetKind: t.Kind, Findings: []wire.Finding{}}
+	res := releaseResult{Head: head, Target: t.Commit, TargetKind: t.Kind, Findings: []wire.Finding{}, Notes: []wire.Note{}}
 
 	branch, err := gitx.CurrentBranch(root)
 	if err != nil {
@@ -166,7 +167,7 @@ func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 	fmt.Fprintf(say, "Checking %s ...\n", count(res.RulesChecked, "rule"))
 
 	judgeFailed := false
-	res.Findings, err = c.Check(rules, agentJudge(st, *timeout), func(err error) {
+	found, err := c.Check(rules, agentJudge(st, *timeout), func(err error) {
 		if !judgeFailed {
 			fmt.Fprintf(errOut, "Your agent couldn't judge a change, so it is listed as it is: %v\n", err)
 		}
@@ -175,11 +176,12 @@ func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
+	res.Findings, res.Notes = found.Findings, found.Notes
 	if *asJSON {
 		if err := printJSON(out, res); err != nil {
 			return err
 		}
-	} else if n := printFindings(out, res.Findings); n == 0 {
+	} else if n := printFindings(out, found); n == 0 {
 		fmt.Fprintln(out, "No problems. Nothing was sent.")
 	} else {
 		fmt.Fprintf(out, "%s. Nothing was sent; your PR's check will report the same.\n", count(n, "problem"))
@@ -228,26 +230,37 @@ func agentJudge(st *store.Store, timeout time.Duration) drift.Judge {
 	}, cfg.Agent.Name, now())
 }
 
-// printFindings prints a line for each finding, and one for those that say
-// the same about a rule. It returns how many lines that were.
-func printFindings(out io.Writer, findings []wire.Finding) int {
-	width := 0
-	for _, f := range findings {
-		width = max(width, len(f.RuleKey))
+// printFindings prints a line for each note and finding, and one for those
+// that say the same about a rule. It returns how many lines are findings.
+func printFindings(out io.Writer, r *prcheck.Result) int {
+	type line struct{ key, text string }
+	var notes, problems []line
+	for _, n := range r.Notes {
+		notes = append(notes, line{n.RuleKey, n.Text})
 	}
-	seen := map[string]bool{}
-	for _, f := range findings {
+	for _, f := range r.Findings {
 		text := f.Text
 		if f.Kind == wire.KindDrift {
 			text = "drift: " + text
 		}
-		line := fmt.Sprintf("  %-*s  %s", width, f.RuleKey, text)
-		if !seen[line] {
-			seen[line] = true
-			fmt.Fprintln(out, line)
-		}
+		problems = append(problems, line{f.RuleKey, text})
 	}
-	return len(seen)
+	width := 0
+	for _, l := range append(append([]line{}, notes...), problems...) {
+		width = max(width, len(l.key))
+	}
+	print := func(ls []line) int {
+		seen := map[line]bool{}
+		for _, l := range ls {
+			if !seen[l] {
+				seen[l] = true
+				fmt.Fprintf(out, "  %-*s  %s\n", width, l.key, l.text)
+			}
+		}
+		return len(seen)
+	}
+	print(notes)
+	return print(problems)
 }
 
 func shortSHA(sha string) string { return sha[:min(7, len(sha))] }

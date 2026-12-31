@@ -111,15 +111,20 @@ func (f *fixture) replace(old, new string) {
 
 func (f *fixture) check(judge drift.Judge) []wire.Finding {
 	f.t.Helper()
+	return f.run(judge).Findings
+}
+
+func (f *fixture) run(judge drift.Judge) *Result {
+	f.t.Helper()
 	c, err := Compare(f.st, gitx.Head(f.repo.Dir), f.base, "main")
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	fs, err := c.Check(f.rules, judge, func(err error) { f.t.Errorf("the judge failed: %v", err) })
+	res, err := c.Check(f.rules, judge, func(err error) { f.t.Errorf("the judge failed: %v", err) })
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return fs
+	return res
 }
 
 func short(fs []wire.Finding) []string {

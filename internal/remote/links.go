@@ -74,7 +74,7 @@ func MoveOld(st *store.Store, c *Copy) (linkfile.Saved, error) {
 	if err != nil {
 		return linkfile.Saved{}, err
 	}
-	Mark(l.All, c)
+	Mark(l.All, c, nil)
 	return l.Save(st, c)
 }
 
@@ -190,7 +190,10 @@ func (l *Links) Save(st *store.Store, c *Copy) (linkfile.Saved, error) {
 //     the rule's version and stays current, otherwise it needs recheck
 //   - an orphaned link whose rule comes back needs recheck, because nobody
 //     checked it while it was gone
-func Mark(links []Link, c *Copy) (changed int) {
+//
+// approved, when set, says that an owner approved the linked code as it is
+// now for the rule's current version. Such a link needs no recheck.
+func Mark(links []Link, c *Copy, approved func(Link) bool) (changed int) {
 	byKey := map[string]wire.Rule{}
 	for _, r := range c.Rules {
 		byKey[r.Key] = r
@@ -202,6 +205,8 @@ func Mark(links []Link, c *Copy) (changed int) {
 		switch {
 		case !ok:
 			l.State = store.LinkOrphaned
+		case approved != nil && l.RuleVersion != r.Version && approved(*l):
+			l.State = store.LinkCurrent
 		case l.State == store.LinkOrphaned:
 			l.State = store.LinkNeedsRecheck
 		case l.State == store.LinkNeedsRecheck:

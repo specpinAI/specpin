@@ -48,7 +48,7 @@ func cmdRecheck(args []string, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	remote.Mark(links.All, c)
+	remote.Mark(links.All, c, nil)
 
 	rule, exists := c.Rule(key)
 	n := 0
