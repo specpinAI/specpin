@@ -1,20 +1,16 @@
 package gitx
 
 // What connect, pull and release check need from git: remotes, the first
-// commit, and where a release branch left the default branch. Nothing here
-// touches the network.
+// commit and the branches. Nothing here touches the network.
 
 import (
 	"bufio"
 	"errors"
 	"fmt"
 	"net/url"
-	"path"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
-	"time"
 )
 
 // Remote is one fetch remote, credentials already removed.
@@ -190,57 +186,4 @@ func CurrentBranch(dir string) (string, error) {
 		return "", nil
 	}
 	return out, nil
-}
-
-// DefaultBranch guesses the default branch: origin/HEAD if set, else main,
-// else master. The server's repos.default_branch wins when it is known.
-func DefaultBranch(dir string) string {
-	if out, err := quiet(dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil && out != "" {
-		return strings.TrimPrefix(out, "origin/")
-	}
-	for _, b := range []string{"main", "master"} {
-		if _, err := quiet(dir, "rev-parse", "--verify", "--quiet", b); err == nil {
-			return b
-		}
-	}
-	return ""
-}
-
-// CutPoint is where a release branch left the default branch: their
-// merge-base and that commit's time. No tags or setup needed. The remote's
-// copy of the default branch is asked first: a local one is often behind, or
-// was never checked out.
-func CutPoint(dir, release, base string) (commit string, at time.Time, err error) {
-	for _, ref := range []string{"refs/remotes/origin/" + base, "refs/heads/" + base} {
-		if commit, err = quiet(dir, "merge-base", "refs/heads/"+release, ref); err == nil && commit != "" {
-			break
-		}
-	}
-	if err != nil || commit == "" {
-		return "", time.Time{}, fmt.Errorf("couldn't find where %s left %s", release, base)
-	}
-	ts, err := quiet(dir, "show", "-s", "--format=%ct", commit)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	sec, err := strconv.ParseInt(ts, 10, 64)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	return commit, time.Unix(sec, 0).UTC(), nil
-}
-
-// MatchRelease reports whether branch matches a pattern like "release/*". A *
-// stops at the next "/", and a pattern ending in "/**" matches every name
-// below it. The server uses the same rule. It is path.Match, not
-// filepath.Match, so Windows gives the same answer.
-func MatchRelease(pattern, branch string) bool {
-	if branch == "" || pattern == "" {
-		return false
-	}
-	if strings.HasSuffix(pattern, "/**") {
-		return strings.HasPrefix(branch, strings.TrimSuffix(pattern, "**"))
-	}
-	ok, err := path.Match(pattern, branch)
-	return err == nil && ok
 }

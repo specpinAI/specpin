@@ -230,19 +230,6 @@ func (c *Client) Rules(ctx context.Context, repoID string, since int64) (*wire.R
 	return &out, nil
 }
 
-// ReleaseMissing sends the keys of newer rules missing on a release branch
-// and gets each one's current decision
-// (POST /api/v1/repos/:id/releases/:release/missing). The release name is
-// path-escaped, so "release/1.2" travels as release%2F1.2.
-func (c *Client) ReleaseMissing(ctx context.Context, repoID, release string, r wire.ReleaseMissingRequest) (*wire.ReleaseMissingResponse, error) {
-	var out wire.ReleaseMissingResponse
-	path := "/api/v1/repos/" + url.PathEscape(repoID) + "/releases/" + url.PathEscape(release) + "/missing"
-	if err := c.do(ctx, http.MethodPost, path, r, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // Exit codes. 4 means "couldn't check" (login, access,
 // server says no), so CI can tell it from drift (3) and usage (2).
 // Passing moments (offline, busy, a 5xx) stay 1: trying again may work.

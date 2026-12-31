@@ -43,10 +43,7 @@ type repoServer struct {
 	version  int64
 	rules    []wire.Rule
 	filter   wire.Filter
-	releases []wire.ReleaseAnswers
 	gotSince string
-	gotKeys  []string
-	cutAt    time.Time
 	sawCreds bool
 	sent     map[string]bool // remotes in the last resolve
 }
@@ -73,7 +70,7 @@ func (f *repoServer) handle(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("%s %s without X-Specpin-Wire", r.Method, r.URL.Path)
 	}
 	f.hits = append(f.hits, r.Method+" "+r.URL.EscapedPath())
-	repo := wire.RepoRef{ID: f.repo, DisplayName: "specpinAI/SpecpinBackend", Host: "github.com", DefaultBranch: "main", ReleasePattern: "release/*"}
+	repo := wire.RepoRef{ID: f.repo, DisplayName: "specpinAI/SpecpinBackend", Host: "github.com", DefaultBranch: "main"}
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/api/v1/me":
 		ok(w, map[string]any{"id": "u1", "email": "rahul@acme.in", "name": "Rahul"})
@@ -108,24 +105,7 @@ func (f *repoServer) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ok(w, wire.RulesResponse{WireVersion: 1, Project: wire.ProjectRef{ID: projID, Name: "Wallet"}, Repo: repo,
-			Version: f.version, Changed: true, Filter: f.filter, Rules: f.rules, Releases: f.releases})
-	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/missing"):
-		var req wire.ReleaseMissingRequest
-		_ = json.Unmarshal(body, &req)
-		if f.status != 0 {
-			writeJSON(w, f.status, map[string]any{"success": false, "code": f.code, "message": "no"})
-			return
-		}
-		f.gotKeys, f.cutAt = req.RuleKeys, req.CutAt
-		var as []wire.RuleDecision
-		for _, k := range req.RuleKeys {
-			d := wire.DecisionPending
-			if k == "FR-9" {
-				d = wire.DecisionSkip
-			}
-			as = append(as, wire.RuleDecision{RuleKey: k, Decision: d})
-		}
-		ok(w, wire.ReleaseMissingResponse{Answers: as})
+			Version: f.version, Changed: true, Filter: f.filter, Rules: f.rules})
 	default:
 		f.t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(404)

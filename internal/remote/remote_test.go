@@ -40,6 +40,16 @@ func TestSaveLoadAndNoCopy(t *testing.T) {
 	}
 }
 
+// A copy pulled before Dec 31, 2026 has the owner's answers for releases.
+func TestLoadOldCopyWithReleases(t *testing.T) {
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Dir(Path(root)), 0o755)
+	_ = os.WriteFile(Path(root), []byte(`{"version":15,"repo":{"release_pattern":"release/*"},"rules":[{"key":"FR-3"}],"releases":[{"release":"release/1.2","answers":[]}]}`), 0o644)
+	if c, err := Load(root); err != nil || c.Version != 15 || len(c.Rules) != 1 {
+		t.Fatalf("%+v %v", c, err)
+	}
+}
+
 func TestPullReplacesAtomically(t *testing.T) {
 	root := t.TempDir()
 	_ = Save(root, cp(15, rule("FR-3", 1, "old")))
@@ -144,30 +154,6 @@ func TestStale(t *testing.T) {
 	c.CheckedAt = now.Add(-9 * 24 * time.Hour)
 	if !c.Stale(now) {
 		t.Fatal("9 days is stale")
-	}
-}
-
-func TestReleaseNewerAndRequired(t *testing.T) {
-	cut := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
-	a, b := rule("FR-9", 1, "a"), rule("FR-20", 1, "b")
-	a.ApprovedAt, b.ApprovedAt = cut.Add(-time.Hour), cut.Add(24*time.Hour)
-	c := cp(17, a, b)
-	c.Releases = []wire.ReleaseAnswers{{Release: "release/1.2", Answers: []wire.RuleDecision{{RuleKey: "FR-20", Decision: wire.DecisionSkip}}}}
-	if n := c.NewerSince(cut); len(n) != 1 || n[0].Key != "FR-20" {
-		t.Fatalf("newer: %+v", n)
-	}
-	if req, waiting := c.Required("release/1.2", "FR-20"); req || waiting {
-		t.Fatalf("skip: %v %v", req, waiting)
-	}
-	if req, _ := c.Required("", "FR-20"); !req {
-		t.Fatal("off a release branch every rule is required")
-	}
-	if req, _ := c.Required("release/1.3", "FR-20"); !req {
-		t.Fatal("answers are per release")
-	}
-	c.Releases[0].Answers[0].Decision = wire.DecisionPending
-	if req, waiting := c.Required("release/1.2", "FR-20"); !req || !waiting {
-		t.Fatalf("pending: %v %v", req, waiting)
 	}
 }
 

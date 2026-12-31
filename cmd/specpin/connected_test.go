@@ -248,39 +248,6 @@ func TestVerifyGroupsByModule(t *testing.T) {
 	}
 }
 
-func TestVerifyReleaseBranchAnswers(t *testing.T) {
-	f, repo, _ := setupConnected(t)
-	f.version = 16
-	f.releases = []wire.ReleaseAnswers{{Release: "release/1.2", Answers: []wire.RuleDecision{
-		{RuleKey: "FR-1", Decision: wire.DecisionSkip}, {RuleKey: "FR-2", Decision: wire.DecisionBackport}, {RuleKey: "NFR-1", Decision: wire.DecisionPending},
-	}}}
-	mustRun(t, "pull")
-	repo.Commit("links")
-	repo.Checkout("release/1.2")
-	repo.Write("wallet/wallet.go", "package wallet\n\nfunc OldLimit() int { return 1000 }\n") // the rest isn't on this branch
-	repo.Commit("the release without the newer code")
-
-	out, err := runVerify(t)
-	if !errors.Is(err, errNeedsAttention) {
-		t.Fatalf("a backported rule is required: %v", err)
-	}
-	checkGolden(t, "verify_connected_release", out)
-	rep, _ := verifyReport(t)
-	if stateOf(rep, "FR-1") != drift.ReqSkipped || stateOf(rep, "FR-2") != drift.ReqMissing || stateOf(rep, "NFR-1") != drift.ReqMissing || rep.Summary.Skipped != 1 {
-		t.Fatalf("got %+v", rep.Summary)
-	}
-
-	repo.Checkout("main")
-	rep, err = verifyReport(t)
-	if err != nil || rep.Summary.OK != 4 || rep.Rules.Release != "" {
-		t.Fatalf("on main every rule is required, and here: %v %+v", err, rep.Summary)
-	}
-	repo.Checkout("release/1.3")
-	if rep, err = verifyReport(t); err != nil || rep.Summary.OK != 4 {
-		t.Fatalf("answers count for one release only: %v %+v", err, rep.Summary)
-	}
-}
-
 func TestLinkStampsVersion(t *testing.T) {
 	f, _, st := setupConnected(t)
 	for _, l := range pulledLinks(t, st) {

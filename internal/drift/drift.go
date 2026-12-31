@@ -57,18 +57,15 @@ const (
 	ReqStale          ReqState = "stale"
 	ReqUnlinked       ReqState = "unlinked"
 	ReqNotApplicable  ReqState = "not_applicable"
-	// ReqNeedsRecheck and ReqSkipped only occur in a connected repo.
-	// ReqNeedsRecheck: the linked code is as it was, but the rule's wording
-	// changed since, so nobody knows yet whether it still matches. Neither
-	// drift nor passing. ReqSkipped: the owner said this release branch
-	// does without the rule.
+	// ReqNeedsRecheck only occurs in a connected repo: the linked code is as
+	// it was, but the rule's wording changed since, so nobody knows yet
+	// whether it still matches. Neither drift nor passing.
 	ReqNeedsRecheck ReqState = "needs_recheck"
-	ReqSkipped      ReqState = "skipped"
 )
 
 // ReqRank orders ReqState worst-first: missing > changed >
 // not_implemented > partial > stale > moved > needs_recheck > unlinked >
-// ok > not_applicable > skipped. Exported so a presentation layer (cmd/specpin's
+// ok > not_applicable. Exported so a presentation layer (cmd/specpin's
 // human output) can sort by the same order without redefining it.
 var ReqRank = map[ReqState]int{
 	ReqMissing:        10,
@@ -81,7 +78,6 @@ var ReqRank = map[ReqState]int{
 	ReqUnlinked:       3,
 	ReqOK:             2,
 	ReqNotApplicable:  1,
-	ReqSkipped:        0,
 }
 
 func worstReq(a, b ReqState) ReqState {
@@ -202,9 +198,6 @@ type ReqReport struct {
 	RelinkHint bool `json:"relink_hint,omitempty"`
 	// Module is the pulled rule's module, "" when it is project-wide.
 	Module string `json:"module,omitempty"`
-	// WaitingOnOwner is set on a release branch while the owner hasn't
-	// answered whether this rule is backported or skipped there.
-	WaitingOnOwner bool `json:"waiting_on_owner,omitempty"`
 }
 
 // DocReport is one doc's drift state. LinkSet is 0 when the doc has no
@@ -259,7 +252,6 @@ type RulesInfo struct {
 	Version   int64     `json:"version"`
 	PulledAt  time.Time `json:"pulled_at"`
 	CheckedAt time.Time `json:"checked_at"`
-	Release   string    `json:"release,omitempty"` // the release branch checked out, if it is one
 }
 
 // OmittedSymbol is one exported symbol DocReport.Omitted names.
@@ -296,7 +288,6 @@ type Summary struct {
 	Omitted        int `json:"omitted"`
 	// Only in a connected repo. None of them asks for attention.
 	NeedsRecheck int `json:"needs_recheck,omitempty"`
-	Skipped      int `json:"skipped,omitempty"`
 	Orphaned     int `json:"orphaned,omitempty"` // links, not requirements
 }
 
@@ -631,13 +622,9 @@ func Check(st *store.Store, ix *codeindex.Index) (*Report, error) {
 		if pulled, err = remote.Current(st); err != nil {
 			return nil, err
 		}
-		branch, err := gitx.CurrentBranch(st.Root)
-		if err != nil {
-			return nil, err
-		}
 		report.Rules = &RulesInfo{
 			Project: pulled.Project.Name, Repo: pulled.Repo.DisplayName, Version: pulled.Version,
-			PulledAt: pulled.PulledAt, CheckedAt: pulled.CheckedAt, Release: pulled.ReleaseBranch(branch),
+			PulledAt: pulled.PulledAt, CheckedAt: pulled.CheckedAt,
 		}
 	}
 	docs, err := st.Docs()
@@ -658,7 +645,7 @@ func Check(st *store.Store, ix *codeindex.Index) (*Report, error) {
 			return nil, err
 		}
 		if pulled != nil {
-			if err := checkPulled(st, d, &dr, pulled, report.Rules.Release); err != nil {
+			if err := checkPulled(st, &dr, pulled); err != nil {
 				return nil, err
 			}
 		}
@@ -1459,8 +1446,6 @@ func Summarize(docs []DocReport) Summary {
 				s.NotApplicable++
 			case ReqNeedsRecheck:
 				s.NeedsRecheck++
-			case ReqSkipped:
-				s.Skipped++
 			}
 		}
 		for _, l := range d.LinksToCheck {

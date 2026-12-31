@@ -20,3 +20,11 @@ Backport, skip and the release branch pattern were dropped on Dec 31: links move
 **Tests:** `TestJSONNames`; the removed tests are `TestReleaseCheck`, `TestReleaseNewerAndRequired`, `TestMatchRelease`, `TestCutPoint` and `TestVerifyReleaseBranchAnswers`. gofmt, go vet and `go test -race` green on Linux, macOS and Windows.
 
 **Done when:** nothing in the repo mentions release patterns, cut points, backport or skip, and the tests pass.
+
+## What was found, and what differs
+
+- **The tag is Aashu's** (C03.2): `wire/v0.2.0` goes on `main` after this is merged there.
+- **`gitx.DefaultBranch` went too.** Only the old release check used it.
+- verify's `skipped` state, its count, `rules.release` and `waiting_on_owner` in the JSON report, and the "Skipped" label in the local UI are gone with the answers they were for.
+- `TestLoadOldCopyWithReleases` keeps the promise that a rules.json from before still loads. It holds the only mention of a release pattern left in the code. The docs of the earlier steps (`docs/connect-pull/`, `docs/plan/`) say what was true then and stay as they are.
+- `TestCutPoint` also covered `CurrentBranch`, which has its own test now.

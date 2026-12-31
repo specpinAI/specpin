@@ -350,11 +350,7 @@ func printOmitted(out io.Writer, omitted []drift.OmittedSymbol) {
 // changed, which are neither drift nor passing.
 func printVerifyPulled(out io.Writer, rep *drift.Report) {
 	r := rep.Rules
-	fmt.Fprintf(out, "Rules v%d, pulled %s.", r.Version, ago(r.PulledAt))
-	if r.Release != "" {
-		fmt.Fprintf(out, " On %s.", r.Release)
-	}
-	fmt.Fprintln(out)
+	fmt.Fprintf(out, "Rules v%d, pulled %s.\n", r.Version, ago(r.PulledAt))
 	if now().Sub(r.CheckedAt) > remote.StaleAfter {
 		fmt.Fprintf(out, "Rules last checked %s. Run specpin pull.\n", ago(r.CheckedAt))
 	}
@@ -384,7 +380,7 @@ func printVerifyPulled(out io.Writer, rep *drift.Report) {
 		sort.Slice(modules, func(i, j int) bool { return remote.LessModule(modules[i], modules[j]) })
 		for _, m := range modules {
 			fmt.Fprintln(out, remote.ModuleTitle(m))
-			printRequirements(out, d.Doc, byModule[m], r.Release)
+			printRequirements(out, d.Doc, byModule[m])
 			fmt.Fprintln(out)
 		}
 		if len(d.Omitted) > 0 {
@@ -453,12 +449,11 @@ func needsLine(s drift.ReqState) bool {
 }
 
 func printDocRequirements(out io.Writer, d drift.DocReport) {
-	printRequirements(out, d.Doc, d.Requirements, "")
+	printRequirements(out, d.Doc, d.Requirements)
 }
 
 // printRequirements prints every one of all that needs a line, worst first.
-// release is the release branch checked out, if it is one.
-func printRequirements(out io.Writer, doc string, all []drift.ReqReport, release string) {
+func printRequirements(out io.Writer, doc string, all []drift.ReqReport) {
 	reqs := make([]drift.ReqReport, 0, len(all))
 	for _, r := range all {
 		if needsLine(r.State) {
@@ -478,14 +473,7 @@ func printRequirements(out io.Writer, doc string, all []drift.ReqReport, release
 	}
 
 	for _, r := range reqs {
-		if r.State == drift.ReqSkipped {
-			fmt.Fprintf(out, "  %s skipped for %s: %s\n", r.ID, release, r.Text)
-			continue
-		}
 		fmt.Fprintf(out, "  %s %s: %s\n", r.ID, r.State, reqDetail(doc, r))
-		if r.WaitingOnOwner {
-			fmt.Fprintf(out, "      waiting on the owner: backport it to %s, or skip it\n", release)
-		}
 		for _, s := range r.Symbols {
 			if s.State == drift.SymOK {
 				continue
@@ -665,7 +653,6 @@ func summaryLine(s drift.Summary) string {
 		{s.NeedsRecheck, "to recheck"},
 		{s.Unlinked, "not linked"},
 		{s.Omitted, "omitted"},
-		{s.Skipped, "skipped"},
 		{s.Orphaned, "orphaned"},
 	}
 	var pieces []string

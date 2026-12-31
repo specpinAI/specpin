@@ -2,13 +2,19 @@
 
 ## Unreleased
 
+### Links are committed, and a release check like a pull request
+
+- **A connected repo's links are committed**, in `.specpin/links/`, one file per module and one line per link. They travel with the code through branches and merges, and a teammate or CI has them after a clone. Links you already have are moved there by the first command you run; commit them.
+- **`specpin connect` adds one line to `.gitattributes`**, so GitHub folds the link files in a pull request.
+- **Changed: `specpin release check --target <branch|commit>`** compares your latest commit with the target and checks only the rules whose links or linked code differ. It asks first (`--yes` doesn't), exits 3 when it finds a problem, and sends nothing.
+- **Removed:** the questions to the owner about release branches, with their answers and the release branch pattern. Links move with the code now, so nothing has to be asked.
+
 ### Connect and pull
 
 - **`specpin connect`** ties a repo to its SpecPin project and writes `specpin.yaml`, the one file to commit.
 - **`specpin pull`** gets the project's approved rules for this repo. `--dry-run` writes nothing; `--json` is for scripts.
 - **In a connected repo, `verify`, `link`, `ack`, `relink`, `export` and `ui` work on the pulled rules.** The doc's name can be left out: `specpin ack FR-3`. `verify` says how old the rules are and groups by module.
 - **`specpin recheck <ID>`** confirms or removes the links to a rule that changed. Until then they are "to recheck", which is neither drift nor passing.
-- **`specpin release check`** asks the owner about rules a release branch doesn't have: backport or skip.
 - **`whoami`** also shows the project inside a connected repo.
 - **Changed:** in a connected repo, `import`, `tag` and `approve <doc>` are refused, because rules are approved on the dashboard. Nothing changes in a repo that isn't connected.
 - **New exit code 4:** the server couldn't be asked, or said no. Drift stays 3.

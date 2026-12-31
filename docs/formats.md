@@ -733,12 +733,11 @@ types, in `wire/`:
 | Field | Meaning |
 |---|---|
 | `wire_version` | The version of the JSON shared with the server |
-| `project`, `repo` | Whose rules these are, with the repo's default branch and release pattern |
+| `project`, `repo` | Whose rules these are, with the repo's default branch |
 | `version` | The project's rules version. The next pull sends it |
 | `filter` | Which rules the server picked for this repo: modules, role, contract rules |
 | `pulled_at`, `checked_at`, `pulled_by` | When the rules came, when the server was last asked, and whose login was used |
 | `rules` | Every rule: `key`, `version`, `kind`, `text`, `module`, `roles`, `contract`, `text_hash`, `source`, `approved_at` |
-| `releases` | The owner's answers for this repo's release branches |
 | `previous` | Older wordings that a link still needs for its recheck |
 
 The same rules are kept as the doc `project-rules`, one approved version per
@@ -1125,18 +1124,40 @@ gets the identical exclusion, for the same reason.
 In a connected repo the report also has:
 
 - `rules`: the pulled rules it was checked against (`project`, `repo`,
-  `version`, `pulled_at`, `checked_at`), and `release` when a release branch
-  is checked out.
-- On a requirement, `module`, and `waiting_on_owner` while the owner hasn't
-  answered about this release branch.
-- Two more states. `needs_recheck`: the code is as it was, but the rule's
-  wording changed since it was linked. `skipped`: the owner said this release
-  branch does without the rule. `stale` never occurs there.
+  `version`, `pulled_at`, `checked_at`).
+- On a requirement, `module`.
+- One more state, `needs_recheck`: the code is as it was, but the rule's
+  wording changed since it was linked. `stale` never occurs there.
 - On the doc, `linkset` is 1 when there are committed links, and
   `links_to_check` lists every link whose rule changed or was retired, with
   both versions and, when it was kept, the old wording. A link with the state
   `not_pulled` was made against a newer rule than the ones here.
-- In the summary, `needs_recheck`, `skipped` and `orphaned` (links, not
+- In the summary, `needs_recheck` and `orphaned` (links, not
   requirements).
 
 None of these changes the exit code.
+
+## Release check result
+
+`specpin release check --json`:
+
+```json
+{
+  "head": "4f2a91c…",
+  "target": "9c03e7b…",
+  "target_kind": "branch",
+  "added": 1,
+  "changed": 1,
+  "only_on_target": 1,
+  "code_changed": 1,
+  "rules_checked": 4,
+  "findings": [
+    {"rule_key": "WAL-9", "symbol": "example.com/app/wallet.Hold", "kind": "only_on_target", "text": "only on main: not linked on this branch"}
+  ]
+}
+```
+
+`added`, `changed` and `only_on_target` count links that differ between the
+two commits. `code_changed` counts links that are the same on both while the
+code they watch isn't. `kind` is `drift`, `broken_link`, `needs_recheck`,
+`orphaned`, `only_on_target` or `not_pulled`.

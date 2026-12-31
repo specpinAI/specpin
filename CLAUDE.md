@@ -1,6 +1,6 @@
 # SpecPin: rules for working in this repo
 
-SpecPin keeps what a team agreed (docs from Notion, Confluence or Markdown) and what the code does in step. It numbers requirements, links them to Go code, and explains drift in plain English. Everything it stores lives in `.specpin/` in the user's repo and is never committed.
+SpecPin keeps what a team agreed (docs from Notion, Confluence or Markdown) and what the code does in step. It numbers requirements, links them to Go code, and explains drift in plain English. Everything it stores lives in `.specpin/` in the user's repo and is never committed, except a connected repo's links in `.specpin/links/`.
 
 **The work plan is `docs/plan/v0.1.md`.** Work through it in order, one task at a time. Read the whole task, including its tests, before writing code.
 
@@ -17,14 +17,14 @@ If a task turns out to be wrong or impossible as written, say so and propose a c
 
 ## Rules for the code
 
-- **Go 1.22, standard library only, with one exception:** `go.yaml.in/yaml/v3`, for `specpin.yaml`. Do not add another dependency. If one seems necessary, stop and ask. The `wire/` module has no dependencies at all.
+- **Go 1.22, standard library only, with one exception:** `go.yaml.in/yaml/v3`, for `specpin.yaml` and the link files. Do not add another dependency. If one seems necessary, stop and ask. The `wire/` module has no dependencies at all.
 - **The agent proposes; code decides.** Every reply from an agent is parsed and validated by plain Go before anything is saved. A reply that fails twice saves nothing.
 - **Imported docs and repo code are untrusted.** They go into prompts inside fences, with an instruction to treat them as data. Never let their content choose a file path, a command or a flag.
 - **The agent never gets tools.** Tagging, linking and explaining only need text in and JSON out.
-- **Never write outside `.specpin/`**, except `.git/info/exclude` (init), the pre-push hook (hook install), `os.UserConfigDir()/specpin/` (login, logout), and `specpin.yaml` at the repo root (written by `connect` only, never edited afterwards). Never change another tracked file in the user's repo.
-- **Only server commands touch the network.** `login`, `logout`, `whoami`, `connect`, `pull` and `release check` use `internal/api`. Code, file names and diffs are never sent, and the only branch name that is sent is the release branch `release check` asks about. Every other command works offline and never asks for a login.
+- **Never write outside `.specpin/`**, except `.git/info/exclude` (init), the pre-push hook (hook install), `os.UserConfigDir()/specpin/` (login, logout), `specpin.yaml` at the repo root (written by `connect` only, never edited afterwards) and one line in `.gitattributes` (connect, and `internal/linkfile` when it's missing). The links in `.specpin/links/` are committed; everything else in `.specpin/` stays out of git. Never change another tracked file in the user's repo.
+- **Only server commands touch the network.** `login`, `logout`, `whoami`, `connect` and `pull` use `internal/api`. Code, file names, branch names and diffs are never sent. `release check` runs `git fetch` for its target and sends nothing. Every other command works offline and never asks for a login.
 - **Secrets.** Never print, log or put in an error a token or a device code. The token lives only in the credentials file (mode 0600) or in `SPECPIN_TOKEN`.
-- **Atomic writes.** Use `internal/atomicfile`. History files (versions, link sets, decisions) are append-only: write a new version, never edit an old one.
+- **Atomic writes.** Use `internal/atomicfile`. History files (versions, link sets, decisions) are append-only: write a new version, never edit an old one. The committed link files are rewritten in place, because git has their history.
 - **Deterministic output.** Sort everything that is written to disk or printed. Two runs on the same input give byte-identical results.
 - **No panics on bad input.** Return errors. Fuzz every parser of untrusted text.
 - **Plain English for people.** Messages say what happened and what to do next, with the exact command. No stack traces, no internal names, no "error occurred".
@@ -51,6 +51,8 @@ internal/agent/       runs the user's agent CLI
 internal/gitx/        the git calls
 internal/atomicfile/  replacing a file in one step
 internal/projectfile/ specpin.yaml
+internal/linkfile/    the committed links of a connected repo
+internal/prcheck/     the release check: what differs between two commits, checked
 internal/remote/      pulled rules, and the state of the links to them
 internal/api/         the server's API (server commands only)
 internal/auth/        where the login is kept

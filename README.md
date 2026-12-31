@@ -4,7 +4,7 @@ SpecPin keeps what your team agreed and what your code does in step.
 
 A product owner, partner or architect writes the doc wherever they already write: Notion, Confluence, a Markdown file. SpecPin brings it in, numbers every requirement in it with an ID that stays stable as the doc changes, and keeps every version. Later stages link those requirements to code and tell you, in plain English, when the code stops matching.
 
-Everything lives in `.specpin/` inside your repo folder and is **never committed**. SpecPin adds it to `.git/info/exclude`, so not a single tracked file changes. (`specpin connect` writes one small file for you to commit, `specpin.yaml`; see [Your team's rules](#your-teams-rules).)
+Everything lives in `.specpin/` inside your repo folder and is **never committed**. SpecPin adds it to `.git/info/exclude`, so not a single tracked file changes. (When a repo is connected to your team's project, a few files are committed after all: see [Your team's rules](#your-teams-rules).)
 
 > Status: v0.1 in progress. This is week 1: import, tag, approve. Linking to code, drift checks and the local UI come next.
 
@@ -64,6 +64,7 @@ The imported doc is treated as untrusted: the prompt fences it and tells the age
   docs/<doc>/v<N>.json   the requirements of version N
   docs/<doc>/links/      which code carries each requirement
   remote/rules.json      your project's approved rules, after specpin pull
+  links/<module>.yaml    a connected repo's approved links. These are committed
 ```
 
 A doc has at most one unapproved version. Importing again before you approve replaces it.
@@ -92,15 +93,16 @@ The login is saved in your user config folder (`~/Library/Application Support/sp
 When the rules live in a SpecPin project, an owner approves them on the dashboard and every repo pulls the ones it needs:
 
 ```sh
-specpin connect      # find this repo's project, and write specpin.yaml. Commit that file
+specpin connect      # find this repo's project, and write specpin.yaml. Commit it
 specpin pull         # get the approved rules, and later the changes
 specpin init         # choose the agent that does the linking, once
-specpin link         # map the rules to code; then: specpin approve --links
+specpin link         # map the rules to code; then: specpin approve --links, and commit
 specpin verify       # check the code against the rules
 ```
 
 - **An owner adds the repo first**, on the dashboard under Repos. `connect` finds it by its remote, and never adds one itself. If two remotes belong to different projects, `specpin connect --remote <name>` picks one.
-- **`specpin.yaml` is the one file you commit.** It names the project and the repo, so teammates and CI only need `specpin pull`. It holds no rules, no roles and no secrets. Everything else stays in `.specpin/`, out of git.
+- **`specpin.yaml` is committed.** It names the project and the repo, so teammates and CI only need `specpin pull`. It holds no rules, no roles and no secrets.
+- **Links are committed too,** in `.specpin/links/`, one file per module. They travel with the code through branches and merges, so a teammate or CI checks the same links. One link is one line, so two branches rarely conflict. `connect` adds a line to `.gitattributes` that makes GitHub fold these files in a pull request. Everything else in `.specpin/` stays out of git.
 - **There is nothing to merge.** Pulled rules are a read-only copy, so `pull` replaces it. `specpin pull --dry-run` shows what would change and writes nothing.
 - **While a repo is connected, rules are approved on the dashboard.** `import`, `tag` and `approve <doc>` say so and stop. Linking, `ack` and `fix` stay on your computer, and you can leave out the doc's name: `specpin ack FR-3`.
 - **To disconnect,** delete `specpin.yaml` and the folder `.specpin/remote/`. Your local docs are in use again.
@@ -117,7 +119,27 @@ Needs recheck (the rule changed since the link was made):
 
 `specpin recheck FR-3` asks about each linked function. `--yes` confirms them all, and `--unlink` removes them, which is also how links to a retired rule go.
 
-**On a release branch** (`release/*`, unless the owner chose another pattern), `specpin release check` finds the rules approved after the release was cut that this branch doesn't have. It asks the owner about each one once: backport it, or skip it. The answers come with the next `pull`, and `verify` follows them.
+### Before a merge or a release
+
+`specpin release check` compares your latest commit with a branch or a commit, the way a pull request does. It checks only the rules whose links or linked code differ, from both sides:
+
+```
+$ specpin release check --target main
+Fetching main ... done
+Run the release check of feature/wallet (HEAD 4f2a91c) against main (9c03e7b)? [y/N] y
+Links: 1 added, 1 changed, 1 only on main
+Linked code changed: 1 link
+Checking 4 rules ...
+  WAL-3   linked to v2, the rule is now v3. Run specpin recheck WAL-3
+  WAL-9   only on main: not linked on this branch
+  WAL-20  drift: refund limit in code is 50000, rule says 20000
+3 problems. Nothing was sent; your PR's check will report the same.
+```
+
+- **`--target`** is a branch, fetched first so you compare with its latest commit, or a commit. `--remote` names another remote than `origin`.
+- **Uncommitted changes aren't checked,** and it says so. For those, use `specpin link` and `specpin verify`.
+- **Your own agent judges** whether changed code still does what the rule says, like `verify --explain`. Without an agent, every change to linked code is listed.
+- **`--yes`** runs it without asking, and `--json` prints the result for a script. In CI, fetch the whole history first (`fetch-depth: 0`).
 
 ### Exit codes
 
@@ -126,8 +148,8 @@ Needs recheck (the rule changed since the link was made):
 | 0 | Fine |
 | 1 | It didn't work, and trying again may help: offline, or the server is busy |
 | 2 | The command can't be used like that |
-| 3 | `verify` found drift |
-| 4 | Couldn't check: not logged in, no access, or the server said no |
+| 3 | `verify` found drift, or `release check` found a problem |
+| 4 | Couldn't check: not logged in, no access, or the server said no. For `release check`: the target wasn't found or fetched, or a links file can't be read |
 
 ### What leaves your computer
 
@@ -135,10 +157,9 @@ Needs recheck (the rule changed since the link was made):
 |---|---|
 | `connect` | The names of your remotes, their addresses without any user name, password or token (it prints each one), and the ID of the first commit |
 | `pull` | The repo's ID and the version of the rules you have |
-| `release check` | The repo's ID, the release branch's name, the commit it was cut at and when, and the IDs of the missing rules |
 | `whoami` | The repo's ID |
 
-With each call go your login, SpecPin's version and your operating system. **Code, file names, diffs, links and other branch names are never sent.** Every other command works offline.
+With each call go your login, SpecPin's version and your operating system. **Code, file names, diffs, links and branch names are never sent.** `release check` sends nothing: it only runs `git fetch` for the target. Every other command works offline.
 
 ## The agent command
 
@@ -153,8 +174,8 @@ Any CLI that reads a prompt on stdin and prints the reply works. Edit `agent.com
 
 ## Design choices
 
-- **Nearly standard library only.** One small binary. The single dependency is `go.yaml.in/yaml/v3`, which reads `specpin.yaml`.
-- **Outside git, tied to git.** See [docs/decisions/0001](docs/decisions/0001-docs-live-outside-the-repo.md).
+- **Nearly standard library only.** One small binary. The single dependency is `go.yaml.in/yaml/v3`, which reads `specpin.yaml` and the link files.
+- **Outside git, tied to git.** See [docs/decisions/0001](docs/decisions/0001-docs-live-outside-the-repo.md), and [0006](docs/decisions/0006-committed-links.md) for the links your team shares.
 - **Bring your own agent.** SpecPin never trains or hosts a model.
 
 ## Next

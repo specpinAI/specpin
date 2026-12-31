@@ -23,4 +23,4 @@ A repo that isn't connected works as before, with nothing committed.
 - `project-rules` (0005) has no approved link sets of its own any more. `linkfile.Approved` gives any doc's approved links, wherever they are kept.
 - After a squash or a rebase, the commit a link names can be missing from the history. The latest commit where the linked code has the link's fingerprint shows the same code, so blame and explanations use that.
 - A link can be newer than the rules pulled here, when it came in with someone else's commit. verify says so and asks for a pull.
-- Release branches need nothing special, so backport, skip and the release branch pattern go away.
+- Release branches need nothing special, so asking an owner about each one goes away.
