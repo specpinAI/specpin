@@ -58,6 +58,7 @@ type entry struct {
 	RuleVersion  int              `yaml:"rule_version"`
 	RuleTextHash string           `yaml:"rule_text_hash"`
 	State        string           `yaml:"state"`
+	MadeBy       string           `yaml:"made_by"`
 	Status       store.LinkStatus `yaml:"status"`
 	How          string           `yaml:"how"`
 	Role         store.SymbolRole `yaml:"role"`
@@ -149,6 +150,7 @@ func fields(l Link) []string {
 			out = append(out, name+": "+quote(v))
 		}
 	}
+	add("made_by", l.MadeBy != "", l.MadeBy)
 	add("status", l.Status != "", l.Status)
 	add("how", l.How != "", l.How)
 	add("role", l.Role != "", l.Role)
@@ -231,7 +233,7 @@ func Parse(name string, data []byte) ([]Link, error) {
 				RefFingerprints: e.RefFingerprints, RefFiles: e.RefFiles, InitFingerprint: e.InitFingerprint,
 				OutsideCallsFingerprint: e.OutsideCallsFingerprint, AnchorStmtTotal: e.AnchorStmtTotal,
 				SiblingOverridesFingerprint: e.SiblingOverridesFingerprint,
-				RuleMark:                    store.RuleMark{RuleVersion: e.RuleVersion, RuleTextHash: e.RuleTextHash, State: stateOrCurrent(e.State), Commit: e.Commit},
+				RuleMark:                    store.RuleMark{RuleVersion: e.RuleVersion, RuleTextHash: e.RuleTextHash, State: stateOrCurrent(e.State), Commit: e.Commit, MadeBy: e.MadeBy},
 			},
 		})
 	}

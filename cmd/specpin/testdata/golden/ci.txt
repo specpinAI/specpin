@@ -1,0 +1,8 @@
+Rules v17 of Wallet, for specpinAI/SpecpinBackend.
+Fetching main ... done
+Links: 0 added, 0 changed, 0 only on main
+Linked code changed: 1 link
+Checking 1 rule ...
+  FR-1  drift: A refund can be 0, and the rule wants more.
+1 function changed with no rule linked (warning): wallet.Hold
+Sent to specpin: 2 findings, 0 notes. See the specpin check on this PR.

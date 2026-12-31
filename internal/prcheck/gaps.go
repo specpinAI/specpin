@@ -16,20 +16,13 @@ import (
 // Tests are left out, and so are the paths the project's owner chose to
 // ignore. Generated files, testdata/ and vendor/ aren't in the code index.
 func (c *Comparison) gaps(rules *remote.Copy) ([]wire.Finding, error) {
-	ignored, err := newIgnore(rules.Ignore)
+	fs, err := c.Unlinked(rules, false)
 	if err != nil {
 		return nil, err
 	}
-	linked := map[string]bool{}
-	for _, l := range c.ours {
-		linked[l.ID] = true
-	}
 	var out []wire.Finding
-	for _, s := range c.changedFuncs() {
-		if linked[s.ID] || ignored.match(s.File) {
-			continue
-		}
-		f := wire.Finding{Module: c.moduleOf(s.File), Symbol: s.ID, File: s.File, Kind: wire.KindNotCovered, Side: wire.SideChanged, BodyHash: c.checker.Index().BodyHash(s)}
+	for _, s := range fs {
+		f := wire.Finding{Module: s.Module, Symbol: s.ID, File: s.File, Kind: wire.KindNotCovered, Side: wire.SideChanged, BodyHash: c.Index().BodyHash(s.Symbol)}
 		if _, was := c.baseIx.Lookup(s.ID); was {
 			f.Text = Short(s.ID) + " changed and no rule is linked to it"
 		} else {
@@ -150,4 +143,71 @@ func sameName(ix *codeindex.Index, id string) string {
 func tail(id string) string {
 	s := Short(id)
 	return s[strings.IndexByte(s, '.')+1:]
+}
+
+// Function is what a link can be suggested for, and the module it seems to
+// belong to ("" when that isn't clear).
+type Function struct {
+	codeindex.Symbol
+	Module string
+}
+
+// Unlinked lists the functions no link names: those of gaps, or, for a full
+// scan, every one in the repo.
+func (c *Comparison) Unlinked(rules *remote.Copy, all bool) ([]Function, error) {
+	ignored, err := newIgnore(rules.Ignore)
+	if err != nil {
+		return nil, err
+	}
+	linked := map[string]bool{}
+	for _, l := range c.ours {
+		linked[l.ID] = true
+	}
+	symbols := c.changedFuncs()
+	if all {
+		symbols = nil
+		for _, s := range c.Index().Symbols {
+			if !s.IsTest && (s.Kind == codeindex.KindFunc || s.Kind == codeindex.KindMethod) {
+				symbols = append(symbols, s)
+			}
+		}
+	}
+	var out []Function
+	for _, s := range symbols {
+		if !linked[s.ID] && !ignored.match(s.File) {
+			out = append(out, Function{s, c.moduleOf(s.File)})
+		}
+	}
+	return out, nil
+}
+
+// ByModule arranges functions for a question about links: under each module
+// whose rules they may carry. One whose module isn't clear is under all of
+// them, and every one is under the project-wide rules.
+func ByModule(rules *remote.Copy, fs []Function) []wire.ModuleFunctions {
+	out := []wire.ModuleFunctions{}
+	for _, m := range remote.Modules(rules) {
+		mf := wire.ModuleFunctions{Module: m}
+		for _, f := range fs {
+			if m == "" || f.Module == "" || f.Module == m {
+				mf.Functions = append(mf.Functions, wire.Function{Symbol: f.ID, File: f.File, Signature: f.Signature, Doc: f.Doc})
+			}
+		}
+		if len(mf.Functions) > 0 {
+			out = append(out, mf)
+		}
+	}
+	return out
+}
+
+// Suggest marks the findings that these links would settle.
+func (r *Result) Suggest(links []wire.SuggestedLink) {
+	symbols, rules := map[string]bool{}, map[string]bool{}
+	for _, l := range links {
+		symbols[l.Symbol], rules[l.RuleKey] = true, true
+	}
+	for i := range r.Findings {
+		f := &r.Findings[i]
+		f.Suggested = (f.Kind == wire.KindNotCovered && symbols[f.Symbol]) || (f.Kind == wire.KindNotBuilt && rules[f.RuleKey])
+	}
 }

@@ -138,10 +138,10 @@ func Newest(root string, commits []string) string {
 	return strings.Fields(out)[0]
 }
 
-// FileCommits lists up to n commits on HEAD's history that changed file,
+// FileCommits lists up to n commits on head's history that changed file,
 // newest first.
-func FileCommits(root, file string, n int) []string {
-	out, err := run(root, "log", "-n", strconv.Itoa(n), "--format=%H", "HEAD", "--", file)
+func FileCommits(root, head, file string, n int) []string {
+	out, err := run(root, "log", "-n", strconv.Itoa(n), "--format=%H", head, "--", file)
 	if err != nil {
 		return nil
 	}

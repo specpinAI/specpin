@@ -72,7 +72,7 @@ func ApprovedLinks(ix *codeindex.Index, c *remote.Copy, links []linkfile.Link) f
 	}
 	direct, whole := linkedSymbols(linkfile.Items(links))
 	return func(l linkfile.Link) bool {
-		return l.ID != "" && c.Approved(l.RuleKey, l.ID, bodyHash(ix, checkSymbol(l.SymbolRef, ix, direct, whole)))
+		return l.ID != "" && c.Approved(l.RuleKey, l.ID, bodyHash(ix, checkLink(l.SymbolRef, ix, direct, whole)))
 	}
 }
 

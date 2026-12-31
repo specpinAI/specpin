@@ -139,6 +139,10 @@ type Approval struct {
 
 // ---- model work for CI ----
 
+// ExplainPromptVersion is the version of the judge's instructions. The CLI and
+// the server each have the text; this number says that they are the same.
+const ExplainPromptVersion = 1
+
 // CodeRef is one function's code. NotFound says that there is none by that
 // name.
 type CodeRef struct {

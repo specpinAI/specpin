@@ -446,7 +446,7 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 	if ls == nil || ls.Commit == "" {
 		return nil
 	}
-	bases := baseCommits(root, ls, items)
+	bases := baseCommits(root, "HEAD", ls, items)
 	if !gitx.CommitReachable(root, ls.Commit) && !bases.any() {
 		// Checked once per doc, before any of the git calls below that
 		// would otherwise all fail identically -- a shallow checkout

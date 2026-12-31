@@ -18,3 +18,15 @@ Decided Dec 31 evening (Aashu): on a laptop the binary keeps using the developer
 8. Never log or write the code sent. Errors print the status only.
 
 **Done when:** `specpin verify --explain` on a laptop still uses the developer's agent, and in CI on SpecpinBackend (with no model key in GitHub) a drift finding carries a verdict and a drafted rule wording from dev.specpin.dev, and a function whose meaning sits in a helper is judged with that helper's code.
+
+## What was found, and what differs
+
+- **⚠ There is no `internal/agent/asker.go` or Asker,** and no `model/` or `internal/secret` in this repo. `Explain` takes a function that sends a prompt. The release check now takes a `drift.Judge`: `AgentJudge` is the developer's agent with the same prompt and checks as before, and `ci.Server.Judge` is the server.
+- **The server gets the parts, not the prompt.** It has the prompt itself. `wire.ExplainPromptVersion` says that both sides have the same text.
+- **⚠ The code map finds functions of this repo by name:** functions in the same or an imported package, and methods in the same package. A method of another package isn't found; the judge can ask for it.
+- **⚠ Four changes are judged at once in CI,** or thirty changed functions would take up to half an hour. On a laptop still one.
+- **⚠ specpin's token lasts 15 minutes,** and a long check can take more. The job then gets a new one from GitHub and trades it again.
+- **Code that looks like it has a secret in it isn't sent** (the scan `specpin link` already has). A callee like that goes as its signature. The guide doesn't mention this.
+- **After three failed calls in a row** the model counts as away for this run. After "no model key", nothing is asked any more.
+- The code of functions called for the first time is already part of the new code. When that gets longer than 40 KB, only the function itself is sent, and the rest as callees.
+- An unsure judge is a finding, as the guide says for a second question back.

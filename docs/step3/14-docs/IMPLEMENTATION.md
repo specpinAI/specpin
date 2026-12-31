@@ -32,3 +32,8 @@ No branch filter: every PR is checked against its own target (decided Dec 31). â
 4. Changelog: "PR check in CI (step 3)".
 
 **Done when:** a person can add specpin to a repo's CI from docs/ci.md alone.
+
+## What was found, and what differs
+
+- **âš  The install line** uses the install script of `specpin-releases`, which is how the binary is meant to be released. That repo doesn't exist yet. Until then, a job can build it: `git clone --depth 1 https://github.com/specpinAI/specpin && cd specpin && go build -o /usr/local/bin/specpin ./cmd/specpin`, after `actions/setup-go`.
+- `docs/ci.md` also has the two lines of the workflow that matter, and what each message means.

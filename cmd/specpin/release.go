@@ -114,13 +114,8 @@ func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 			fmt.Fprintln(say)
 		}
 	}
-	switch {
-	case errors.Is(err, gitx.ErrTargetNotFound):
-		return exitWith(api.ExitNoCheck, "Couldn't find %s: it isn't a branch on %s or a commit git knows.", *target, *remoteName)
-	case errors.Is(err, gitx.ErrTargetNotFetched):
-		return exitWith(api.ExitNoCheck, "Couldn't fetch %s from %s. Check your connection and access, then try again.", *target, *remoteName)
-	case err != nil:
-		return err
+	if err != nil {
+		return targetError(err, *target, *remoteName)
 	}
 	res := releaseResult{Head: head, Target: t.Commit, TargetKind: t.Kind, Findings: []wire.Finding{}, Notes: []wire.Note{}}
 
@@ -153,15 +148,7 @@ func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 	}
 	res.Added, res.Changed, res.OnlyOnTarget = c.Count(linkfile.Added), c.Count(linkfile.Changed), c.Count(linkfile.OnlyOnTarget)
 	res.CodeChanged, res.RulesChecked = len(c.CodeChanged), c.Rules()
-	if res.RulesChecked == 0 {
-		fmt.Fprintf(say, "The links and the linked code are the same as on %s.\n", *target)
-	} else {
-		fmt.Fprintf(say, "Links: %d added, %d changed, %d only on %s\n", res.Added, res.Changed, res.OnlyOnTarget, *target)
-		if res.CodeChanged > 0 {
-			fmt.Fprintf(say, "Linked code changed: %s\n", count(res.CodeChanged, "link"))
-		}
-		fmt.Fprintf(say, "Checking %s ...\n", count(res.RulesChecked, "rule"))
-	}
+	printCompared(say, c)
 
 	judgeFailed := false
 	found, err := c.Check(rules, agentJudge(st, *timeout), func(err error) {

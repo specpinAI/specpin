@@ -19,3 +19,11 @@ Change on Dec 31 evening: CI is the linking safety net. Local linking stays as i
 Wire additions: `Link.MadeBy` (set to `ci` when the developer applies CI's suggestions, C13), `ShortlistRequest/Answer`, `ConfirmRequest/Answer`, `CheckRun.SuggestedLinks []SuggestedLink{RuleKey, RuleVersion, Module, Symbol, File}`.
 
 **Done when:** on a PR that adds an unlinked function for an existing rule, the job prints 'CI suggests 1 link', the working tree is unchanged, and the run carries the suggestion.
+
+## What was found, and what differs
+
+- **⚠ `wire.Link` doesn't exist.** `made_by` is in the committed link file, and `SuggestedLink` in the wire. Both were in time for `wire/v0.3.0`.
+- **⚠ A function whose module isn't clear is asked about in every module of the repo.** In a folder with links of one module, that module is taken. Every function is also held against the project-wide rules.
+- **Only pairs that were asked about count.** An answer with another function or another rule is dropped. The rule's version and module come from the pulled rules, not from the answer.
+- When asking for links fails, the job says so in a line and the check goes on.
+- `TestCIWritesNothingToRepo` and a comparison in every CI test hold that `git status` is the same before and after. The rules stay in memory too. Only caches go to `.specpin/cache/`, which git doesn't see.

@@ -5,6 +5,7 @@ package prcheck
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/drift"
@@ -23,6 +24,9 @@ type Comparison struct {
 	// CodeChanged is the links that are the same on both sides while the code
 	// they watch isn't. A change that breaks a rule mostly looks like this.
 	CodeChanged []linkfile.Link
+
+	// Workers is how many changes the judge is asked about at once. 0 is one.
+	Workers int
 
 	st           *store.Store
 	ours, theirs []linkfile.Link
@@ -118,6 +122,9 @@ type Result struct {
 	Notes    []wire.Note
 }
 
+// Index is the code at Head.
+func (c *Comparison) Index() *codeindex.Index { return c.checker.Index() }
+
 // Check checks what differs against the pulled rules. judge decides whether
 // changed code still does what its rule says; without one, every change to
 // linked code is a finding. A judge that fails doesn't stop the check: failed
@@ -125,19 +132,24 @@ type Result struct {
 func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(error)) (*Result, error) {
 	res := &Result{Findings: []wire.Finding{}, Notes: []wire.Note{}}
 	approved := drift.ApprovedLinks(c.checker.Index(), rules, c.ours)
-	for _, d := range c.changes() {
-		l := d.Link
+	changes := c.changes()
+	reports := make([]drift.SymbolReport, len(changes)) // the linked code as it is now
+	for i, d := range changes {
+		if d.Link.ID != "" {
+			reports[i] = c.checker.Check(d.Link.SymbolRef)
+		}
+	}
+	judged := c.judgeAll(changes, reports, rules, approved, judge)
+	for i, d := range changes {
+		l, sr := d.Link, reports[i]
 		f := wire.Finding{RuleKey: l.RuleKey, RuleVersion: l.RuleVersion, Module: l.Module, Symbol: l.ID, File: l.File, Side: d.Side}
 		add := func(kind, format string, a ...any) {
 			f := f
 			f.Kind, f.Text = kind, fmt.Sprintf(format, a...)
 			res.Findings = append(res.Findings, f)
 		}
-		var sr drift.SymbolReport
 		if l.ID != "" {
-			sr = c.checker.Check(l.SymbolRef)
-			f.BodyHash = c.checker.BodyHash(sr)
-			if f.BodyHash != "" {
+			if f.BodyHash = c.checker.BodyHash(sr); f.BodyHash != "" {
 				f.File = sr.File
 			}
 		}
@@ -157,7 +169,7 @@ func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(er
 		case !ok:
 			add(wire.KindNotPulled, "the rule isn't in the pulled copy. Run specpin pull")
 			continue
-		case l.RuleVersion > r.Version && l.RuleTextHash != r.TextHash:
+		case ahead(l, r):
 			add(wire.KindNotPulled, "linked to v%d, the pulled copy has v%d. Run specpin pull", l.RuleVersion, r.Version)
 			continue
 		}
@@ -165,16 +177,8 @@ func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(er
 		drifted := false
 		if l.ID != "" {
 			if sr.State == drift.SymMoved {
-				// The same code under another name. What it uses can still have
-				// changed, so it is checked there.
-				there := l.SymbolRef
-				there.ID = sr.ID
-				if now := c.checker.Check(there); now.State == drift.SymChanged {
-					sr, f.BodyHash = now, c.checker.BodyHash(now)
-				} else {
-					res.Notes = append(res.Notes, wire.Note{RuleKey: l.RuleKey, Symbol: l.ID, NewSymbol: sr.ID, NewFile: sr.File,
-						Text: fmt.Sprintf("renamed to %s in %s, same code. Update the link with specpin link", tail(sr.ID), sr.File)})
-				}
+				res.Notes = append(res.Notes, wire.Note{RuleKey: l.RuleKey, Symbol: l.ID, NewSymbol: sr.ID, NewFile: sr.File,
+					Text: fmt.Sprintf("renamed to %s in %s, same code. Update the link with specpin link", tail(sr.ID), sr.File)})
 			}
 			switch sr.State {
 			case drift.SymMissing:
@@ -195,15 +199,15 @@ func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(er
 					continue
 				}
 				text := changeText(l.ID, sr)
-				if judge != nil {
-					e, err := c.checker.Explain(l.RuleKey, r.Text, l.How, l.SymbolRef, sr, judge)
+				if v, asked := judged[i]; asked {
 					switch {
-					case err != nil:
-						failed(err)
-					case e.Verdict == drift.StillMatches:
+					case v.err != nil:
+						failed(v.err)
+						text += ". specpin couldn't judge it"
+					case v.Verdict == drift.StillMatches:
 						text = ""
 					default:
-						text = e.Why
+						text, f.ProposedRule = v.Why, v.ProposedRule
 					}
 				}
 				if drifted = text != ""; drifted {
@@ -227,6 +231,49 @@ func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(er
 	}
 	res.Findings = append(append(res.Findings, gaps...), c.notBuilt(rules)...)
 	return res, nil
+}
+
+// verdict is what the judge said about one change, or why it couldn't.
+type verdict struct {
+	*drift.Explanation
+	err error
+}
+
+// judgeAll asks the judge about every link whose code changed, by its place in
+// changes.
+func (c *Comparison) judgeAll(changes []linkfile.Change, reports []drift.SymbolReport, rules *remote.Copy, approved func(linkfile.Link) bool, judge drift.Judge) map[int]verdict {
+	out := map[int]verdict{}
+	if judge == nil {
+		return out
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, max(1, c.Workers))
+	for i, d := range changes {
+		l := d.Link
+		r, ok := rules.Rule(l.RuleKey)
+		if d.Side == linkfile.OnlyOnTarget || !ok || reports[i].State != drift.SymChanged || ahead(l, r) || approved(l) {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-slots }()
+			e, err := c.checker.Explain(l.RuleKey, r.Text, l.How, l.SymbolRef, reports[i], judge)
+			mu.Lock()
+			out[i] = verdict{e, err}
+			mu.Unlock()
+		}(i)
+	}
+	wg.Wait()
+	return out
+}
+
+// ahead reports whether a link was made against a newer rule than the copy
+// here has.
+func ahead(l linkfile.Link, r wire.Rule) bool {
+	return l.RuleVersion > r.Version && l.RuleTextHash != r.TextHash
 }
 
 // Warning reports whether a finding is only a warning: a gap, or a rule

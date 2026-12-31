@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"specpin.dev/specpin/internal/store"
+	"specpin.dev/specpin/wire"
 )
 
 //go:embed explain.md
@@ -22,7 +24,7 @@ var explainTemplate string
 // explain.md's instructions change meaningfully, so a stale cached
 // answer isn't reused under a prompt that would have asked something
 // different.
-const explainPromptVersion = "1"
+const explainPromptVersion = wire.ExplainPromptVersion
 
 // Verdict is the agent's judgment on whether a change still satisfies
 // a requirement.
@@ -44,6 +46,9 @@ type Explanation struct {
 	Why     string  `json:"why"`
 	By      string  `json:"by,omitempty"`
 	Cached  bool    `json:"cached,omitempty"`
+	// ProposedRule is drafted wording for the rule, for an owner who approves
+	// the change. Only the judge in CI drafts it.
+	ProposedRule string `json:"proposed_rule,omitempty"`
 }
 
 // Respond sends a prompt to an agent and returns its reply.
@@ -62,6 +67,9 @@ type ExplainInput struct {
 	// Identifiers names every symbol involved (old and new), bare
 	// (no package), so a reply that leaks one into "agreed" is caught.
 	Identifiers []string
+	// RuleKey and Symbol are set by the release check, which asks about one
+	// function at a time.
+	RuleKey, Symbol string
 }
 
 func explainPrompt(in ExplainInput) string {
@@ -211,7 +219,7 @@ func Explain(in ExplainInput, respond Respond, agentName string, now time.Time) 
 // everything that, if it changed, should produce a fresh answer
 // instead of reusing a stale one.
 func ExplainCacheKey(reqText, quote, oldFingerprint, newFingerprint string) string {
-	h := sha256.Sum256([]byte(reqText + "\x00" + quote + "\x00" + oldFingerprint + "\x00" + newFingerprint + "\x00" + explainPromptVersion))
+	h := sha256.Sum256([]byte(reqText + "\x00" + quote + "\x00" + oldFingerprint + "\x00" + newFingerprint + "\x00" + strconv.Itoa(explainPromptVersion)))
 	return hex.EncodeToString(h[:])
 }
 

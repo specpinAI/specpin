@@ -20,7 +20,7 @@ func mk(rule, symbol string, v int) Link {
 
 func full() Link {
 	l := mk("WAL-3", "x/wallet.ApproveRefund", 2)
-	l.State = store.LinkNeedsRecheck
+	l.State, l.MadeBy = store.LinkNeedsRecheck, store.MadeByCI
 	l.How = `Says "no" & stops: a, b} # not a comment` + "\nand goes on <here>"
 	l.SubStmts, l.SubField, l.SubLines, l.SubFingerprint = &[2]int{1, 2}, "Limit", &[2]int{4, 5}, "beef"
 	l.RefFingerprints = map[string]string{"x/wallet.max": "aa", "x/a.B": "bb"}
