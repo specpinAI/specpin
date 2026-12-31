@@ -14,3 +14,9 @@ Every finding about a function carries `body_hash`, computed on the machine that
 - The hash is the only thing about the code that leaves the machine in a finding. The code itself is never put in a finding.
 
 **Done when:** the tests pass and two runs on the same commit give the same hashes.
+
+## What was found, and what differs
+
+- **⚠ The drift engine's fingerprint is per declaration,** not per statement: SHA-256 of the printed syntax tree without comments, positions and the function's own name. That is the normalised body the guide asks for, so `body_hash` is that fingerprint with `b1:` in front.
+- **⚠ A function can drift without changing.** When a constant it uses goes from 20,000 to 50,000, the function is the same, and so would its hash be. An approval of 50,000 would then also cover 90,000. So when what the function uses is what changed, those hashes go into `body_hash` too.
+- `release check --json` has findings in the wire format now.

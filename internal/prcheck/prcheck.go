@@ -10,25 +10,8 @@ import (
 	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
+	"specpin.dev/specpin/wire"
 )
-
-// The kinds of a Finding.
-const (
-	KindDrift        = "drift"
-	KindBrokenLink   = "broken_link"
-	KindNeedsRecheck = "needs_recheck"
-	KindOrphaned     = "orphaned"
-	KindOnlyOnTarget = "only_on_target"
-	KindNotPulled    = "not_pulled"
-)
-
-// Finding is one thing a person should look at.
-type Finding struct {
-	RuleKey string `json:"rule_key"`
-	Symbol  string `json:"symbol"`
-	Kind    string `json:"kind"`
-	Text    string `json:"text"`
-}
 
 // Comparison is what differs between two commits.
 type Comparison struct {
@@ -112,42 +95,53 @@ func id(l linkfile.Link) string { return l.RuleKey + "\x00" + l.ID }
 // changed code still does what its rule says; without one, every change to
 // linked code is a finding. A judge that fails doesn't stop the check: failed
 // hears about it, and the change is a finding.
-func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(error)) ([]Finding, error) {
-	findings := []Finding{}
+func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(error)) ([]wire.Finding, error) {
+	findings := []wire.Finding{}
 	for _, d := range c.changes() {
 		l := d.Link
+		f := wire.Finding{RuleKey: l.RuleKey, RuleVersion: l.RuleVersion, Module: l.Module, Symbol: l.ID, File: l.File, Side: d.Side}
 		add := func(kind, format string, a ...any) {
-			findings = append(findings, Finding{RuleKey: l.RuleKey, Symbol: l.ID, Kind: kind, Text: fmt.Sprintf(format, a...)})
+			f := f
+			f.Kind, f.Text = kind, fmt.Sprintf(format, a...)
+			findings = append(findings, f)
+		}
+		var sr drift.SymbolReport
+		if l.ID != "" {
+			sr = c.checker.Check(l.SymbolRef)
+			f.BodyHash = c.checker.BodyHash(sr)
+			if f.BodyHash != "" {
+				f.File = sr.File
+			}
 		}
 		if d.Side == linkfile.OnlyOnTarget {
 			if c.linked(l.RuleKey) {
-				add(KindOnlyOnTarget, "only on %s: the link to %s", c.TargetName, Short(l.ID))
+				add(wire.KindOnlyOnTarget, "only on %s: the link to %s", c.TargetName, Short(l.ID))
 			} else {
-				add(KindOnlyOnTarget, "only on %s: not linked on this branch", c.TargetName)
+				add(wire.KindOnlyOnTarget, "only on %s: not linked on this branch", c.TargetName)
 			}
 			continue
 		}
 		r, ok := rules.Rule(l.RuleKey)
 		switch {
 		case !ok && l.State == store.LinkOrphaned:
-			add(KindOrphaned, "the rule was retired. Run specpin recheck %s --unlink", l.RuleKey)
+			add(wire.KindOrphaned, "the rule was retired. Run specpin recheck %s --unlink", l.RuleKey)
 			continue
 		case !ok:
-			add(KindNotPulled, "the rule isn't in the pulled copy. Run specpin pull")
+			add(wire.KindNotPulled, "the rule isn't in the pulled copy. Run specpin pull")
 			continue
 		case l.RuleVersion > r.Version && l.RuleTextHash != r.TextHash:
-			add(KindNotPulled, "linked to v%d, the pulled copy has v%d. Run specpin pull", l.RuleVersion, r.Version)
+			add(wire.KindNotPulled, "linked to v%d, the pulled copy has v%d. Run specpin pull", l.RuleVersion, r.Version)
 			continue
 		}
+		f.RuleVersion, f.Module = r.Version, r.Module
 		drifted := false
 		if l.ID != "" {
-			sr := c.checker.Check(l.SymbolRef)
 			switch sr.State {
 			case drift.SymMissing:
 				if sr.ParseError != "" {
-					add(KindBrokenLink, "%s can't be read: %s", Short(l.ID), sr.ParseError)
+					add(wire.KindBrokenLink, "%s can't be read: %s", Short(l.ID), sr.ParseError)
 				} else {
-					add(KindBrokenLink, "%s isn't in the code any more (%s)", Short(l.ID), l.File)
+					add(wire.KindBrokenLink, "%s isn't in the code any more (%s)", Short(l.ID), l.File)
 				}
 				continue
 			case drift.SymChanged:
@@ -164,7 +158,7 @@ func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(er
 					}
 				}
 				if drifted = text != ""; drifted {
-					add(KindDrift, "%s", text)
+					add(wire.KindDrift, "%s", text)
 				}
 			}
 		}
@@ -172,9 +166,9 @@ func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(er
 		remote.Mark(links, rules)
 		if links[0].State == store.LinkNeedsRecheck && !drifted {
 			if l.RuleVersion > 0 && l.RuleVersion < r.Version {
-				add(KindNeedsRecheck, "linked to v%d, the rule is now v%d. Run specpin recheck %s", l.RuleVersion, r.Version, l.RuleKey)
+				add(wire.KindNeedsRecheck, "linked to v%d, the rule is now v%d. Run specpin recheck %s", l.RuleVersion, r.Version, l.RuleKey)
 			} else {
-				add(KindNeedsRecheck, "the rule changed since it was linked. Run specpin recheck %s", l.RuleKey)
+				add(wire.KindNeedsRecheck, "the rule changed since it was linked. Run specpin recheck %s", l.RuleKey)
 			}
 		}
 	}

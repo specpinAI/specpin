@@ -334,6 +334,16 @@ func (ix *Index) ReferenceFingerprint(sym Symbol) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// BodyHashPrefix says how a body hash is made, so that can change later.
+const BodyHashPrefix = "b1:"
+
+// BodyHash is sym's fingerprint, in the form that leaves this machine. The
+// same code has the same hash whatever its name and file, and however it is
+// commented and laid out.
+func (ix *Index) BodyHash(sym Symbol) string {
+	return BodyHashPrefix + ix.ReferenceFingerprint(sym)
+}
+
 // Build indexes the live working tree rooted at root.
 func Build(root string, opts Options) (*Index, error) {
 	files, err := gatherLive(root)

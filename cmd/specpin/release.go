@@ -20,19 +20,20 @@ import (
 	"specpin.dev/specpin/internal/projectfile"
 	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
+	"specpin.dev/specpin/wire"
 )
 
 // releaseResult is what release check --json prints.
 type releaseResult struct {
-	Head         string            `json:"head"`
-	Target       string            `json:"target"`
-	TargetKind   string            `json:"target_kind"` // branch or commit
-	Added        int               `json:"added"`
-	Changed      int               `json:"changed"`
-	OnlyOnTarget int               `json:"only_on_target"`
-	CodeChanged  int               `json:"code_changed"` // the same link on both sides, but not the same code
-	RulesChecked int               `json:"rules_checked"`
-	Findings     []prcheck.Finding `json:"findings"`
+	Head         string         `json:"head"`
+	Target       string         `json:"target"`
+	TargetKind   string         `json:"target_kind"` // branch or commit
+	Added        int            `json:"added"`
+	Changed      int            `json:"changed"`
+	OnlyOnTarget int            `json:"only_on_target"`
+	CodeChanged  int            `json:"code_changed"` // the same link on both sides, but not the same code
+	RulesChecked int            `json:"rules_checked"`
+	Findings     []wire.Finding `json:"findings"`
 }
 
 // inTerminal reports whether a person can answer a question. A variable so
@@ -120,7 +121,7 @@ func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 	case err != nil:
 		return err
 	}
-	res := releaseResult{Head: head, Target: t.Commit, TargetKind: t.Kind, Findings: []prcheck.Finding{}}
+	res := releaseResult{Head: head, Target: t.Commit, TargetKind: t.Kind, Findings: []wire.Finding{}}
 
 	branch, err := gitx.CurrentBranch(root)
 	if err != nil {
@@ -229,7 +230,7 @@ func agentJudge(st *store.Store, timeout time.Duration) drift.Judge {
 
 // printFindings prints a line for each finding, and one for those that say
 // the same about a rule. It returns how many lines that were.
-func printFindings(out io.Writer, findings []prcheck.Finding) int {
+func printFindings(out io.Writer, findings []wire.Finding) int {
 	width := 0
 	for _, f := range findings {
 		width = max(width, len(f.RuleKey))
@@ -237,7 +238,7 @@ func printFindings(out io.Writer, findings []prcheck.Finding) int {
 	seen := map[string]bool{}
 	for _, f := range findings {
 		text := f.Text
-		if f.Kind == prcheck.KindDrift {
+		if f.Kind == wire.KindDrift {
 			text = "drift: " + text
 		}
 		line := fmt.Sprintf("  %-*s  %s", width, f.RuleKey, text)

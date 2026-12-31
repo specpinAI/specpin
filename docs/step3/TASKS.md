@@ -20,7 +20,7 @@ These are done and aren't repeated here; their docs stay in `docs/connect-pull/`
 - [x] C02 Release check against a target (`02-release-check-target/`, 8 of 8 tasks)
 - [ ] C03 Wire v0.2.0 and what goes away (`03-wire-v020/`, 5 of 6 tasks)
 - [ ] C04 Wire v0.3.0 (`04-wire-v030/`, 4 of 5 tasks)
-- [ ] C05 Body hash of a linked function (`05-body-hash/`, 0 of 4 tasks)
+- [x] C05 Body hash of a linked function (`05-body-hash/`, 4 of 4 tasks)
 - [ ] C06 Approvals come down with pull (`06-approvals-in-pull/`, 0 of 6 tasks)
 - [ ] C07 Broken links and renames (`07-broken-links/`, 0 of 6 tasks)
 - [ ] C08 Not covered: changed code with no rule (`08-not-covered/`, 0 of 6 tasks)

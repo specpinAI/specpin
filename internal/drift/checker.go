@@ -1,6 +1,8 @@
 package drift
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"sort"
 	"strings"
@@ -60,6 +62,35 @@ func (c *Checker) Index() *codeindex.Index { return c.ix }
 // Check compares one link with the code.
 func (c *Checker) Check(ref store.SymbolRef) SymbolReport {
 	return checkSymbol(ref, c.ix, c.direct, c.whole)
+}
+
+// BodyHash is the function's body hash as a finding carries it: what a later
+// run compares to see that the code is still what was found, or approved. It
+// covers what the link compares: the function, and what it uses when that is
+// what changed. The names and files aren't part of it. "" means the function
+// is gone.
+func (c *Checker) BodyHash(sr SymbolReport) string { return bodyHash(c.ix, sr) }
+
+func bodyHash(ix *codeindex.Index, sr SymbolReport) string {
+	sym, ok := ix.Lookup(sr.ID)
+	if !ok {
+		return ""
+	}
+	if len(sr.ChangedRefs) == 0 {
+		return ix.BodyHash(sym)
+	}
+	parts := []string{ix.BodyHash(sym)}
+	for _, id := range sr.ChangedRefs {
+		ref, ok := ix.Lookup(id)
+		if !ok {
+			parts = append(parts, "gone")
+			continue
+		}
+		parts = append(parts, ix.BodyHash(ref))
+	}
+	sort.Strings(parts[1:])
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))
+	return codeindex.BodyHashPrefix + hex.EncodeToString(sum[:])
 }
 
 // Fingerprint is one string for all the code a link watches: the function
