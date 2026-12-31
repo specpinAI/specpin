@@ -15,3 +15,11 @@ Change on Dec 31 evening: each PR also lists rules with no code.
 5. Contract rules and rules marked for another repo's role don't count (⚠ step two's role filter already decides which rules this repo pulls).
 
 **Done when:** a repo with one rule and no code for it shows one not built finding, and exit 0.
+
+## What was found, and what differs
+
+- **⚠ "Lost its code" needs three commits.** A branch that is simply behind lacks links the target got meanwhile, and would raise an alert for each. A rule lost its code when it had a link where this branch started, still has one on the target, and has none here.
+- **Three kinds of rules aren't listed:** contract rules, as the guide says; non-goals, which are met by having no code; and rules whose link says "not applicable", because a person approved that.
+- When only the target has the link and nothing was lost, the finding about that link is enough.
+- **⚠ Roles:** the server already sends only the rules for this repo's role, so there is nothing to filter here.
+- Built together with C07 and C08, because the three share the comparison.

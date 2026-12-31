@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"strings"
 
+	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/drift"
+	"specpin.dev/specpin/internal/gitx"
 	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
@@ -22,9 +24,15 @@ type Comparison struct {
 	// they watch isn't. A change that breaks a rule mostly looks like this.
 	CodeChanged []linkfile.Link
 
-	st      *store.Store
-	ours    []linkfile.Link
-	checker *drift.Checker
+	st           *store.Store
+	ours, theirs []linkfile.Link
+	checker      *drift.Checker
+
+	// The merge base: what this branch started from. The target can have moved
+	// on since, and that isn't this branch's change.
+	baseLinks    []linkfile.Link
+	baseIx       *codeindex.Index
+	changedFiles []string
 }
 
 // Count is how many links are on side s of the difference.
@@ -58,11 +66,10 @@ func Compare(st *store.Store, head, target, targetName string) (*Comparison, err
 	if c.ours, err = linkfile.LoadAt(st.Root, head); err != nil {
 		return nil, err
 	}
-	theirs, err := linkfile.LoadAt(st.Root, target)
-	if err != nil {
+	if c.theirs, err = linkfile.LoadAt(st.Root, target); err != nil {
 		return nil, fmt.Errorf("on %s, %w", targetName, err)
 	}
-	c.Diff = linkfile.Diff(c.ours, theirs)
+	c.Diff = linkfile.Diff(c.ours, c.theirs)
 	if c.checker, err = drift.NewChecker(st, st.Root, head, linkfile.Items(c.ours)); err != nil {
 		return nil, err
 	}
@@ -85,6 +92,20 @@ func Compare(st *store.Store, head, target, targetName string) (*Comparison, err
 		if there[i] != c.checker.Fingerprint(l.SymbolRef) {
 			c.CodeChanged = append(c.CodeChanged, l)
 		}
+	}
+
+	base := gitx.MergeBase(st.Root, head, target)
+	if base == "" {
+		base = target
+	}
+	if c.baseLinks, err = linkfile.LoadAt(st.Root, base); err != nil {
+		c.baseLinks = c.theirs // broken there, and mended since
+	}
+	if c.baseIx, err = codeindex.BuildAt(st.Root, base); err != nil {
+		return nil, err
+	}
+	if c.changedFiles, err = gitx.FilesBetween(st.Root, base, head); err != nil {
+		return nil, err
 	}
 	return c, nil
 }
@@ -143,12 +164,29 @@ func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(er
 		f.RuleVersion, f.Module = r.Version, r.Module
 		drifted := false
 		if l.ID != "" {
+			if sr.State == drift.SymMoved {
+				// The same code under another name. What it uses can still have
+				// changed, so it is checked there.
+				there := l.SymbolRef
+				there.ID = sr.ID
+				if now := c.checker.Check(there); now.State == drift.SymChanged {
+					sr, f.BodyHash = now, c.checker.BodyHash(now)
+				} else {
+					res.Notes = append(res.Notes, wire.Note{RuleKey: l.RuleKey, Symbol: l.ID, NewSymbol: sr.ID, NewFile: sr.File,
+						Text: fmt.Sprintf("renamed to %s in %s, same code. Update the link with specpin link", tail(sr.ID), sr.File)})
+				}
+			}
 			switch sr.State {
 			case drift.SymMissing:
-				if sr.ParseError != "" {
-					add(wire.KindBrokenLink, "%s can't be read: %s", Short(l.ID), sr.ParseError)
-				} else {
-					add(wire.KindBrokenLink, "%s isn't in the code any more (%s)", Short(l.ID), l.File)
+				f.MovedTo = sameName(c.checker.Index(), l.ID)
+				switch {
+				case sr.ParseError != "":
+					f.MovedTo = ""
+					add(wire.KindBrokenLink, "%s can't be read: %s", tail(l.ID), sr.ParseError)
+				case f.MovedTo != "":
+					add(wire.KindBrokenLink, "%s isn't in %s any more. There is one in %s, with other code", tail(l.ID), l.File, f.MovedTo)
+				default:
+					add(wire.KindBrokenLink, "%s isn't in the code any more (%s)", tail(l.ID), l.File)
 				}
 				continue
 			case drift.SymChanged:
@@ -183,7 +221,18 @@ func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(er
 			}
 		}
 	}
+	gaps, err := c.gaps(rules)
+	if err != nil {
+		return nil, err
+	}
+	res.Findings = append(append(res.Findings, gaps...), c.notBuilt(rules)...)
 	return res, nil
+}
+
+// Warning reports whether a finding is only a warning: a gap, or a rule
+// nobody has built yet. Neither ever fails a check.
+func Warning(f wire.Finding) bool {
+	return f.Kind == wire.KindNotCovered || f.Kind == wire.KindNotBuilt
 }
 
 // changes is everything to check, by rule and symbol.

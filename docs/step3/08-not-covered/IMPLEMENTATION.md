@@ -17,3 +17,13 @@ Decided Dec 31: a gap is a warning, reported to the dashboard, never a failure, 
 7. In `--json` they are findings with kind `not_covered`.
 
 **Done when:** a PR that changes one linked and one unlinked function reports the unlinked one as not covered, and exit 0 when the linked one is fine.
+
+## What was found, and what differs
+
+- **⚠ Compared with the merge base, not the target's latest commit.** If the target changed a function after this branch started, the two differ although this pull request didn't touch it. GitHub's "Files changed" compares the same way.
+- **⚠ What is skipped by default:** the code index never reads generated files, `testdata/`, `vendor/`, `node_modules/` or folders starting with `.` or `_`. Tests are read, and left out here.
+- A function that only got another name or file isn't new.
+- Only functions and methods count, not types, constants or variables.
+- The patterns of the ignore list are checked against git itself in a test. No library was needed.
+- **The summary names at most ten functions** and says how many more there are. `--json` has all.
+- The module of a gap is that of the other links in the file, or in the folder. When they disagree it is left empty.

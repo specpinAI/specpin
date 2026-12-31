@@ -128,7 +128,7 @@ func TestReleaseCheckAgainstCommit(t *testing.T) {
 	repo.Commit("feature")
 	repo.Git("remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone")) // a known commit needs no fetch
 	out, _, err := releaseCheck("yes\n", "--target", first[:8])
-	if !errors.Is(err, errNeedsAttention) || !strings.Contains(out, "against commit "+first[:7]+"? [y/N] ") || strings.Contains(out, "Fetching") || !strings.HasSuffix(out, "Checking 1 rule ...\n  FR-1  drift: wallet.PayRefund changed since it was linked\n1 problem. Nothing was sent; your PR's check will report the same.\n") {
+	if !errors.Is(err, errNeedsAttention) || !strings.Contains(out, "against commit "+first[:7]+"? [y/N] ") || strings.Contains(out, "Fetching") || !strings.HasSuffix(out, "Checking 1 rule ...\n  FR-1  drift: wallet.PayRefund changed since it was linked\n1 rule has no code (warning): FR-20\n1 problem. Nothing was sent; your PR's check will report the same.\n") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
@@ -186,7 +186,7 @@ func TestReleaseCheckSameCommit(t *testing.T) {
 	}
 	repo.Write("README.md", "x")
 	repo.Commit("only a readme")
-	if out, _, err := releaseCheck("y\n", "--target", "dev"); err != nil || !strings.HasSuffix(out, "The links and the linked code are the same as on dev. Nothing to check.\n") {
+	if out, _, err := releaseCheck("y\n", "--target", "dev"); err != nil || !strings.HasSuffix(out, "The links and the linked code are the same as on dev.\n1 rule has no code (warning): FR-20\nNo problems. Nothing was sent.\n") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
@@ -277,5 +277,20 @@ func TestReleaseCheckBrokenLinksFile(t *testing.T) {
 	repo.Git("reset", "-q", "--hard", "HEAD~1")
 	if _, _, err := releaseCheck("y\n", "--target", "dev"); exitCode(err) != 4 || !strings.HasPrefix(err.Error(), "on dev, .specpin/links/wallet.yaml") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestGapsDontChangeExitCode(t *testing.T) {
+	_, repo := setupRelease(t)
+	repo.Git("merge", "-q", "origin/main")
+	repo.Write("wallet/more.go", "package wallet\n\nfunc Hold() int { return 1 }\n\nfunc Free() int { return 2 }\n")
+	repo.Commit("two functions without a rule")
+	out, _, err := releaseCheck("y\n", "--target", "main")
+	if err != nil || !strings.HasSuffix(out, "\n2 functions changed with no rule linked (warnings): wallet.Free, wallet.Hold\nNo problems. Nothing was sent.\n") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, _, err = releaseCheck("", "--target", "main", "--yes", "--json")
+	if err != nil || strings.Count(out, `"kind": "not_covered"`) != 2 {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }

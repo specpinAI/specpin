@@ -154,17 +154,14 @@ func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 	res.Added, res.Changed, res.OnlyOnTarget = c.Count(linkfile.Added), c.Count(linkfile.Changed), c.Count(linkfile.OnlyOnTarget)
 	res.CodeChanged, res.RulesChecked = len(c.CodeChanged), c.Rules()
 	if res.RulesChecked == 0 {
-		if *asJSON {
-			return printJSON(out, res)
+		fmt.Fprintf(say, "The links and the linked code are the same as on %s.\n", *target)
+	} else {
+		fmt.Fprintf(say, "Links: %d added, %d changed, %d only on %s\n", res.Added, res.Changed, res.OnlyOnTarget, *target)
+		if res.CodeChanged > 0 {
+			fmt.Fprintf(say, "Linked code changed: %s\n", count(res.CodeChanged, "link"))
 		}
-		fmt.Fprintf(out, "The links and the linked code are the same as on %s. Nothing to check.\n", *target)
-		return nil
+		fmt.Fprintf(say, "Checking %s ...\n", count(res.RulesChecked, "rule"))
 	}
-	fmt.Fprintf(say, "Links: %d added, %d changed, %d only on %s\n", res.Added, res.Changed, res.OnlyOnTarget, *target)
-	if res.CodeChanged > 0 {
-		fmt.Fprintf(say, "Linked code changed: %s\n", count(res.CodeChanged, "link"))
-	}
-	fmt.Fprintf(say, "Checking %s ...\n", count(res.RulesChecked, "rule"))
 
 	judgeFailed := false
 	found, err := c.Check(rules, agentJudge(st, *timeout), func(err error) {
@@ -181,13 +178,19 @@ func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 		if err := printJSON(out, res); err != nil {
 			return err
 		}
-	} else if n := printFindings(out, found); n == 0 {
-		fmt.Fprintln(out, "No problems. Nothing was sent.")
 	} else {
-		fmt.Fprintf(out, "%s. Nothing was sent; your PR's check will report the same.\n", count(n, "problem"))
+		n := printFindings(out, found)
+		printGaps(out, found)
+		if n == 0 {
+			fmt.Fprintln(out, "No problems. Nothing was sent.")
+		} else {
+			fmt.Fprintf(out, "%s. Nothing was sent; your PR's check will report the same.\n", count(n, "problem"))
+		}
 	}
-	if len(res.Findings) > 0 {
-		return errNeedsAttention
+	for _, f := range res.Findings {
+		if !prcheck.Warning(f) {
+			return errNeedsAttention
+		}
 	}
 	return nil
 }
@@ -230,8 +233,40 @@ func agentJudge(st *store.Store, timeout time.Duration) drift.Judge {
 	}, cfg.Agent.Name, now())
 }
 
+// printGaps prints what is only a warning, a line for each kind.
+func printGaps(out io.Writer, r *prcheck.Result) {
+	var gaps, rules []string
+	for _, f := range r.Findings {
+		switch f.Kind {
+		case wire.KindNotCovered:
+			gaps = append(gaps, shortSymbolID(f.Symbol))
+		case wire.KindNotBuilt:
+			rules = append(rules, f.RuleKey)
+		}
+	}
+	if n := len(gaps); n == 1 {
+		fmt.Fprintf(out, "1 function changed with no rule linked (warning): %s\n", gaps[0])
+	} else if n > 1 {
+		fmt.Fprintf(out, "%d functions changed with no rule linked (warnings): %s\n", n, some(gaps))
+	}
+	if n := len(rules); n == 1 {
+		fmt.Fprintf(out, "1 rule has no code (warning): %s\n", rules[0])
+	} else if n > 1 {
+		fmt.Fprintf(out, "%d rules have no code (warnings): %s\n", n, some(rules))
+	}
+}
+
+// some lists the first ten, and says how many more there are.
+func some(names []string) string {
+	if n := len(names) - 10; n > 0 {
+		return strings.Join(names[:10], ", ") + fmt.Sprintf(" and %d more", n)
+	}
+	return strings.Join(names, ", ")
+}
+
 // printFindings prints a line for each note and finding, and one for those
-// that say the same about a rule. It returns how many lines are findings.
+// that say the same about a rule. It returns how many lines are
+// findings.
 func printFindings(out io.Writer, r *prcheck.Result) int {
 	type line struct{ key, text string }
 	var notes, problems []line
@@ -239,6 +274,9 @@ func printFindings(out io.Writer, r *prcheck.Result) int {
 		notes = append(notes, line{n.RuleKey, n.Text})
 	}
 	for _, f := range r.Findings {
+		if prcheck.Warning(f) {
+			continue
+		}
 		text := f.Text
 		if f.Kind == wire.KindDrift {
 			text = "drift: " + text
