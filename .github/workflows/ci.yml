@@ -33,7 +33,12 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      - name: go test -timeout 25m -race
+      # Go before 1.24 leaves out an ID that new versions of macOS insist on.
+      - name: Give test programs an ID on macOS
+        if: runner.os == 'macOS'
+        run: echo "GOFLAGS=-ldflags=-B=gobuildid" >> "$GITHUB_ENV"
+
+      - name: go test -race
         run: go test -race -timeout 25m ./...
 
       - name: the wire module
