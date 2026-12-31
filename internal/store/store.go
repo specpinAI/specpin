@@ -8,8 +8,9 @@
 //	  sources/<sha256>.md        imported text, exactly as it came in, never edited
 //	  docs/<slug>/doc.json       the doc and its version history
 //	  docs/<slug>/v<N>.json      requirements tagged in version N
+//	  links/<module>.yaml        a connected repo's approved links (internal/linkfile)
 //
-// Nothing here is committed to the repo. Versions come from this folder,
+// Nothing here is committed to the repo, except links/. Versions come from this folder,
 // not from git; each approved version records the commit the code was at,
 // so any commit can later be matched to the doc version that was its baseline.
 package store
@@ -89,6 +90,9 @@ type Doc struct {
 	// Repo is the ID of the repo these rules were pulled for. Only the
 	// PulledDoc has one.
 	Repo string `json:"repo,omitempty"`
+	// LinksMoved says that links kept here before the committed link files
+	// existed were moved into them. It happens once.
+	LinksMoved bool `json:"links_moved,omitempty"`
 }
 
 // LatestLinkSet returns the newest link set, or nil.

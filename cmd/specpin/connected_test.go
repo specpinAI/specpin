@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"specpin.dev/specpin/internal/agent/agenttest"
 	"specpin.dev/specpin/internal/drift"
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/projectfile"
 	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/testrepo"
@@ -253,6 +255,7 @@ func TestVerifyReleaseBranchAnswers(t *testing.T) {
 		{RuleKey: "FR-1", Decision: wire.DecisionSkip}, {RuleKey: "FR-2", Decision: wire.DecisionBackport}, {RuleKey: "NFR-1", Decision: wire.DecisionPending},
 	}}}
 	mustRun(t, "pull")
+	repo.Commit("links")
 	repo.Checkout("release/1.2")
 	repo.Write("wallet/wallet.go", "package wallet\n\nfunc OldLimit() int { return 1000 }\n") // the rest isn't on this branch
 	repo.Commit("the release without the newer code")
@@ -321,24 +324,20 @@ func TestLinkStampsNothingWhenNotConnected(t *testing.T) {
 
 func TestLinkStoreKeepsOtherFields(t *testing.T) {
 	_, _, st := setupConnected(t)
-	d, err := st.Doc(store.PulledDoc)
-	if err != nil {
-		t.Fatal(err)
+	read := func() []store.LinkItem {
+		t.Helper()
+		links, err := linkfile.Load(st.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return linkfile.Items(links)
 	}
-	before, err := st.LinkItems(d.Slug, d.ApprovedLinkSet().K)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustRun(t, "recheck", "FR-1", "--yes") // nothing to confirm, so nothing is written
-	if again, _ := st.Doc(store.PulledDoc); len(again.LinkSets) != len(d.LinkSets) {
-		t.Fatal("a recheck that changes nothing must not add a link set")
-	}
+	before := read()
 	mustRun(t, "recheck", "FR-7", "--unlink")
-	d, _ = st.Doc(store.PulledDoc)
-	after, _ := st.LinkItems(d.Slug, d.ApprovedLinkSet().K)
+	after := read()
 	want := []store.LinkItem{before[0], before[1], before[3]}
 	if !reflect.DeepEqual(after, want) || after[0].Symbols[0].Fingerprint == "" || after[0].How == "" {
-		t.Fatalf("only FR-7's link goes, the rest stays byte for byte:\n%+v\nwant\n%+v", after, want)
+		t.Fatalf("only FR-7's link goes, the rest stays as it was:\n%+v\nwant\n%+v", after, want)
 	}
 }
 
@@ -371,7 +370,7 @@ func TestRecheckConfirmsLink(t *testing.T) {
 	var got []string
 	for _, l := range pulledLinks(t, st) {
 		if l.RuleKey == "FR-1" {
-			got = append(got, l.Symbol)
+			got = append(got, l.ID)
 			if l.State != store.LinkCurrent || l.RuleVersion != 3 {
 				t.Errorf("confirming takes the new version: %+v", l)
 			}
@@ -403,10 +402,13 @@ func TestRecheckOtherAnswers(t *testing.T) {
 	f.rules[0] = r("FR-1", 3, "Two other people approve a refund.")
 	f.rules = append(f.rules[:2], f.rules[3])
 	mustRun(t, "pull")
-	sets := func() int { d, _ := st.Doc(store.PulledDoc); return len(d.LinkSets) }
-	n := sets()
+	files := func() string {
+		b, _ := os.ReadFile(filepath.Join(st.Root, ".specpin", "links", "wallet.yaml"))
+		return string(b)
+	}
+	was := files()
 
-	if err := cmdRecheck([]string{"FR-1"}, strings.NewReader("n\n"), io.Discard); err != nil || sets() != n { // then EOF
+	if err := cmdRecheck([]string{"FR-1"}, strings.NewReader("n\n"), io.Discard); err != nil || files() != was { // then EOF
 		t.Fatalf("not now changes nothing: %v", err)
 	}
 	for args, want := range map[string]string{
@@ -602,5 +604,194 @@ func TestReleaseCheckRefusals(t *testing.T) {
 	repo.Remove(projectfile.Name)
 	if err := cmdRelease([]string{"check"}, io.Discard); exitCode(err) != 1 || !strings.Contains(err.Error(), "Run specpin connect") {
 		t.Errorf("not connected: %v", err)
+	}
+}
+
+// A link approved here is in a file git sees, and nothing else of .specpin/ is.
+func TestLinkCommandWritesCommittedFile(t *testing.T) {
+	_, repo, st := setupConnected(t)
+	status := repo.Git("status", "--porcelain", "-uall")
+	want := []string{"?? .gitattributes", "?? .specpin/links/notifications.yaml", "?? .specpin/links/project.yaml", "?? .specpin/links/wallet.yaml"}
+	if got := strings.Split(strings.TrimSpace(status), "\n"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("git status:\n%s", status)
+	}
+	b, _ := os.ReadFile(filepath.Join(repo.Dir, ".specpin", "links", "wallet.yaml"))
+	if n := strings.Count(string(b), "\n  - {rule: "); n != 3 || !strings.Contains(string(b), `{rule: "FR-1", symbol: "x/wallet.ApproveRefund", rule_version: 2, `) || !strings.Contains(string(b), `commit: "`+repo.Git("rev-parse", "HEAD")+`"`) {
+		t.Fatalf("got\n%s", b)
+	}
+	if d, _ := st.Doc(store.PulledDoc); len(d.LinkSets) != 0 {
+		t.Fatalf("the approved proposal is gone: %+v", d.LinkSets)
+	}
+	if out := mustRun(t, "links"); !strings.HasPrefix(out, "Wallet, approved links (.specpin/links):\n") {
+		t.Fatalf("got\n%s", out)
+	}
+
+	// A teammate's fresh clone checks the same links after a pull.
+	repo.Commit("links")
+	clone := repo.Clone(t)
+	clone.Chdir(t)
+	for _, args := range [][]string{{"verify"}, {"link", "--print-prompt"}, {"links"}} {
+		if err := run(args, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "Run specpin pull") {
+			t.Errorf("before the pull, specpin %v: %v", args, err)
+		}
+	}
+	mustRun(t, "pull")
+	if rep, err := verifyReport(t); err != nil || rep.Summary.OK != 4 {
+		t.Fatalf("%v %+v", err, rep.Summary)
+	}
+	if s := clone.Status(); s != "" {
+		t.Fatalf("a pull with nothing new leaves the clone clean:\n%s", s)
+	}
+}
+
+// Links kept by an earlier version move into the files on the first command,
+// with every field, and only then.
+func TestOldLinksMovedOnce(t *testing.T) {
+	_, repo, st := setupConnected(t)
+	links, err := linkfile.Load(repo.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := links[0].Commit
+	old := linkfile.Items(links)
+	for i := range old {
+		for j := range old[i].Symbols {
+			old[i].Symbols[j].Commit = "" // the link set had it
+		}
+	}
+	// As the earlier version left it: link sets l1 and l2, and a proposal l3.
+	if err := os.RemoveAll(filepath.Join(repo.Dir, ".specpin", "links")); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := st.Doc(store.PulledDoc)
+	d.LinksMoved = false
+	at := now()
+	for k := 1; k <= 3; k++ {
+		m := store.LinkSetMeta{K: k, DocVersion: 1, Status: store.LinkApproved, Commit: head, CreatedAt: at, ApprovedAt: &at}
+		if k == 3 {
+			m.Status, m.ApprovedAt = store.LinkProposed, nil
+		}
+		d.LinkSets = append(d.LinkSets, m)
+		if err := st.SaveLinkItems(d.Slug, k, 1, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SaveDoc(d); err != nil {
+		t.Fatal(err)
+	}
+
+	mustRun(t, "docs") // any command
+	moved, err := linkfile.Load(repo.Dir)
+	if err != nil || !reflect.DeepEqual(moved, links) {
+		t.Fatalf("%v\ngot  %+v\nwant %+v", err, moved, links)
+	}
+	d, _ = st.Doc(store.PulledDoc)
+	left, _ := filepath.Glob(filepath.Join(repo.Dir, ".specpin", "docs", store.PulledDoc, "links", "*"))
+	if !d.LinksMoved || len(d.LinkSets) != 1 || d.LinkSets[0].Status != store.LinkProposed || len(left) != 1 {
+		t.Fatalf("only the proposal stays: %+v %v", d.LinkSets, left)
+	}
+
+	// On a branch without links they don't come back.
+	if err := os.RemoveAll(filepath.Join(repo.Dir, ".specpin", "links")); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, "pull")
+	if again, _ := linkfile.Load(repo.Dir); len(again) != 0 {
+		t.Fatalf("moved twice: %+v", again)
+	}
+}
+
+// Two branches link different rules of one module, and git merges them.
+func TestLinksMergeAcrossBranches(t *testing.T) {
+	f, repo, _ := setupConnected(t)
+	f.version = 16
+	for _, k := range []string{"FR-3", "FR-20"} {
+		f.rules = append(f.rules, r(k, 1, "Rule "+k+"."))
+	}
+	mustRun(t, "pull")
+	repo.Commit("links")
+	link := func(branch, rule, fn string) {
+		t.Helper()
+		repo.Checkout(branch)
+		linkAndApprove(t, `{"items":[{"req":"`+rule+`","status":"implemented","how":"It does.","symbols":[{"id":"x/wallet.`+fn+`","role":"implements"}]}]}`, "--only", rule)
+		repo.Commit(rule)
+	}
+	link("one", "FR-3", "Log")
+	repo.Checkout("main")
+	link("two", "FR-20", "Log")
+	repo.Git("merge", "-q", "--no-edit", "one")
+	rep, err := verifyReport(t)
+	if err != nil || rep.Summary.OK != 6 {
+		t.Fatalf("both links are here: %v %+v", err, rep.Summary)
+	}
+
+	// A proposal made before a merge only changes the rules it is about.
+	path := filepath.Join(t.TempDir(), "links.json")
+	if err := os.WriteFile(path, []byte(`{"items":[{"req":"FR-3","status":"implemented","how":"Better.","symbols":[{"id":"x/wallet.Notify","role":"implements"}]}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo.Checkout("three")
+	mustRun(t, "link", "--from", path, "--only", "FR-3")
+	repo.Checkout("one") // without two's link to FR-20
+	mustRun(t, "approve", "--links")
+	links, _ := linkfile.Load(repo.Dir)
+	for _, l := range links {
+		if l.RuleKey == "FR-20" || (l.RuleKey == "FR-3" && l.ID != "x/wallet.Notify") {
+			t.Errorf("got %s %s", l.RuleKey, l.ID)
+		}
+	}
+}
+
+// A squash leaves the commit a link was approved at out of the history. The
+// old code is then found by its fingerprint.
+func TestExplainAfterASquash(t *testing.T) {
+	_, repo, _ := setupConnected(t)
+	repo.Checkout("feature")
+	repo.Commit("links")
+	repo.Git("checkout", "-q", "--orphan", "squashed")
+	repo.Commit("everything in one commit")
+	repo.Git("branch", "-D", "feature", "main")
+	repo.Git("reflog", "expire", "--expire=now", "--all")
+	repo.Git("gc", "-q", "--prune=now")
+	repo.Write("wallet/wallet.go", strings.Replace(walletCode, "amount > 0", "amount >= 0", 1))
+	repo.Commit("allow a refund of 0")
+	repo.Write("wallet/wallet.go", strings.Replace(walletCode, "amount > 0", "amount >= 1", 1))
+	repo.Commit("and take it back")
+
+	setAgentReply(t, repo, `{"verdict":"drifted","agreed":"A second person approves a refund.","built":"A refund is paid.","why":"It differs."}`)
+	var out bytes.Buffer
+	if err := run([]string{"verify", "--explain"}, &out, io.Discard); !errors.Is(err, errNeedsAttention) {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if p := agenttest.Prompts(t); !strings.Contains(p, "amount > 0") || !strings.Contains(p, "amount >= 1") {
+		t.Fatalf("the agent needs the approved code and the new:\n%s\n%s", p, out.String())
+	}
+	if s := out.String(); !strings.Contains(s, `"and take it back" (+1 earlier commit(s))`) {
+		t.Fatalf("blame starts at the commit found:\n%s", s)
+	}
+}
+
+// Links that came in with a merge can be newer than the rules pulled here.
+func TestVerifyLinksAheadOfThePull(t *testing.T) {
+	_, repo, _ := setupConnected(t)
+	links, _ := linkfile.Load(repo.Dir)
+	links[0].RuleVersion, links[0].RuleTextHash = 3, "sha256:newer"
+	links = append(links, linkfile.Link{RuleKey: "FR-40", Module: "Wallet", Status: store.Implemented, SymbolRef: links[0].SymbolRef})
+	if _, err := linkfile.Save(repo.Dir, links, func(string) (string, bool) { return "", false }); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runVerify(t)
+	if err != nil || !strings.Contains(out, "Run specpin pull:\n  FR-1  wallet.ApproveRefund\n  FR-40  wallet.ApproveRefund\n") || strings.Contains(out, "Orphaned") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+func TestVerifyWithAConflictInTheLinks(t *testing.T) {
+	_, repo, _ := setupConnected(t)
+	p := filepath.Join(".specpin", "links", "wallet.yaml")
+	b, _ := os.ReadFile(p)
+	repo.Write(p, "<<<<<<< HEAD\n"+string(b))
+	if _, err := runVerify(t); exitCode(err) != 1 || !strings.Contains(err.Error(), ".specpin/links/wallet.yaml can't be read") || !strings.Contains(err.Error(), "merge") {
+		t.Fatalf("got %v", err)
 	}
 }

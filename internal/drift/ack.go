@@ -9,6 +9,7 @@ import (
 
 	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/gitx"
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/store"
 )
 
@@ -67,13 +68,12 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 	if baseline == nil {
 		return nil, fmt.Errorf("%s has no approved baseline yet", slug)
 	}
-	ls := d.ApprovedLinkSet()
-	if ls == nil {
-		return nil, fmt.Errorf("%s has no approved link set yet; run `specpin link %s` and approve it first", slug, slug)
-	}
-	items, err := st.LinkItems(slug, ls.K)
+	ls, items, err := linkfile.Approved(st, d)
 	if err != nil {
 		return nil, err
+	}
+	if ls == nil {
+		return nil, fmt.Errorf("%s has no approved link set yet; run `specpin link %s` and approve it first", slug, slug)
 	}
 	idx := -1
 	for i, it := range items {
@@ -291,15 +291,23 @@ func Ack(st *store.Store, slug, reqID, note string, allowDirty bool, now time.Ti
 	newItems[idx] = store.LinkItem{Req: item.Req, Status: item.Status, How: item.How, Symbols: newSymbols, RuleMark: item.RuleMark}
 
 	k := len(d.LinkSets) + 1
-	if err := st.SaveLinkItems(slug, k, ls.DocVersion, newItems); err != nil {
-		return nil, err
-	}
 	t := now.UTC()
 	user := gitx.User(st.Root)
 	meta := store.LinkSetMeta{K: k, DocVersion: ls.DocVersion, Status: store.LinkApproved, Commit: ls.Commit, CreatedAt: t, ApprovedAt: &t, ApprovedBy: user, By: ls.By}
-	d.LinkSets = append(d.LinkSets, meta)
-	if err := st.SaveDoc(d); err != nil {
-		return nil, err
+	if slug == store.PulledDoc {
+		saved, err := linkfile.Replace(st, d, newItems)
+		if err != nil {
+			return nil, err
+		}
+		meta.K, meta.Notes = ls.K, saved.Notes
+	} else {
+		if err := st.SaveLinkItems(slug, k, ls.DocVersion, newItems); err != nil {
+			return nil, err
+		}
+		d.LinkSets = append(d.LinkSets, meta)
+		if err := st.SaveDoc(d); err != nil {
+			return nil, err
+		}
 	}
 	if err := st.AppendDecision(store.Decision{At: t, By: user, Kind: "ack", Doc: slug, Req: reqID, Commit: ls.Commit, Symbols: changes, Note: note}); err != nil {
 		return nil, err

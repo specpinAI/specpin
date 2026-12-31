@@ -202,10 +202,11 @@ func TestExplainInputNarrowsToSubRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
@@ -214,7 +215,7 @@ func TestExplainInputNarrowsToSubRange(t *testing.T) {
 	}
 	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	if !strings.Contains(in.OldCode, "minLen := 10") || strings.Contains(in.OldCode, "maxLen") || strings.Contains(in.OldCode, "func Register") {
 		t.Fatalf("old code should be only O-1's own line, got %q", in.OldCode)
 	}

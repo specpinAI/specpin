@@ -375,37 +375,3 @@ func ShowFileAt(root, commit, path string) ([]byte, error) {
 	}
 	return []byte(out), nil
 }
-
-// Exclude adds pattern to the repo's local exclude file (.git/info/exclude),
-// which git honours like .gitignore but never commits. That keeps .specpin/
-// out of the repo without changing a single tracked file.
-// It reports whether the file was changed.
-func Exclude(root, pattern string) (bool, error) {
-	p, err := run(root, "rev-parse", "--git-path", "info/exclude")
-	if err != nil {
-		return false, err
-	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(root, p)
-	}
-	data, err := os.ReadFile(p)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.TrimSpace(line) == pattern {
-			return false, nil
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return false, err
-	}
-	var b strings.Builder
-	b.Write(data)
-	if len(data) > 0 && !bytes.HasSuffix(data, []byte("\n")) {
-		b.WriteString("\n")
-	}
-	b.WriteString("# Added by specpin: docs and specs stay on this machine.\n")
-	b.WriteString(pattern + "\n")
-	return true, os.WriteFile(p, []byte(b.String()), 0o644)
-}

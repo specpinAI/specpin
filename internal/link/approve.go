@@ -39,9 +39,19 @@ func ApproveLinks(st *store.Store, slug string, allowDirty bool, now time.Time) 
 	}
 	t := now.UTC()
 	user := gitx.User(st.Root)
+	if d.Repo != "" {
+		saved, err := approvePulled(st, d, ls)
+		if err != nil {
+			return nil, err
+		}
+		done := *ls
+		done.Notes, ls = saved.Notes, &done
+	}
 	ls.Status, ls.ApprovedAt, ls.ApprovedBy = store.LinkApproved, &t, user
-	if err := st.SaveDoc(d); err != nil {
-		return nil, err
+	if d.Repo == "" {
+		if err := st.SaveDoc(d); err != nil {
+			return nil, err
+		}
 	}
 	if err := st.AppendDecision(store.Decision{At: t, By: user, Kind: "approve_links", Doc: slug}); err != nil {
 		return nil, err

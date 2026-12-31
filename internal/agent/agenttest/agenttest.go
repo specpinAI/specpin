@@ -51,6 +51,19 @@ func Command(t *testing.T, replies ...string) []string {
 	return []string{os.Args[0], "-test.run=^TestFakeAgentHelper$"}
 }
 
+// Prompts returns every prompt the fake agent was sent so far, joined.
+func Prompts(t *testing.T) string {
+	t.Helper()
+	var all strings.Builder
+	for i := 0; ; i++ {
+		b, err := os.ReadFile(fmt.Sprintf("%s.prompt%d", os.Getenv(EnvVar), i))
+		if err != nil {
+			return all.String()
+		}
+		all.Write(b)
+	}
+}
+
 func counterPath(repliesPath string) string { return repliesPath + ".counter" }
 
 // Helper implements the fake agent. Call it from a test named
@@ -98,6 +111,11 @@ func Helper(t *testing.T) {
 	}
 	if err := os.WriteFile(cp, []byte(strconv.Itoa(idx+1)), 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, "agenttest: writing counter:", err)
+		os.Exit(1)
+	}
+
+	if err := os.WriteFile(fmt.Sprintf("%s.prompt%d", repliesPath, idx), in, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "agenttest: keeping the prompt:", err)
 		os.Exit(1)
 	}
 

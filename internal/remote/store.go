@@ -152,7 +152,7 @@ func CarryPrevious(old, nu *Copy, needed func(key string, v int) bool) {
 	sort.SliceStable(nu.Previous, func(i, j int) bool {
 		a, b := nu.Previous[i], nu.Previous[j]
 		if a.Key != b.Key {
-			return LessKey(a.Key, b.Key)
+			return store.LessKey(a.Key, b.Key)
 		}
 		return a.Version < b.Version
 	})

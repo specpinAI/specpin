@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"specpin.dev/specpin/internal/codeindex"
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/tag"
 )
@@ -125,12 +126,9 @@ func prepare(st *store.Store, slug string, opts Options) (*prepared, error) {
 		return nil, err
 	}
 
-	approvedLS := d.ApprovedLinkSet()
-	var prevItems []store.LinkItem
-	if approvedLS != nil {
-		if prevItems, err = st.LinkItems(slug, approvedLS.K); err != nil {
-			return nil, err
-		}
+	approvedLS, prevItems, err := linkfile.Approved(st, d)
+	if err != nil {
+		return nil, err
 	}
 
 	reqsToSend := allReqs
@@ -258,7 +256,7 @@ func runBatches(st *store.Store, p *prepared, slug string, respond Respond, agen
 	if len(p.batches) == 0 {
 		// Everything needed was carried over; nothing to ask the agent.
 		res.Items = p.carried
-		k, err := save(st, p.doc, slug, p.baseline.N, res.Items, agentName, commit, now)
+		k, err := save(st, p.doc, slug, p.baseline.N, res.Items, nil, agentName, commit, now)
 		if err != nil {
 			return nil, err
 		}
@@ -290,7 +288,7 @@ func runBatches(st *store.Store, p *prepared, slug string, respond Respond, agen
 			}
 			if len(batchProblems) == 0 {
 				filled, notes := Fill(items, b.reqs, p.ix)
-				stamp(filled, b.reqs)
+				stamp(filled, b.reqs, commit)
 				allItems = append(allItems, filled...)
 				allNotes = append(allNotes, notes...)
 				ok = true
@@ -321,7 +319,7 @@ func runBatches(st *store.Store, p *prepared, slug string, respond Respond, agen
 		return res, ErrRejected
 	}
 
-	k, err := save(st, p.doc, slug, p.baseline.N, res.Items, agentName, commit, now)
+	k, err := save(st, p.doc, slug, p.baseline.N, res.Items, allItems, agentName, commit, now)
 	if err != nil {
 		return nil, err
 	}
@@ -341,15 +339,23 @@ func reqIDs(reqs []store.Requirement) []string {
 // save writes items as a new or replaced proposed link set, following
 // the same at-most-one-unapproved-link-set rule as doc versions: if the
 // latest link set is not yet approved, this replaces it in place rather
-// than adding another.
-func save(st *store.Store, d *store.Doc, slug string, docVersion int, items []store.LinkItem, agentName, commit string, now time.Time) (int, error) {
+// than adding another. asked is the items that aren't just carried over.
+func save(st *store.Store, d *store.Doc, slug string, docVersion int, items, asked []store.LinkItem, agentName, commit string, now time.Time) (int, error) {
 	k := len(d.LinkSets) + 1
 	replacing := false
 	if latest := d.LatestLinkSet(); latest != nil && latest.Status != store.LinkApproved {
 		k = latest.K
 		replacing = true
 	}
-	if err := st.SaveLinkItems(slug, k, docVersion, items); err != nil {
+	if d.Repo != "" {
+		ids := make([]string, len(asked))
+		for i, it := range asked {
+			ids[i] = it.Req
+		}
+		if err := st.SaveProposal(slug, k, docVersion, items, ids); err != nil {
+			return 0, err
+		}
+	} else if err := st.SaveLinkItems(slug, k, docVersion, items); err != nil {
 		return 0, err
 	}
 	meta := store.LinkSetMeta{K: k, DocVersion: docVersion, Status: store.LinkProposed, Commit: commit, CreatedAt: now.UTC(), By: agentName}

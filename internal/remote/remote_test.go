@@ -17,6 +17,10 @@ func rule(key string, v int, text string) wire.Rule {
 	return wire.Rule{ID: key, Key: key, Version: v, Kind: wire.KindFunctional, Text: text, TextHash: "sha256:" + text, Module: "Wallet", Roles: []string{"backend"}}
 }
 
+func link(key, symbol string, m store.RuleMark) Link {
+	return Link{RuleKey: key, SymbolRef: store.SymbolRef{ID: symbol, RuleMark: m}}
+}
+
 func cp(version int64, rules ...wire.Rule) *Copy {
 	return &Copy{WireVersion: 1, Version: version, Rules: rules, CheckedAt: time.Now()}
 }
@@ -88,7 +92,7 @@ func TestPullDiff(t *testing.T) {
 }
 
 func TestPullMarksNeedsRecheck(t *testing.T) {
-	links := []Link{{RuleKey: "FR-3", Symbol: "ApproveRefund", RuleMark: store.RuleMark{RuleVersion: 2, RuleTextHash: "sha256:a", State: store.LinkCurrent}}}
+	links := []Link{link("FR-3", "ApproveRefund", store.RuleMark{RuleVersion: 2, RuleTextHash: "sha256:a", State: store.LinkCurrent, Commit: "abc1234"})}
 	if n := Mark(links, cp(17, rule("FR-3", 3, "b"))); n != 1 || links[0].State != store.LinkNeedsRecheck {
 		t.Fatalf("version up must need recheck: %+v", links[0])
 	}
@@ -96,14 +100,14 @@ func TestPullMarksNeedsRecheck(t *testing.T) {
 	if n := Mark(links, cp(18, rule("FR-3", 3, "b"))); n != 0 || links[0].State != store.LinkNeedsRecheck {
 		t.Fatalf("pull must not clear it: %+v", links[0])
 	}
-	links[0].Recheck(rule("FR-3", 3, "b"))
-	if links[0].State != store.LinkCurrent || links[0].RuleVersion != 3 || links[0].RuleTextHash != "sha256:b" {
+	Recheck(&links[0], rule("FR-3", 3, "b"))
+	if links[0].State != store.LinkCurrent || links[0].RuleVersion != 3 || links[0].RuleTextHash != "sha256:b" || links[0].Commit != "abc1234" {
 		t.Fatalf("recheck: %+v", links[0])
 	}
 }
 
 func TestPullMarksOrphaned(t *testing.T) {
-	links := []Link{{RuleKey: "FR-7", RuleMark: store.RuleMark{RuleVersion: 1, State: store.LinkCurrent}}}
+	links := []Link{link("FR-7", "", store.RuleMark{RuleVersion: 1, State: store.LinkCurrent})}
 	Mark(links, cp(17, rule("FR-3", 1, "a")))
 	if links[0].State != store.LinkOrphaned {
 		t.Fatalf("retired rule: %+v", links[0])
@@ -117,9 +121,9 @@ func TestPullMarksOrphaned(t *testing.T) {
 
 func TestFirstPullComparesTextHash(t *testing.T) {
 	links := []Link{
-		{RuleKey: "FR-3", RuleMark: store.RuleMark{RuleTextHash: "sha256:same"}},
-		{RuleKey: "FR-4", RuleMark: store.RuleMark{RuleTextHash: "sha256:old"}},
-		{RuleKey: "FR-5"},
+		link("FR-3", "", store.RuleMark{RuleTextHash: "sha256:same"}),
+		link("FR-4", "", store.RuleMark{RuleTextHash: "sha256:old"}),
+		link("FR-5", "", store.RuleMark{}),
 	}
 	Mark(links, cp(1, rule("FR-3", 2, "same"), rule("FR-4", 1, "new"), rule("FR-5", 1, "x")))
 	if links[0].State != store.LinkCurrent || links[0].RuleVersion != 2 {

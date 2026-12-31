@@ -12,6 +12,7 @@ import (
 
 	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/gitx"
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/tag"
@@ -156,6 +157,8 @@ type SymbolReport struct {
 	// before it existed, or a bare whole-symbol link with no anchor
 	// at all).
 	OutsideAnchorChanged bool `json:"outside_anchor_changed,omitempty"`
+
+	linked string // the ID the link names, which differs from ID after a move
 }
 
 // ReqReport is one requirement's drift state. Explanation is left nil
@@ -242,7 +245,7 @@ type DocReport struct {
 type LinkToCheck struct {
 	Req    string `json:"req"`
 	Symbol string `json:"symbol,omitempty"` // "" when the link says nothing does this yet
-	State  string `json:"state"`            // store.LinkNeedsRecheck or store.LinkOrphaned
+	State  string `json:"state"`            // store.LinkNeedsRecheck, LinkOrphaned or LinkNotPulled
 	From   int    `json:"from,omitempty"`   // the rule version the link was made against; 0 when unknown
 	To     int    `json:"to,omitempty"`     // the rule's version now
 	Was    string `json:"was,omitempty"`    // the wording then, when it was kept
@@ -437,11 +440,15 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 	if err != nil {
 		return err
 	}
-	ls := d.ApprovedLinkSet()
+	ls, items, err := linkfile.Approved(st, d)
+	if err != nil {
+		return err
+	}
 	if ls == nil || ls.Commit == "" {
 		return nil
 	}
-	if !gitx.CommitReachable(root, ls.Commit) {
+	bases := baseCommits(root, ls, items)
+	if !gitx.CommitReachable(root, ls.Commit) && !bases.any() {
 		// Checked once per doc, before any of the git calls below that
 		// would otherwise all fail identically -- a shallow checkout
 		// (or a rewritten baseline) that never fetched back to this
@@ -465,6 +472,10 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 		for si := range req.Symbols {
 			sym := &req.Symbols[si]
 			if sym.State == SymOK || sym.File == "" {
+				continue
+			}
+			base := bases.of(req.ID, sym.linked)
+			if base == "" {
 				continue
 			}
 			file, lines := sym.File, sym.Lines
@@ -518,7 +529,7 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 			var commits []gitx.Commit
 			seenSHA := map[string]bool{}
 			for _, tgt := range targets {
-				cs, err := gitx.Blame(root, ls.Commit, tgt.File, tgt.Lines[0], tgt.Lines[1])
+				cs, err := gitx.Blame(root, base, tgt.File, tgt.Lines[0], tgt.Lines[1])
 				if err != nil {
 					return err
 				}
@@ -533,7 +544,7 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 		}
 	}
 
-	if hasNotImplemented {
+	if hasNotImplemented && gitx.CommitReachable(root, ls.Commit) {
 		changedFiles, err := gitx.ChangedFiles(root, ls.Commit, "HEAD")
 		if err != nil {
 			return err
@@ -733,11 +744,7 @@ func Fix(st *store.Store, slug, reqID, note string, now time.Time) error {
 func allCoveredSymbols(st *store.Store, docs []*store.Doc) (map[string]bool, error) {
 	covered := map[string]bool{}
 	for _, d := range docs {
-		ls := d.ApprovedLinkSet()
-		if ls == nil {
-			continue
-		}
-		items, err := st.LinkItems(d.Slug, ls.K)
+		_, items, err := linkfile.Approved(st, d)
 		if err != nil {
 			return nil, err
 		}
@@ -838,17 +845,16 @@ func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codein
 	}
 	dr := DocReport{Doc: d.Slug, Title: d.Title, Baseline: baseline.N}
 
-	approvedLS := d.ApprovedLinkSet()
+	approvedLS, all, err := linkfile.Approved(st, d)
+	if err != nil {
+		return DocReport{}, err
+	}
 	items := map[string]store.LinkItem{}
 	staleIDs := map[string]bool{}
 	linkedDirectly := map[string]bool{}
 	linkedWhole := map[string]bool{}
 	if approvedLS != nil {
 		dr.LinkSet = approvedLS.K
-		all, err := st.LinkItems(d.Slug, approvedLS.K)
-		if err != nil {
-			return DocReport{}, err
-		}
 		for _, it := range all {
 			items[it.Req] = it
 			// Built from the WHOLE doc's own approved link set, not
@@ -938,6 +944,7 @@ func checkRequirement(req store.Requirement, items map[string]store.LinkItem, st
 		// picks whichever is actually worse.
 		for _, ref := range item.Symbols {
 			sr := checkSymbol(ref, ix, linkedDirectly, linkedWhole)
+			sr.linked = ref.ID
 			rr.Symbols = append(rr.Symbols, sr)
 			state = worstReq(state, symToReqState(sr.State))
 		}

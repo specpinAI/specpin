@@ -181,10 +181,10 @@ func TestRemotesInWorktree(t *testing.T) {
 		t.Fatalf("worktree remotes: %+v %v", rs, err)
 	}
 	// The exclude line goes to the shared .git, once.
-	if wrote, err := Exclude(wt, "/.specpin/"); err != nil || !wrote {
-		t.Fatalf("first Exclude: %v %v", wrote, err)
+	if wrote, err := EnsureSpecpinExcluded(wt); err != nil || !wrote {
+		t.Fatalf("first call: %v %v", wrote, err)
 	}
-	if wrote, _ := Exclude(dir, "/.specpin/"); wrote {
+	if wrote, _ := EnsureSpecpinExcluded(dir); wrote {
 		t.Fatal("second call from the main checkout wrote the line again")
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".gitignore")); !os.IsNotExist(err) {

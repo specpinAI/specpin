@@ -140,6 +140,11 @@ func cmdAck(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if st.Connected() {
+		fmt.Fprintf(out, "%s is acked.\n", pos[1])
+		printNotes(out, ls.Notes)
+		return nil
+	}
 	fmt.Fprintf(out, "%s's %s is acked. Link set l%d is now approved.\n", pos[0], pos[1], ls.K)
 	return nil
 }
@@ -401,6 +406,7 @@ func printLinksToCheck(out io.Writer, links []drift.LinkToCheck) {
 	for _, part := range []struct{ state, title string }{
 		{store.LinkNeedsRecheck, "Needs recheck (the rule changed since the link was made):"},
 		{store.LinkOrphaned, "Orphaned (the rule was retired, or this repo doesn't get it any more):"},
+		{store.LinkNotPulled, "Not pulled (linked against newer rules than the ones here). Run specpin pull:"},
 	} {
 		printed := false
 		for i, l := range links {
@@ -421,6 +427,9 @@ func printLinksToCheck(out io.Writer, links []drift.LinkToCheck) {
 			fmt.Fprintf(out, "  %s%s  %s\n", l.Req, versions, linkName(l.Symbol))
 			if i+1 < len(links) && links[i+1].Req == l.Req {
 				continue // the wording and the command come once, after the last one
+			}
+			if part.state == store.LinkNotPulled {
+				continue
 			}
 			if part.state == store.LinkOrphaned {
 				fmt.Fprintf(out, "        Run specpin recheck %s --unlink.\n", l.Req)

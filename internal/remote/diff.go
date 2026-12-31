@@ -3,6 +3,7 @@ package remote
 import (
 	"sort"
 
+	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/wire"
 )
 
@@ -77,20 +78,7 @@ func sameStrings(a, b []string) bool {
 // SortByKey sorts xs by the rule key each one has, and keeps the order of
 // those with the same key.
 func SortByKey[T any](xs []T, key func(T) string) {
-	sort.SliceStable(xs, func(i, j int) bool { return LessKey(key(xs[i]), key(xs[j])) })
-}
-
-// LessKey orders FR-3 before FR-20: prefix first, then the number.
-func LessKey(a, b string) bool {
-	pa, na := splitKey(a)
-	pb, nb := splitKey(b)
-	if pa != pb {
-		return pa < pb
-	}
-	if na != nb {
-		return na < nb
-	}
-	return a < b
+	sort.SliceStable(xs, func(i, j int) bool { return store.LessKey(key(xs[i]), key(xs[j])) })
 }
 
 // Modules lists the modules the copy's rules belong to, by name, with
@@ -122,19 +110,4 @@ func ModuleTitle(m string) string {
 		return projectWide
 	}
 	return m
-}
-
-func splitKey(k string) (string, int) {
-	i := len(k)
-	for i > 0 && k[i-1] >= '0' && k[i-1] <= '9' {
-		i--
-	}
-	n := 0
-	for _, c := range k[i:] {
-		n = n*10 + int(c-'0')
-		if n > 1<<30 {
-			break
-		}
-	}
-	return k[:i], n
 }

@@ -20,6 +20,7 @@ import (
 	"specpin.dev/specpin/internal/agent"
 	"specpin.dev/specpin/internal/gitx"
 	"specpin.dev/specpin/internal/link"
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/tag"
@@ -205,7 +206,7 @@ func cmdInit(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	excluded, err := gitx.Exclude(root, "/"+store.DirName+"/")
+	excluded, err := gitx.EnsureSpecpinExcluded(root)
 	if err != nil {
 		return err
 	}
@@ -215,7 +216,11 @@ func cmdInit(args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "Set up %s\n", st.Dir)
 	if excluded {
-		fmt.Fprintln(out, "Added it to .git/info/exclude, so it is never committed. No tracked file was changed.")
+		if st.Connected() {
+			fmt.Fprintln(out, "Added it to .git/info/exclude, so only the links in "+linkfile.Dir+" are committed.")
+		} else {
+			fmt.Fprintln(out, "Added it to .git/info/exclude, so it is never committed. No tracked file was changed.")
+		}
 	}
 	fmt.Fprintf(out, "Agent: %s (%s)\n\n", *name, strings.Join(command, " "))
 	if st.Connected() {
@@ -245,11 +250,27 @@ func open() (*store.Store, error) {
 		return nil, err
 	}
 	if st.Connected() {
-		if _, err := remote.Current(st); err != nil {
+		c, err := remote.Current(st)
+		if err != nil {
 			return nil, err
+		}
+		moved, err := remote.MoveOld(st, c)
+		if err != nil {
+			return nil, err
+		}
+		if moved.Changed {
+			fmt.Fprintln(os.Stderr, "Moved this repo's links into "+linkfile.Dir+", where they are committed with the code.")
+			printNotes(os.Stderr, moved.Notes)
 		}
 	}
 	return st, nil
+}
+
+// printNotes prints what linkfile.Save has to say, a line each.
+func printNotes(out io.Writer, notes []string) {
+	for _, n := range notes {
+		fmt.Fprintln(out, n)
+	}
 }
 
 // errOnDashboard is a usage error's exit code without the usage text: the
@@ -694,6 +715,11 @@ func cmdApprove(args []string, out io.Writer) error {
 		ls, err := link.ApproveLinks(st, pos[0], *dirty, now())
 		if err != nil {
 			return err
+		}
+		if st.Connected() {
+			fmt.Fprintln(out, "The links are approved.")
+			printNotes(out, ls.Notes)
+			return nil
 		}
 		fmt.Fprintf(out, "%s's link set l%d is now approved.\n", pos[0], ls.K)
 		return nil
@@ -1251,8 +1277,16 @@ func cmdLinks(args []string, out io.Writer) error {
 	}
 
 	var ls *store.LinkSetMeta
+	var items []store.LinkItem
+	committed := false
 	if *k == 0 {
 		ls = d.LatestLinkSet()
+		if ls == nil && st.Connected() {
+			if ls, items, err = linkfile.Approved(st, d); err != nil {
+				return err
+			}
+			committed = true
+		}
 	} else {
 		for i := range d.LinkSets {
 			if d.LinkSets[i].K == *k {
@@ -1266,9 +1300,10 @@ func cmdLinks(args []string, out io.Writer) error {
 		}
 		return fmt.Errorf("%s has no link set l%d", pos[0], *k)
 	}
-	items, err := st.LinkItems(pos[0], ls.K)
-	if err != nil {
-		return err
+	if !committed {
+		if items, err = st.LinkItems(pos[0], ls.K); err != nil {
+			return err
+		}
 	}
 
 	if *asJSON {
@@ -1284,7 +1319,11 @@ func cmdLinks(args []string, out io.Writer) error {
 	if ls.Status == store.LinkApproved {
 		status = "approved"
 	}
-	fmt.Fprintf(out, "%s, link set l%d (%s, doc v%d):\n\n", d.Title, ls.K, status, ls.DocVersion)
+	if committed {
+		fmt.Fprintf(out, "%s, approved links (%s):\n\n", d.Title, linkfile.Dir)
+	} else {
+		fmt.Fprintf(out, "%s, link set l%d (%s, doc v%d):\n\n", d.Title, ls.K, status, ls.DocVersion)
+	}
 	for _, it := range items {
 		fmt.Fprintf(out, "  %s  %s  %s\n", it.Req, it.Status, it.How)
 		for _, s := range it.Symbols {

@@ -13,6 +13,7 @@ import (
 
 	"specpin.dev/specpin/internal/api"
 	"specpin.dev/specpin/internal/gitx"
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/projectfile"
 	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
@@ -98,7 +99,7 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
-	marked := remote.Mark(links.All, nu)
+	remote.Mark(links.All, nu)
 	if res.Changed {
 		remote.CarryPrevious(old, nu, func(key string, v int) bool {
 			for _, l := range links.All {
@@ -115,9 +116,10 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 			toCheck++
 		}
 	}
+	var saved linkfile.Saved
 	if !*dry {
 		// .specpin/ must be out of git before the first file is in it.
-		if _, err := gitx.Exclude(root, "/"+store.DirName+"/"); err != nil {
+		if _, err := gitx.EnsureSpecpinExcluded(root); err != nil {
 			return err
 		}
 		nu.CheckedAt = now().UTC()
@@ -127,10 +129,8 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 		if err := remote.Sync(st, nu); err != nil {
 			return err
 		}
-		if marked > 0 {
-			if err := links.Save(st, now()); err != nil {
-				return err
-			}
+		if saved, err = links.Save(st, nu); err != nil {
+			return err
 		}
 	}
 
@@ -142,24 +142,25 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 	}
 	if !res.Changed {
 		fmt.Fprintf(out, "Rules v%d, already current.\n", nu.Version)
+		printNotes(out, saved.Notes)
 		return nil
 	}
 	warnIfNoRemoteMatches(root, nu.Repo, errOut)
-	saved := fmt.Sprintf("%s saved.", count(len(nu.Rules), "rule"))
+	total := fmt.Sprintf("%s saved.", count(len(nu.Rules), "rule"))
 	if *dry {
-		saved = fmt.Sprintf("%s would be saved. This was a dry run, so nothing was written.", count(len(nu.Rules), "rule"))
+		total = fmt.Sprintf("%s would be saved. This was a dry run, so nothing was written.", count(len(nu.Rules), "rule"))
 	}
 	if old == nil {
 		fmt.Fprintf(out, "Project %s - repo %s\n", nu.Project.Name, nu.Repo.DisplayName)
 		fmt.Fprintf(out, "Rules v%d (new copy). %s\n", nu.Version, describeFilter(nu.Filter))
-		fmt.Fprintf(out, "  %s\n", saved)
+		fmt.Fprintf(out, "  %s\n", total)
 	} else {
 		fmt.Fprintf(out, "Rules v%d -> v%d.\n", old.Version, nu.Version)
 		printPullChanges(out, ch)
 		if !reflect.DeepEqual(old.Filter, nu.Filter) {
 			fmt.Fprintln(out, describeFilter(nu.Filter))
 		}
-		fmt.Fprintln(out, saved)
+		fmt.Fprintln(out, total)
 	}
 	if nu.Filter.Untagged {
 		fmt.Fprintln(out, "This repo isn't tied to modules yet, so it gets every module's rules. The project owner can tag it on the dashboard (Repos).")
@@ -171,6 +172,7 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 		}
 		fmt.Fprintf(out, "%d of your links %s at changed or retired rules. Run specpin verify.\n", toCheck, verb)
 	}
+	printNotes(out, saved.Notes)
 	if old == nil {
 		fmt.Fprintln(out, "Next: specpin verify")
 	}
