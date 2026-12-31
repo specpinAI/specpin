@@ -45,6 +45,8 @@ const (
 	MaxRuleText  = 8 << 10
 	MaxShortlist = 2000 // functions in one ShortlistRequest
 	MaxConfirm   = 200  // functions in one ConfirmRequest
+
+	MaxSuggestedLinks = 2000 // in one run
 )
 
 // Finding is one thing a person should look at. It holds names and numbers

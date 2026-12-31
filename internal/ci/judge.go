@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"specpin.dev/specpin/internal/api"
@@ -17,8 +18,9 @@ import (
 	"specpin.dev/specpin/wire"
 )
 
-// judgeTimeout is for one function, with the question back if there is one.
-var judgeTimeout = 60 * time.Second
+// judgeTimeout is for one function, with the question back if there is one. The
+// server takes up to 50 seconds for each.
+var judgeTimeout = 110 * time.Second
 
 // maxUnavailable is how many calls in a row may fail before the server's model
 // is taken to be away for this run.
@@ -199,11 +201,19 @@ func (s *Server) find(judged, name string) wire.CodeRef {
 
 // ---- links ----
 
-// maxConfirmBytes keeps one request to a size the server takes.
-const maxConfirmBytes = 400 << 10
+// The server asks its model four questions at a time, about this many functions
+// each, and must answer within a minute. So one request has four of them.
+const (
+	questions       = 4
+	shortlistAtOnce = 100
+	confirmAtOnce   = 10 * questions
+
+	maxConfirmBytes = 400 << 10
+	requestsAtOnce  = 2
+)
 
 // linkTimeout is for one request about many functions.
-var linkTimeout = 3 * time.Minute
+var linkTimeout = 70 * time.Second
 
 // Suggest asks which of these functions carry which rules. The first question
 // has names, signatures and comments only, and the second the code of the
@@ -213,16 +223,16 @@ func (s *Server) Suggest(modules []wire.ModuleFunctions) ([]wire.SuggestedLink, 
 	files := map[string]string{}
 	pairs := map[wire.Pair]bool{}
 	var order []wire.Pair
-	for _, part := range split(modules) {
-		for _, m := range part.Modules {
-			for _, f := range m.Functions {
-				files[f.Symbol] = f.File
-			}
+	for _, m := range modules {
+		for _, f := range m.Functions {
+			files[f.Symbol] = f.File
 		}
-		ans, err := call(s, func(ctx context.Context, c *api.Client) (*wire.ShortlistAnswer, error) { return c.Shortlist(ctx, part) })
-		if err != nil {
-			return nil, err
-		}
+	}
+	lists, err := callAll(s, split(modules), (*api.Client).Shortlist)
+	if err != nil {
+		return nil, err
+	}
+	for _, ans := range lists {
 		for _, p := range ans.Pairs {
 			if _, sent := files[p.Symbol]; sent && !pairs[wire.Pair{RuleKey: p.RuleKey, Symbol: p.Symbol}] {
 				pairs[wire.Pair{RuleKey: p.RuleKey, Symbol: p.Symbol}] = true
@@ -232,11 +242,11 @@ func (s *Server) Suggest(modules []wire.ModuleFunctions) ([]wire.SuggestedLink, 
 	}
 
 	var links []wire.SuggestedLink
-	for _, req := range s.confirmations(order, files) {
-		ans, err := call(s, func(ctx context.Context, c *api.Client) (*wire.ConfirmAnswer, error) { return c.Confirm(ctx, req) })
-		if err != nil {
-			return nil, err
-		}
+	confirmed, err := callAll(s, s.confirmations(order, files), (*api.Client).Confirm)
+	if err != nil {
+		return nil, err
+	}
+	for _, ans := range confirmed {
 		for _, l := range ans.Links {
 			if !pairs[wire.Pair{RuleKey: l.RuleKey, Symbol: l.Symbol}] {
 				continue // only what was asked about
@@ -250,7 +260,41 @@ func (s *Server) Suggest(modules []wire.ModuleFunctions) ([]wire.SuggestedLink, 
 	return links, nil
 }
 
-func call[T any](s *Server, do func(context.Context, *api.Client) (*T, error)) (*T, error) {
+// callAll sends the requests, a few at a time, and returns the answers in the
+// same order. The first error ends it.
+func callAll[Q, A any](s *Server, reqs []Q, do func(*api.Client, context.Context, Q) (*A, error)) ([]*A, error) {
+	answers, errs := make([]*A, len(reqs)), make([]error, len(reqs))
+	var wg sync.WaitGroup
+	next := make(chan int)
+	var failed atomic.Bool
+	for range requestsAtOnce {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				if answers[i], errs[i] = call(s, reqs[i], do); errs[i] != nil {
+					failed.Store(true)
+				}
+			}
+		}()
+	}
+	for i := range reqs {
+		if failed.Load() {
+			break
+		}
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return answers, nil
+}
+
+func call[Q, A any](s *Server, req Q, do func(*api.Client, context.Context, Q) (*A, error)) (*A, error) {
 	if err := s.stopped(); err != nil {
 		return nil, err
 	}
@@ -260,26 +304,24 @@ func call[T any](s *Server, do func(context.Context, *api.Client) (*T, error)) (
 	if err != nil {
 		return nil, s.heard(err)
 	}
-	ans, err := do(ctx, c)
+	ans, err := do(c, ctx, req)
 	return ans, s.heard(err)
 }
 
-// split cuts the question into requests of at most wire.MaxShortlist
-// functions.
+// split cuts the question into requests that the server can answer in time.
 func split(modules []wire.ModuleFunctions) []wire.ShortlistRequest {
 	var out []wire.ShortlistRequest
 	left := 0
 	for _, m := range modules {
-		fs := m.Functions
-		for len(fs) > 0 {
+		for fs := m.Functions; len(fs) > 0; left-- {
 			if left == 0 {
 				out = append(out, wire.ShortlistRequest{})
-				left = wire.MaxShortlist
+				left = questions
 			}
-			n := min(left, len(fs))
+			n := min(shortlistAtOnce, len(fs))
 			last := &out[len(out)-1]
 			last.Modules = append(last.Modules, wire.ModuleFunctions{Module: m.Module, Functions: fs[:n]})
-			fs, left = fs[n:], left-n
+			fs = fs[n:]
 		}
 	}
 	return out
@@ -303,7 +345,7 @@ func (s *Server) confirmations(pairs []wire.Pair, files map[string]string) []wir
 		if err != nil || len(code) > wire.MaxCode || len(link.ScanSecrets(code)) > 0 {
 			continue
 		}
-		if len(out) == 0 || len(out[len(out)-1].Functions) == wire.MaxConfirm || size+len(code) > maxConfirmBytes {
+		if len(out) == 0 || len(out[len(out)-1].Functions) == confirmAtOnce || size+len(code) > maxConfirmBytes {
 			out, size = append(out, wire.ConfirmRequest{}), 0
 		}
 		last := &out[len(out)-1]
