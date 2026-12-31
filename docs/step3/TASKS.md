@@ -30,5 +30,5 @@ These are done and aren't repeated here; their docs stay in `docs/connect-pull/`
 - [x] C12 specpin ci (`12-specpin-ci/`, 8 of 8 tasks)
 - [x] C13 Applying CI's suggested links, and the first full scan (`13-apply-ci-links-and-full-scan/`, 5 of 5 tasks)
 - [x] C14 Docs and the sample workflow (`14-docs/`, 3 of 3 tasks)
-- [ ] Every ⚠ in this repo's steps is checked and written in its submodule
-- [ ] Final reading: every row of COVERAGE.md that names this repo's steps is built
+- [x] Every ⚠ in this repo's steps is checked and written in its submodule
+- [x] Final reading: every row of COVERAGE.md that names this repo's steps is built
