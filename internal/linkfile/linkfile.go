@@ -337,12 +337,17 @@ func Diff(ours, theirs []Link) []Change {
 	for _, l := range at {
 		out = append(out, Change{l, OnlyOnTarget})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i].Link, out[j].Link
+	SortChanges(out)
+	return out
+}
+
+// SortChanges orders changes by rule, then by symbol.
+func SortChanges(cs []Change) {
+	sort.SliceStable(cs, func(i, j int) bool {
+		a, b := cs[i].Link, cs[j].Link
 		if a.RuleKey != b.RuleKey {
 			return store.LessKey(a.RuleKey, b.RuleKey)
 		}
 		return a.ID < b.ID
 	})
-	return out
 }

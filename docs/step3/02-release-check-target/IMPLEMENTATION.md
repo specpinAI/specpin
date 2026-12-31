@@ -47,3 +47,15 @@ Checking 3 rules ...
 **Tests:** in the reference, `TestReleaseCheckAgainstBranch` (fetches, diffs, checks only the differing rules, exit 3, nothing sent), `TestReleaseCheckAgainstCommit`, `TestReleaseCheckAnswerNoRunsNothing`, `TestReleaseCheckNeedsYesWithoutTerminal` (and `--yes --json`), `TestReleaseCheckUnknownTarget`, `TestReleaseCheckSameCommit`, `TestReleaseCheckWarnsUncommitted`, `TestResolveTarget`, `TestHeadDirtyAndFilesAt`. In the repo add `TestReleaseCheckUsesVerifyAtHead` (a drifting link at HEAD is found; an uncommitted fix doesn't hide it).
 
 **Done when:** the tests pass and the example above is what a real run prints.
+
+## What was found, and what differs
+
+- **⚠ Changed code counts too, not only changed links.** The guide checks the rules whose links differ. But a pull request that breaks a rule usually changes only the code: its link is the same on both sides, so nothing would be found, and step 9 of the gate would fail. So a link is also checked when the code it watches (the function and what it uses) differs between the two commits. The output has one more line for it, `Linked code changed: 2 links`, and `--json` has `code_changed`. Code that already drifted on the target and is the same here isn't reported again.
+- **⚠ `checkRules` and verify's checker.** verify gives one result per rule. The findings of step three are per function, so `drift.Checker` runs verify's own comparison (`checkSymbol`) for single links, on the code at HEAD (`codeindex.BuildAt`). The comparison lives in the new package `internal/prcheck`, which `specpin ci` will use too.
+- **The agent judges a change**, as with `verify --explain`: that is where a text like "refund limit in code is 50000, rule says 20000" comes from. Verdicts are kept, so the same change isn't asked about twice. With no agent set up, or one that fails, the line says the function changed.
+- **Two lines saying the same are printed once.** A rule with three links has one "Run specpin recheck WAL-3". `--json` has all three.
+- With `--json`, the question and the progress go to stderr.
+- "No terminal" also covers something that looks like one and gives no input, like `/dev/null`.
+- A target name is checked with `git check-ref-format`, so it can't be an option or a refspec that overwrites a local branch.
+- The example in the guide also has a "partial" link in no place: a link that says its rule is only partly done isn't a finding, because a person approved it that way. verify still lists it.
+- `gitx.ShowAt` is the existing `ShowFileAt`.

@@ -220,6 +220,15 @@ func ExplainCacheKey(reqText, quote, oldFingerprint, newFingerprint string) stri
 // is returned with Cached: true and never calls respond at all; a miss
 // is computed, cached, and returned with Cached: false.
 func ExplainCached(st *store.Store, cacheKey string, in ExplainInput, respond Respond, agentName string, now time.Time) (*Explanation, error) {
+	return cachedExplanation(st, cacheKey, func() (*Explanation, error) { return Explain(in, respond, agentName, now) })
+}
+
+// AgentJudge asks an agent, with the prompt and the checks Explain has.
+func AgentJudge(respond Respond, agentName string, now time.Time) Judge {
+	return func(in ExplainInput) (*Explanation, error) { return Explain(in, respond, agentName, now) }
+}
+
+func cachedExplanation(st *store.Store, cacheKey string, explain func() (*Explanation, error)) (*Explanation, error) {
 	relPath := filepath.Join("explain", cacheKey+".json")
 	var cached Explanation
 	if hit, err := st.ReadCache(relPath, &cached); err != nil {
@@ -228,7 +237,7 @@ func ExplainCached(st *store.Store, cacheKey string, in ExplainInput, respond Re
 		cached.Cached = true
 		return &cached, nil
 	}
-	exp, err := Explain(in, respond, agentName, now)
+	exp, err := explain()
 	if err != nil {
 		return nil, err
 	}
