@@ -92,3 +92,5 @@ Bump the wire version to `0.3.0`. Tag `wire/v0.3.0` **from main** once this is m
 - **C10, C11 and C13's types are here already,** so one tag is enough: the shortlist and confirm types, `SuggestedLink`, `FullScan`, `not_built`, `Suggested` and `LostCode`.
 - **More than the guide lists:** `JudgeRequest` also has how the code carried the rule, the commit subjects and the names to keep out of the answer, because the prompt of `verify --explain` uses them. A suggested link has a short reason, which becomes the link's explanation. `CheckAnswer`, `SuggestedLinks`, the error codes and the limits (40 KB of code, 10 callees, 2,000 and 200 functions) are shared too, so both sides agree on them.
 - **The tag is Aashu's**, on `main`, after `wire/v0.2.0`. Until then the backend points at this commit.
+
+- **There is one tag, `wire/v0.2.0`, on `main`.** The guide has v0.2.0 for the first part and v0.3.0 for the types of the PR check. Both parts were merged before it was set, so it has everything.

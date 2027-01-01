@@ -28,3 +28,5 @@ Backport, skip and the release branch pattern were dropped on Dec 31: links move
 - verify's `skipped` state, its count, `rules.release` and `waiting_on_owner` in the JSON report, and the "Skipped" label in the local UI are gone with the answers they were for.
 - `TestLoadOldCopyWithReleases` keeps the promise that a rules.json from before still loads. It holds the only mention of a release pattern left in the code. The docs of the earlier steps (`docs/connect-pull/`, `docs/plan/`) say what was true then and stay as they are.
 - `TestCutPoint` also covered `CurrentBranch`, which has its own test now.
+
+- **There is one tag, `wire/v0.2.0`, on `main`.** The guide has v0.2.0 for the first part and v0.3.0 for the types of the PR check. Both parts were merged before it was set, so it has everything.
