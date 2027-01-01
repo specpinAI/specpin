@@ -84,3 +84,11 @@ The rules answer (`RulesAnswer`) gains `Approvals []Approval` and `Ignore []stri
 Bump the wire version to `0.3.0`. Tag `wire/v0.3.0` **from main** once this is merged to main (as with v0.1.0 and v0.2.0), before the backend's B02 can require it.
 
 **Done when:** `go test ./wire/...` passes and `wire/v0.3.0` is tagged from main.
+
+## What was found, and what differs
+
+- **⚠ There is no `wire/version.go`, and "bump the wire version to 0.3.0" is the tag.** `wire.Version` is a whole number that every call sends as a header, so that a server can refuse an old binary. All of this only adds fields and types, so it stays 1, as C03 says too. The types are in `wire/check.go`.
+- **⚠ The rules answer is called `RulesResponse`,** not `RulesAnswer`.
+- **C10, C11 and C13's types are here already,** so one tag is enough: the shortlist and confirm types, `SuggestedLink`, `FullScan`, `not_built`, `Suggested` and `LostCode`.
+- **More than the guide lists:** `JudgeRequest` also has how the code carried the rule, the commit subjects and the names to keep out of the answer, because the prompt of `verify --explain` uses them. A suggested link has a short reason, which becomes the link's explanation. `CheckAnswer`, `SuggestedLinks`, the error codes and the limits (40 KB of code, 10 callees, 2,000 and 200 functions) are shared too, so both sides agree on them.
+- **The tag is Aashu's**, on `main`, after `wire/v0.2.0`. Until then the backend points at this commit.

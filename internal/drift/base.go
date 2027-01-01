@@ -2,6 +2,7 @@ package drift
 
 import (
 	"errors"
+	"sync"
 
 	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/gitx"
@@ -36,10 +37,10 @@ func (b bases) any() bool {
 // maxBaseSearch is how many commits of one file baseCommits looks through.
 const maxBaseSearch = 50
 
-// baseCommits finds each link's commit. A squash or a rebase leaves the one a
+// baseCommits finds each link's commit in the history of head. A squash or a rebase leaves the one a
 // link was approved at out of the history. The latest commit where the linked
 // code has the link's fingerprint shows the same code, so that one is used.
-func baseCommits(root string, ls *store.LinkSetMeta, items []store.LinkItem) bases {
+func baseCommits(root, head string, ls *store.LinkSetMeta, items []store.LinkItem) bases {
 	b := bases{link: map[[2]string]string{}}
 	have := map[string]bool{}
 	reachable := func(c string) bool {
@@ -62,7 +63,7 @@ func baseCommits(root string, ls *store.LinkSetMeta, items []store.LinkItem) bas
 			c := s.Commit
 			if !reachable(c) {
 				c = ""
-				for _, candidate := range gitx.FileCommits(root, s.File, maxBaseSearch) {
+				for _, candidate := range gitx.FileCommits(root, head, s.File, maxBaseSearch) {
 					fps := fingerprints[candidate]
 					if fps == nil {
 						fps = map[string]string{}
@@ -94,6 +95,8 @@ var errNoOldCode = errors.New("the approved commit is not in this repository's h
 type oldCode struct {
 	root  string
 	bases bases
+
+	mu    sync.Mutex
 	built map[string]*codeindex.Index
 }
 
@@ -102,6 +105,13 @@ func (o *oldCode) at(req, symbol string) (*codeindex.Index, error) {
 	if c == "" {
 		return nil, errNoOldCode
 	}
+	return o.build(c)
+}
+
+// build reads the code at one commit, once.
+func (o *oldCode) build(c string) (*codeindex.Index, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if ix := o.built[c]; ix != nil {
 		return ix, nil
 	}

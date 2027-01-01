@@ -227,7 +227,7 @@ func Blame(root, base, file string, start, end int) ([]Commit, error) {
 	if !CommitReachable(root, base) {
 		return nil, ErrCommitUnreachable
 	}
-	commits, err := blameRange(root, base, file, start, end)
+	commits, err := blameRange(root, base, "HEAD", file, start, end)
 	if err != nil {
 		// -L can fail to trace a line's history across a rename, or any
 		// other way git's similarity heuristics lose track of it; fall
@@ -248,9 +248,20 @@ func Blame(root, base, file string, start, end int) ([]Commit, error) {
 	return commits, nil
 }
 
-func blameRange(root, base, file string, start, end int) ([]Commit, error) {
+// LineCommits returns, most recent first, the commits after base up to head
+// that touched lines start..end of file as it is at head. It returns none when
+// git can't follow them. Unlike Blame it never looks at the work tree.
+func LineCommits(root, base, head, file string, start, end int) []Commit {
+	commits, err := blameRange(root, base, head, file, start, end)
+	if err != nil {
+		return nil
+	}
+	return commits
+}
+
+func blameRange(root, base, head, file string, start, end int) ([]Commit, error) {
 	out, err := runRaw(root, "log", "--format=%H\x1f%an\x1f%aI\x1f%s",
-		fmt.Sprintf("-L%d,%d:%s", start, end, file), base+"..HEAD")
+		fmt.Sprintf("-L%d,%d:%s", start, end, file), base+".."+head)
 	if err != nil {
 		return nil, err
 	}

@@ -21,3 +21,17 @@ One command that does the whole PR check in CI (design: Suggestion, approved wit
 Fork PRs are out of v1 (decided Dec 31): GitHub gives a fork's job no OIDC token, so item 2's message applies.
 
 **Done when:** the tests pass against a fake server, and on a real PR in SpecpinBackend the job prints 'Sent to specpin' and the specpin check appears on the PR.
+
+## What was found, and what differs
+
+- **⚠ `actions/checkout` with the default ref doesn't check out the PR's head** but GitHub's merge commit. Refusing whenever HEAD isn't the head would have refused every run. The check reads both sides from commits and never from the work tree, so it only needs the PR's commit to be there, which `fetch-depth: 0` does. Without it, the run says so.
+- **⚠ Rules without code can be hundreds** in a young project, and they don't come from the pull request. They would push every run over 500 findings. They give way first, and a note says how many aren't listed. "Split the PR" is only said for findings that are the PR's own.
+- **A newer commit was pushed meanwhile:** the server ignores the run, and the job says so and ends with 0.
+- **From a fork** the message says that forks aren't supported yet, because adding the permission wouldn't help.
+- The rules are pulled into memory. Nothing of `specpin.yaml` is needed, because the token already says which repo it is.
+- Not yet run in a real GitHub job: that needs the server online and is in the gate.
+
+### Follow-up of 1 January 2027
+
+- **An unreachable server ends with 4.** Nothing was checked, and 4 says that. 1 looked like a fault of the job. The same goes for a proxy without its server (502, 503) and for a run that the server couldn't take.
+- The job is red then, and there is no check on the pull request, because only the server can write one. Where the check is required, that blocks the merge until the job runs again. A strict repo still fails on "couldn't check", as built.

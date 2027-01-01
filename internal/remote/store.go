@@ -22,8 +22,9 @@ import (
 
 // The copy's place in the repo.
 const (
-	dir  = store.DirName + "/remote"
-	file = "rules.json"
+	dir           = store.DirName + "/remote"
+	file          = "rules.json"
+	approvalsFile = "approvals.json"
 )
 
 // StaleAfter is when verify starts to say the copy is old. It never blocks.
@@ -40,6 +41,12 @@ type Copy struct {
 	CheckedAt   time.Time       `json:"checked_at"` // last time the server was asked
 	PulledBy    string          `json:"pulled_by"`
 	Rules       []wire.Rule     `json:"rules"`
+	// Ignore is the paths where changed code without a rule is fine, as
+	// patterns like those of a .gitignore.
+	Ignore []string `json:"ignore,omitempty"`
+	// Approvals is what an owner approved on the dashboard. They are in a file
+	// of their own, approvals.json.
+	Approvals []wire.Approval `json:"-"`
 	// Previous keeps the wording a link was made against when the rule has
 	// changed since, so verify and recheck can show both. An entry goes once
 	// no link needs it.
@@ -53,7 +60,7 @@ func FromResponse(r *wire.RulesResponse, by string, now time.Time) *Copy {
 	return &Copy{
 		WireVersion: r.WireVersion, Project: r.Project, Repo: r.Repo, Version: r.Version,
 		Filter: r.Filter, PulledAt: now.UTC(), CheckedAt: now.UTC(), PulledBy: by,
-		Rules: rules,
+		Rules: rules, Ignore: append([]string{}, r.Ignore...), Approvals: append([]wire.Approval{}, r.Approvals...),
 	}
 }
 
@@ -71,22 +78,55 @@ func Load(root string) (*Copy, error) {
 	}
 	var c Copy
 	if err := json.Unmarshal(b, &c); err != nil {
-		return nil, fmt.Errorf("%s is damaged. Run specpin pull to replace it", path.Join(dir, file))
+		return nil, damaged(file)
 	}
+	b, err = os.ReadFile(approvalsPath(root))
+	if errors.Is(err, os.ErrNotExist) {
+		return &c, nil // pulled before there were approvals
+	}
+	if err != nil {
+		return nil, err
+	}
+	var a approvals
+	if err := json.Unmarshal(b, &a); err != nil {
+		return nil, damaged(approvalsFile)
+	}
+	c.Approvals = a.Approvals
 	return &c, nil
 }
 
-// Save replaces the copy in one step. A crash halfway leaves the old one.
+func damaged(name string) error {
+	return fmt.Errorf("%s is damaged. Run specpin pull to replace it", path.Join(dir, name))
+}
+
+// approvals is approvals.json.
+type approvals struct {
+	Approvals []wire.Approval `json:"approvals"`
+}
+
+func approvalsPath(root string) string { return filepath.Join(filepath.Dir(Path(root)), approvalsFile) }
+
+// Save replaces the copy, each file in one step. A crash halfway leaves the
+// old rules, so the next pull brings everything again. The approvals go
+// first: one for a rule version that isn't here yet covers nothing.
 func Save(root string, c *Copy) error {
 	p := Path(root)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
+	for _, f := range []struct {
+		path string
+		v    any
+	}{{approvalsPath(root), approvals{append([]wire.Approval{}, c.Approvals...)}}, {p, c}} {
+		b, err := json.MarshalIndent(f.v, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := atomicfile.Write(f.path, append(b, '\n'), 0o600); err != nil {
+			return err
+		}
 	}
-	return atomicfile.Write(p, append(b, '\n'), 0o600)
+	return nil
 }
 
 // Current returns the copy a connected repo works from, and makes sure the

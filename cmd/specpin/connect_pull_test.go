@@ -32,20 +32,24 @@ const (
 
 // repoServer plays the step two routes.
 type repoServer struct {
-	t        *testing.T
-	srv      *httptest.Server
-	mu       sync.Mutex
-	hits     []string
-	repo     string // the repo /rules answers for
-	resolve  wire.ResolveResponse
-	status   int    // forced status for /rules
-	code     string // forced code for /rules
-	version  int64
-	rules    []wire.Rule
-	filter   wire.Filter
-	gotSince string
-	sawCreds bool
-	sent     map[string]bool // remotes in the last resolve
+	t         *testing.T
+	srv       *httptest.Server
+	mu        sync.Mutex
+	hits      []string
+	repo      string // the repo /rules answers for
+	resolve   wire.ResolveResponse
+	status    int    // forced status for /rules
+	code      string // forced code for /rules
+	version   int64
+	rules     []wire.Rule
+	filter    wire.Filter
+	gotSince  string
+	approvals []wire.Approval
+	ignore    []string
+	suggested []wire.SuggestedLink
+	noRun     bool
+	sawCreds  bool
+	sent      map[string]bool // remotes in the last resolve
 }
 
 func newRepoServer(t *testing.T) *repoServer {
@@ -105,7 +109,13 @@ func (f *repoServer) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ok(w, wire.RulesResponse{WireVersion: 1, Project: wire.ProjectRef{ID: projID, Name: "Wallet"}, Repo: repo,
-			Version: f.version, Changed: true, Filter: f.filter, Rules: f.rules})
+			Version: f.version, Changed: true, Filter: f.filter, Rules: f.rules, Approvals: f.approvals, Ignore: f.ignore})
+	case r.Method == "GET" && (strings.HasSuffix(r.URL.Path, "/suggested-links") || strings.HasSuffix(r.URL.Path, "/scan-suggestions")):
+		if f.noRun {
+			writeJSON(w, 404, map[string]any{"success": false, "code": "not_found", "message": "no"})
+			return
+		}
+		ok(w, wire.SuggestedLinks{Links: f.suggested})
 	default:
 		f.t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(404)

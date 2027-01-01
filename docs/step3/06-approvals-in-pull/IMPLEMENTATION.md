@@ -17,3 +17,19 @@ How verify and release check use an approval:
 `pull` prints the count: `3 approvals from the dashboard.` when there are any.
 
 **Done when:** the tests pass, and after an approval on the dashboard a local `specpin pull` then `specpin release check --target dev --yes` prints the finding as approved and exits 0.
+
+## What was found, and what differs
+
+- **`approvals.json` is written before `rules.json`.** If a pull is cut off between the two, the rules are still the old ones, so the next pull brings everything again.
+- **⚠ pull has to look at the code when there is an approval.** A link behind its rule's version is marked needs recheck by pull, in the committed file. To leave the approved one alone, pull compares body hashes, so it reads the code. Without approvals it doesn't.
+- **verify has one more state, `approved`,** with a count in the summary. It is never sent to the agent.
+- **The approval is a note in the release check**, `FR-1  approved on the dashboard`, and `--json` has `notes`.
+- `specpin recheck` and `specpin link --only changed` still take an approved link that is behind as one to look at. Both are run by a person on purpose.
+
+### Follow-up of 1 January 2027
+
+- **A called helper that changes goes to the judge.** It compares with the code that was approved, which is looked up in the history (the last 20 commits that touch these files), and not with the code from when the link was made. So it sees only what came after the approval.
+- **If that doesn't touch the rule, the approval stays:** no finding, only a note that says what changed. If it does, it is a drift finding that can be approved or rejected. If the judge can't answer, or the approved code isn't in the history, it is a finding for a person, as everywhere.
+- **The release check also looks at helpers the function didn't use when it was linked** (`Comparison.Watch`). A link doesn't know about those.
+- **When the function itself changes, the approval is over,** as before.
+- `specpin pull` no longer marks such a link "needs recheck". `specpin verify` has no judge, so it shows the change, as it does for every change that CI's judge let pass.

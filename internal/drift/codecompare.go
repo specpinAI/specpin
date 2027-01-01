@@ -82,7 +82,7 @@ func BuildCodeComparison(st *store.Store, root, slug, reqID string) (*CodeCompar
 	if err != nil {
 		return nil, err
 	}
-	olds := oldCode{root: root, bases: baseCommits(root, ls, all)}
+	olds := &oldCode{root: root, bases: baseCommits(root, "HEAD", ls, all)}
 
 	var oldParts, newParts []string
 	for _, ref := range item.Symbols {

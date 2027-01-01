@@ -8,5 +8,6 @@ Tick each when its code and tests are in. Step C01 in CLI.md.
 - [x] C01.4 connect adds .specpin/links/** linguist-generated=true to .gitattributes when it's missing (from day one) and its commit hint names specpin.yaml and .gitattributes; Store.Save adds the line back if someone removed it and says so
 - [x] C01.5 The link command writes through the store; on the first run in a repo that has step one's local link records, move them into the files once, keeping every field, and remove the old records
 - [x] C01.6 Tests: TestEncodeOneLinkPerLineSorted, TestRoundTrip, TestKey, TestSaveOneFilePerModule, TestLoadAtReadsTheCommitOnly, TestDiff, TestEnsureSpecpinExcludedMigrates, TestEnsureAttributeOnce, TestConnectAddsExclude, TestConnectOneMatch, TestLinkCommandWritesCommittedFile, TestOldLinksMovedOnce
+- [x] C01.7 A module whose key comes out as "project" gets module-project.yaml, apart from the project-wide rules; cases in TestKey, and TestSaveModuleCalledProject
 
 Done when: the "Done when" check in IMPLEMENTATION.md holds.

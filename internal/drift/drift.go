@@ -61,11 +61,14 @@ const (
 	// it was, but the rule's wording changed since, so nobody knows yet
 	// whether it still matches. Neither drift nor passing.
 	ReqNeedsRecheck ReqState = "needs_recheck"
+	// ReqApproved, also only there: the linked code changed, and an owner
+	// approved it as it is now.
+	ReqApproved ReqState = "approved"
 )
 
 // ReqRank orders ReqState worst-first: missing > changed >
 // not_implemented > partial > stale > moved > needs_recheck > unlinked >
-// ok > not_applicable. Exported so a presentation layer (cmd/specpin's
+// approved > ok > not_applicable. Exported so a presentation layer (cmd/specpin's
 // human output) can sort by the same order without redefining it.
 var ReqRank = map[ReqState]int{
 	ReqMissing:        10,
@@ -76,8 +79,9 @@ var ReqRank = map[ReqState]int{
 	ReqMoved:          5,
 	ReqNeedsRecheck:   4,
 	ReqUnlinked:       3,
-	ReqOK:             2,
-	ReqNotApplicable:  1,
+	ReqApproved:       2,
+	ReqOK:             1,
+	ReqNotApplicable:  0,
 }
 
 func worstReq(a, b ReqState) ReqState {
@@ -153,6 +157,9 @@ type SymbolReport struct {
 	// before it existed, or a bare whole-symbol link with no anchor
 	// at all).
 	OutsideAnchorChanged bool `json:"outside_anchor_changed,omitempty"`
+
+	// Approved is true for a change that an owner approved on the dashboard.
+	Approved bool `json:"approved,omitempty"`
 
 	linked string // the ID the link names, which differs from ID after a move
 }
@@ -289,6 +296,7 @@ type Summary struct {
 	// Only in a connected repo. None of them asks for attention.
 	NeedsRecheck int `json:"needs_recheck,omitempty"`
 	Orphaned     int `json:"orphaned,omitempty"` // links, not requirements
+	Approved     int `json:"approved,omitempty"`
 }
 
 // NeedsAttention reports whether anything in s is worth a non-zero
@@ -438,7 +446,7 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 	if ls == nil || ls.Commit == "" {
 		return nil
 	}
-	bases := baseCommits(root, ls, items)
+	bases := baseCommits(root, "HEAD", ls, items)
 	if !gitx.CommitReachable(root, ls.Commit) && !bases.any() {
 		// Checked once per doc, before any of the git calls below that
 		// would otherwise all fail identically -- a shallow checkout
@@ -645,7 +653,7 @@ func Check(st *store.Store, ix *codeindex.Index) (*Report, error) {
 			return nil, err
 		}
 		if pulled != nil {
-			if err := checkPulled(st, &dr, pulled); err != nil {
+			if err := checkPulled(st, &dr, pulled, ix); err != nil {
 				return nil, err
 			}
 		}
@@ -1446,6 +1454,8 @@ func Summarize(docs []DocReport) Summary {
 				s.NotApplicable++
 			case ReqNeedsRecheck:
 				s.NeedsRecheck++
+			case ReqApproved:
+				s.Approved++
 			}
 		}
 		for _, l := range d.LinksToCheck {

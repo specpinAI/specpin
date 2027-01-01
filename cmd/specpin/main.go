@@ -47,6 +47,7 @@ Usage:
   specpin link <doc> [--path dir] [--only changed] [--allow-secrets] [--commit sha|--pick-commit]  map requirements to code
   specpin link <doc> --print-prompt       print the link prompt instead of running the agent
   specpin link <doc> --from <reply.json>  use a reply you got from an agent yourself
+  specpin link --from-pr <number> | --from-scan  add the links that CI suggests
   specpin links <doc> [--k N]              show a link set's requirements, how, and symbols
   specpin approve <doc> --links           approve the latest proposed link set
   specpin export <doc> [--format md|json] [--out file]  a readable implementation spec
@@ -63,6 +64,7 @@ Usage:
   specpin connect [--remote name] [--force] [--json]  tie this repo to its SpecPin project, and write specpin.yaml
   specpin pull [--dry-run] [--json]       get the project's approved rules for this repo
   specpin release check --target <branch|commit> [--yes] [--json] [--remote name]  check what differs from it, like a pull request does
+  specpin ci [--full-scan]                the PR check in GitHub Actions; see docs/ci.md
   specpin recheck <ID> [--yes|--unlink]   after a rule changed: confirm its links still match, or remove them
   specpin version
 `
@@ -155,6 +157,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return cmdPull(rest, out, errOut)
 	case "release":
 		return cmdRelease(rest, os.Stdin, out, errOut)
+	case "ci":
+		return cmdCI(rest, out)
 	case "recheck":
 		return cmdRecheck(rest, os.Stdin, out)
 	case "version", "--version":
@@ -1070,9 +1074,22 @@ func cmdLink(args []string, out, errOut io.Writer) error {
 	allowSecrets := fs.Bool("allow-secrets", false, "send the prompt even if it looks like it contains a secret")
 	commitFlag := fs.String("commit", "", "pin the proposed link set to this commit instead of HEAD")
 	pickCommitFlag := fs.Bool("pick-commit", false, "show recent commits and choose one instead of using HEAD")
+	fromPR := fs.Int("from-pr", 0, "add the links CI suggests on this pull request")
+	fromScan := fs.Bool("from-scan", false, "add the links the last full scan suggests")
+	yes := fs.Bool("yes", false, "with --from-pr or --from-scan: add them without asking")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
+	}
+	if *fromPR != 0 || *fromScan {
+		if *fromPR < 0 || (*fromPR != 0 && *fromScan) || len(pos) != 0 {
+			return usageError("use link --from-pr <number> or link --from-scan, without anything else")
+		}
+		st, err := open()
+		if err != nil {
+			return err
+		}
+		return linkSuggested(st, *fromPR, *yes, os.Stdin, out)
 	}
 	pos = withPulledDoc(pos, 1)
 	if len(pos) != 1 {

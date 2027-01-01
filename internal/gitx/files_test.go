@@ -76,7 +76,7 @@ func TestNewestAndFileCommits(t *testing.T) {
 			t.Errorf("Newest(%v) = %s", c.in, got)
 		}
 	}
-	if got := FileCommits(dir, "nothing.go", 5); len(got) != 0 {
+	if got := FileCommits(dir, "HEAD", "nothing.go", 5); len(got) != 0 {
 		t.Errorf("got %v", got)
 	}
 }

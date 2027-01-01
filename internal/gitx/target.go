@@ -112,3 +112,23 @@ func HeadCommit(root string) (string, error) {
 	}
 	return "", fmt.Errorf("this repo has no commits yet")
 }
+
+// MergeBase is the commit where two commits' histories parted, or "" when
+// they have none in common, or a shallow clone doesn't show it.
+func MergeBase(root, a, b string) string {
+	out, err := quiet(root, "merge-base", a, b)
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// FilesBetween lists the files that differ between two commits, by their path
+// from root.
+func FilesBetween(root, from, to string) ([]string, error) {
+	out, err := runRaw(root, "diff", "--name-only", "--no-renames", "-z", from, to, "--")
+	if err != nil {
+		return nil, err
+	}
+	return strings.FieldsFunc(out, func(r rune) bool { return r == 0 }), nil
+}

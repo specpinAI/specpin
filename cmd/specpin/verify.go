@@ -473,9 +473,13 @@ func printRequirements(out io.Writer, doc string, all []drift.ReqReport) {
 	}
 
 	for _, r := range reqs {
+		if r.State == drift.ReqApproved {
+			fmt.Fprintf(out, "  %s approved on the dashboard: %s\n", r.ID, r.Text)
+			continue
+		}
 		fmt.Fprintf(out, "  %s %s: %s\n", r.ID, r.State, reqDetail(doc, r))
 		for _, s := range r.Symbols {
-			if s.State == drift.SymOK {
+			if s.State == drift.SymOK || s.Approved {
 				continue
 			}
 			if s.ParseError != "" && grouped[s.ParseError] != nil {
@@ -534,7 +538,7 @@ func groupedParseErrors(reqs []drift.ReqReport) map[string][]string {
 	return byError
 }
 
-func sortedKeys(m map[string][]string) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
@@ -644,6 +648,7 @@ func summaryLine(s drift.Summary) string {
 	}
 	parts := []part{
 		{s.OK, "match"},
+		{s.Approved, "approved"},
 		{s.Partial, "partial"},
 		{s.NotImplemented, "not implemented"},
 		{s.Changed, "changed"},

@@ -45,7 +45,13 @@ type RuleMark struct {
 	// Commit is where the code was when the link was approved. A local doc's
 	// links are approved together, so there the link set has it.
 	Commit string `json:"commit,omitempty"`
+	// MadeBy is MadeByCI for a link that CI suggested and a developer added,
+	// and "" for one their own agent proposed.
+	MadeBy string `json:"made_by,omitempty"`
 }
+
+// MadeByCI is RuleMark.MadeBy for a link CI suggested.
+const MadeByCI = "ci"
 
 // At returns the store kept in root, whether or not it exists yet.
 func At(root string) *Store {

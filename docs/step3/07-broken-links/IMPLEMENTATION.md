@@ -21,3 +21,19 @@ A helper called inside the linked function renamed (H4): the linked function's o
 Add a plain-rename case to the gin harness (rename `BasicAuthForRealm` to `BasicAuthWithRealm` with no wrapper) and re-run O3, X13, X14 and H4.
 
 **Done when:** O3 reports broken_link (not drift), X13 is clean, X14 and the plain rename print a note and exit 0, H4 is judged as usual.
+
+## What was found, and what differs
+
+- **⚠ In verify, a deleted linked file is "missing",** not drift. Its own output and exit code stay as they are. The release check and CI say `broken_link`, and never ask the judge about it.
+- **A rename can hide a change.** The function keeps its body, but a constant it uses may have changed with it. So a renamed function is still checked under its new name, and is only a note when nothing it uses changed either.
+- **Several functions with the same body** say nothing about which one it became. That is a broken link then, as before.
+- `moved_to` is only filled in when exactly one function elsewhere has that name (with its type, for a method).
+- **The gin cases,** run against gin v1.11.0 with three linked functions. The old harness isn't in the repo, so these five were written again:
+
+  | Case | Result |
+  |---|---|
+  | O3, linked file deleted | `broken_link`: "CustomRecoveryWithWriter isn't in the code any more (recovery.go)". Judge not asked |
+  | X13, moved to another file | Nothing. Same package, so the same function |
+  | X14, renamed behind a wrapper | A note, no finding. Judge not asked |
+  | `BasicAuthForRealm` renamed to `BasicAuthWithRealm` | A note, no drift. `BasicAuth`, which calls it, changed and is listed as a gap |
+  | H4, a helper it calls renamed | Judged as usual |

@@ -1,20 +1,24 @@
 package drift
 
 import (
+	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
 )
 
 // checkPulled adds what only a connected repo has: links whose rule changed
-// or was retired since they were made. The marks are worked out again here, so a link approved after the
+// or was retired since they were made, and changes an owner approved on the
+// dashboard. The marks are worked out again here, so a link approved after the
 // last pull is judged too; nothing is written.
-func checkPulled(st *store.Store, dr *DocReport, c *remote.Copy) error {
+func checkPulled(st *store.Store, dr *DocReport, c *remote.Copy, ix *codeindex.Index) error {
 	links, err := linkfile.Load(st.Root)
 	if err != nil {
 		return err
 	}
-	markNow(links, c)
+	standing := Standings(ix, c, links)
+	markNow(links, c, KeepApproved(ix, c, links))
+	markApproved(dr, links, func(l linkfile.Link) bool { return standing(l) == Approved })
 	recheck := map[string]bool{}
 	for _, l := range links {
 		if l.State == store.LinkNeedsRecheck {
@@ -45,7 +49,7 @@ func checkPulled(st *store.Store, dr *DocReport, c *remote.Copy) error {
 // markNow is remote.Mark for links that may be newer than the rules pulled
 // here, because they came in with someone else's commit. Those say so, and
 // nothing about the link itself is known until the next pull.
-func markNow(links []linkfile.Link, c *remote.Copy) {
+func markNow(links []linkfile.Link, c *remote.Copy, approved func(linkfile.Link) bool) {
 	ahead := map[int]bool{}
 	for i, l := range links {
 		r, ok := c.Rule(l.RuleKey)
@@ -53,8 +57,32 @@ func markNow(links []linkfile.Link, c *remote.Copy) {
 			ahead[i] = true
 		}
 	}
-	remote.Mark(links, c)
+	remote.Mark(links, c, approved)
 	for i := range ahead {
 		links[i].State = store.LinkNotPulled
+	}
+}
+
+// markApproved takes the approved changes out of the drift.
+func markApproved(dr *DocReport, links []linkfile.Link, approved func(linkfile.Link) bool) {
+	is := map[[2]string]bool{}
+	for _, l := range links {
+		if approved(l) {
+			is[[2]string{l.RuleKey, l.ID}] = true
+		}
+	}
+	for i := range dr.Requirements {
+		r := &dr.Requirements[i]
+		if r.State != ReqChanged {
+			continue
+		}
+		state := ReqApproved
+		for j := range r.Symbols {
+			s := &r.Symbols[j]
+			if s.Approved = s.State == SymChanged && is[[2]string{r.ID, s.linked}]; !s.Approved {
+				state = worstReq(state, symToReqState(s.State))
+			}
+		}
+		r.State = state
 	}
 }

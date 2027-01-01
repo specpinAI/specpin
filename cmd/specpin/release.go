@@ -20,19 +20,21 @@ import (
 	"specpin.dev/specpin/internal/projectfile"
 	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
+	"specpin.dev/specpin/wire"
 )
 
 // releaseResult is what release check --json prints.
 type releaseResult struct {
-	Head         string            `json:"head"`
-	Target       string            `json:"target"`
-	TargetKind   string            `json:"target_kind"` // branch or commit
-	Added        int               `json:"added"`
-	Changed      int               `json:"changed"`
-	OnlyOnTarget int               `json:"only_on_target"`
-	CodeChanged  int               `json:"code_changed"` // the same link on both sides, but not the same code
-	RulesChecked int               `json:"rules_checked"`
-	Findings     []prcheck.Finding `json:"findings"`
+	Head         string         `json:"head"`
+	Target       string         `json:"target"`
+	TargetKind   string         `json:"target_kind"` // branch or commit
+	Added        int            `json:"added"`
+	Changed      int            `json:"changed"`
+	OnlyOnTarget int            `json:"only_on_target"`
+	CodeChanged  int            `json:"code_changed"` // the same link on both sides, but not the same code
+	RulesChecked int            `json:"rules_checked"`
+	Findings     []wire.Finding `json:"findings"`
+	Notes        []wire.Note    `json:"notes"`
 }
 
 // inTerminal reports whether a person can answer a question. A variable so
@@ -112,15 +114,10 @@ func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 			fmt.Fprintln(say)
 		}
 	}
-	switch {
-	case errors.Is(err, gitx.ErrTargetNotFound):
-		return exitWith(api.ExitNoCheck, "Couldn't find %s: it isn't a branch on %s or a commit git knows.", *target, *remoteName)
-	case errors.Is(err, gitx.ErrTargetNotFetched):
-		return exitWith(api.ExitNoCheck, "Couldn't fetch %s from %s. Check your connection and access, then try again.", *target, *remoteName)
-	case err != nil:
-		return err
+	if err != nil {
+		return targetError(err, *target, *remoteName)
 	}
-	res := releaseResult{Head: head, Target: t.Commit, TargetKind: t.Kind, Findings: []prcheck.Finding{}}
+	res := releaseResult{Head: head, Target: t.Commit, TargetKind: t.Kind, Findings: []wire.Finding{}, Notes: []wire.Note{}}
 
 	branch, err := gitx.CurrentBranch(root)
 	if err != nil {
@@ -149,23 +146,13 @@ func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 	if err != nil {
 		return exitWith(api.ExitNoCheck, "%v", err)
 	}
+	c.Watch(rules)
 	res.Added, res.Changed, res.OnlyOnTarget = c.Count(linkfile.Added), c.Count(linkfile.Changed), c.Count(linkfile.OnlyOnTarget)
 	res.CodeChanged, res.RulesChecked = len(c.CodeChanged), c.Rules()
-	if res.RulesChecked == 0 {
-		if *asJSON {
-			return printJSON(out, res)
-		}
-		fmt.Fprintf(out, "The links and the linked code are the same as on %s. Nothing to check.\n", *target)
-		return nil
-	}
-	fmt.Fprintf(say, "Links: %d added, %d changed, %d only on %s\n", res.Added, res.Changed, res.OnlyOnTarget, *target)
-	if res.CodeChanged > 0 {
-		fmt.Fprintf(say, "Linked code changed: %s\n", count(res.CodeChanged, "link"))
-	}
-	fmt.Fprintf(say, "Checking %s ...\n", count(res.RulesChecked, "rule"))
+	printCompared(say, c)
 
 	judgeFailed := false
-	res.Findings, err = c.Check(rules, agentJudge(st, *timeout), func(err error) {
+	found, err := c.Check(rules, agentJudge(st, *timeout), func(err error) {
 		if !judgeFailed {
 			fmt.Fprintf(errOut, "Your agent couldn't judge a change, so it is listed as it is: %v\n", err)
 		}
@@ -174,17 +161,24 @@ func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
+	res.Findings, res.Notes = found.Findings, found.Notes
 	if *asJSON {
 		if err := printJSON(out, res); err != nil {
 			return err
 		}
-	} else if n := printFindings(out, res.Findings); n == 0 {
-		fmt.Fprintln(out, "No problems. Nothing was sent.")
 	} else {
-		fmt.Fprintf(out, "%s. Nothing was sent; your PR's check will report the same.\n", count(n, "problem"))
+		n := printFindings(out, found)
+		printGaps(out, found)
+		if n == 0 {
+			fmt.Fprintln(out, "No problems. Nothing was sent.")
+		} else {
+			fmt.Fprintf(out, "%s. Nothing was sent; your PR's check will report the same.\n", count(n, "problem"))
+		}
 	}
-	if len(res.Findings) > 0 {
-		return errNeedsAttention
+	for _, f := range res.Findings {
+		if !prcheck.Warning(f) {
+			return errNeedsAttention
+		}
 	}
 	return nil
 }
@@ -227,26 +221,72 @@ func agentJudge(st *store.Store, timeout time.Duration) drift.Judge {
 	}, cfg.Agent.Name, now())
 }
 
-// printFindings prints a line for each finding, and one for those that say
-// the same about a rule. It returns how many lines that were.
-func printFindings(out io.Writer, findings []prcheck.Finding) int {
-	width := 0
-	for _, f := range findings {
-		width = max(width, len(f.RuleKey))
+// printGaps prints what is only a warning, a line for each kind.
+func printGaps(out io.Writer, r *prcheck.Result) {
+	var gaps, rules []string
+	for _, f := range r.Findings {
+		switch f.Kind {
+		case wire.KindNotCovered:
+			gaps = append(gaps, shortSymbolID(f.Symbol))
+		case wire.KindNotBuilt:
+			rules = append(rules, f.RuleKey)
+		}
 	}
-	seen := map[string]bool{}
-	for _, f := range findings {
+	if n := len(gaps); n == 1 {
+		fmt.Fprintf(out, "1 function changed with no rule linked (warning): %s\n", gaps[0])
+	} else if n > 1 {
+		fmt.Fprintf(out, "%d functions changed with no rule linked (warnings): %s\n", n, some(gaps))
+	}
+	if n := len(rules); n == 1 {
+		fmt.Fprintf(out, "1 rule has no code (warning): %s\n", rules[0])
+	} else if n > 1 {
+		fmt.Fprintf(out, "%d rules have no code (warnings): %s\n", n, some(rules))
+	}
+}
+
+// some lists the first ten, and says how many more there are.
+func some(names []string) string {
+	if n := len(names) - 10; n > 0 {
+		return strings.Join(names[:10], ", ") + fmt.Sprintf(" and %d more", n)
+	}
+	return strings.Join(names, ", ")
+}
+
+// printFindings prints a line for each note and finding, and one for those
+// that say the same about a rule. It returns how many lines are
+// findings.
+func printFindings(out io.Writer, r *prcheck.Result) int {
+	type line struct{ key, text string }
+	var notes, problems []line
+	for _, n := range r.Notes {
+		notes = append(notes, line{n.RuleKey, n.Text})
+	}
+	for _, f := range r.Findings {
+		if prcheck.Warning(f) {
+			continue
+		}
 		text := f.Text
-		if f.Kind == prcheck.KindDrift {
+		if f.Kind == wire.KindDrift {
 			text = "drift: " + text
 		}
-		line := fmt.Sprintf("  %-*s  %s", width, f.RuleKey, text)
-		if !seen[line] {
-			seen[line] = true
-			fmt.Fprintln(out, line)
-		}
+		problems = append(problems, line{f.RuleKey, text})
 	}
-	return len(seen)
+	width := 0
+	for _, l := range append(append([]line{}, notes...), problems...) {
+		width = max(width, len(l.key))
+	}
+	print := func(ls []line) int {
+		seen := map[line]bool{}
+		for _, l := range ls {
+			if !seen[l] {
+				seen[l] = true
+				fmt.Fprintf(out, "  %-*s  %s\n", width, l.key, l.text)
+			}
+		}
+		return len(seen)
+	}
+	print(notes)
+	return print(problems)
 }
 
 func shortSHA(sha string) string { return sha[:min(7, len(sha))] }

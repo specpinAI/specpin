@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"specpin.dev/specpin/internal/api"
+	"specpin.dev/specpin/internal/codeindex"
+	"specpin.dev/specpin/internal/drift"
 	"specpin.dev/specpin/internal/gitx"
 	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/projectfile"
@@ -34,6 +36,7 @@ type pullResult struct {
 	Retired      []remote.Change `json:"retired"`
 	Saved        int             `json:"saved"`
 	LinksToCheck int             `json:"links_to_check"`
+	Approvals    int             `json:"approvals"`
 }
 
 // cmdPull replaces the local copy of this repo's approved rules with the
@@ -99,7 +102,11 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
-	remote.Mark(links.All, nu)
+	approved, err := approvedNow(root, nu, links.All)
+	if err != nil {
+		return err
+	}
+	remote.Mark(links.All, nu, approved)
 	if res.Changed {
 		remote.CarryPrevious(old, nu, func(key string, v int) bool {
 			for _, l := range links.All {
@@ -137,7 +144,7 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 	if *asJSON {
 		return printJSON(out, pullResult{
 			Project: nu.Project, Repo: nu.Repo, From: since, Version: nu.Version, Changed: res.Changed, DryRun: *dry, Filter: nu.Filter,
-			New: ch.New, ChangedRules: ch.Changed, Retired: ch.Retired, Saved: len(nu.Rules), LinksToCheck: toCheck,
+			New: ch.New, ChangedRules: ch.Changed, Retired: ch.Retired, Saved: len(nu.Rules), LinksToCheck: toCheck, Approvals: len(nu.Approvals),
 		})
 	}
 	if !res.Changed {
@@ -165,6 +172,9 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 	if nu.Filter.Untagged {
 		fmt.Fprintln(out, "This repo isn't tied to modules yet, so it gets every module's rules. The project owner can tag it on the dashboard (Repos).")
 	}
+	if n := len(nu.Approvals); n > 0 {
+		fmt.Fprintf(out, "%s from the dashboard.\n", count(n, "approval"))
+	}
 	if toCheck > 0 {
 		verb := "point"
 		if toCheck == 1 {
@@ -177,6 +187,19 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 		fmt.Fprintln(out, "Next: specpin verify")
 	}
 	return nil
+}
+
+// approvedNow tells which links an owner approved with the code as it is. The
+// code is only read when there is an approval.
+func approvedNow(root string, c *remote.Copy, links []remote.Link) (func(remote.Link) bool, error) {
+	if len(c.Approvals) == 0 {
+		return nil, nil
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		return nil, err
+	}
+	return drift.KeepApproved(ix, c, links), nil
 }
 
 // printPullChanges prints one line per rule: its key and the start of its

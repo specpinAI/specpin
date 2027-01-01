@@ -100,10 +100,14 @@ type RulesResponse struct {
 	Project     ProjectRef `json:"project"`
 	Repo        RepoRef    `json:"repo"`
 	Version     int64      `json:"version"`
-	Changed     bool       `json:"changed"` // false: Rules is empty; keep the local copy
+	Changed     bool       `json:"changed"` // false: Rules, Approvals and Ignore are empty; keep the local copy
 	Filter      Filter     `json:"filter"`
 	Rules       []Rule     `json:"rules"`
-	Notices     []Notice   `json:"notices"` // empty in step two; outcomes for agents later
+	// Approvals are the findings an owner approved for the rules' current
+	// versions. Ignore is the paths where a function without a rule is fine.
+	Approvals []Approval `json:"approvals"`
+	Ignore    []string   `json:"ignore"`
+	Notices   []Notice   `json:"notices"` // empty in step two; outcomes for agents later
 }
 
 // Filter says which rules the server picked for this repo.

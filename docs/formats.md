@@ -678,7 +678,8 @@ below.
 `.specpin/links/<module>.yaml` in a connected repo (`internal/linkfile`,
 [docs/decisions/0006](decisions/0006-committed-links.md)). `<module>` is the
 module's name in lower case with everything but letters and digits as `-`;
-project-wide rules are in `project.yaml`. A name that isn't plain ASCII, is
+project-wide rules are in `project.yaml`, and a module called Project in
+`module-project.yaml`. A name that isn't plain ASCII, is
 very long, or that Windows keeps for itself gets a bit of its hash added.
 
 ```yaml
@@ -738,7 +739,11 @@ types, in `wire/`:
 | `filter` | Which rules the server picked for this repo: modules, role, contract rules |
 | `pulled_at`, `checked_at`, `pulled_by` | When the rules came, when the server was last asked, and whose login was used |
 | `rules` | Every rule: `key`, `version`, `kind`, `text`, `module`, `roles`, `contract`, `text_hash`, `source`, `approved_at` |
+| `ignore` | Paths where a changed function without a rule is fine, as in a `.gitignore` |
 | `previous` | Older wordings that a link still needs for its recheck |
+
+`.specpin/remote/approvals.json` is written with it: the findings an owner
+approved on the dashboard, for the rules' current versions.
 
 The same rules are kept as the doc `project-rules`, one approved version per
 change, made from this file (`docs/decisions/0005`). Its versions carry
@@ -1126,13 +1131,14 @@ In a connected repo the report also has:
 - `rules`: the pulled rules it was checked against (`project`, `repo`,
   `version`, `pulled_at`, `checked_at`).
 - On a requirement, `module`.
-- One more state, `needs_recheck`: the code is as it was, but the rule's
-  wording changed since it was linked. `stale` never occurs there.
+- Two more states. `needs_recheck`: the code is as it was, but the rule's
+  wording changed since it was linked. `approved`: the code changed, and an
+  owner approved it as it is now. `stale` never occurs there.
 - On the doc, `linkset` is 1 when there are committed links, and
   `links_to_check` lists every link whose rule changed or was retired, with
   both versions and, when it was kept, the old wording. A link with the state
   `not_pulled` was made against a newer rule than the ones here.
-- In the summary, `needs_recheck` and `orphaned` (links, not
+- In the summary, `needs_recheck`, `approved` and `orphaned` (links, not
   requirements).
 
 None of these changes the exit code.
@@ -1152,12 +1158,32 @@ None of these changes the exit code.
   "code_changed": 1,
   "rules_checked": 4,
   "findings": [
-    {"rule_key": "WAL-9", "symbol": "example.com/app/wallet.Hold", "kind": "only_on_target", "text": "only on main: not linked on this branch"}
+    {"rule_key": "WAL-20", "rule_version": 2, "module": "Wallet", "symbol": "example.com/app/wallet.Refund", "file": "wallet/refund.go", "kind": "drift", "side": "changed", "body_hash": "b1:9c1e…", "text": "refund limit in code is 50000, rule says 20000"}
+  ],
+  "notes": [
+    {"rule_key": "WAL-3", "symbol": "example.com/app/wallet.TopUp", "new_symbol": "example.com/app/wallet.TopUpWallet", "new_file": "wallet/topup.go", "text": "renamed to TopUpWallet in wallet/topup.go, same code. Update the link with specpin link"}
   ]
 }
 ```
 
 `added`, `changed` and `only_on_target` count links that differ between the
 two commits. `code_changed` counts links that are the same on both while the
-code they watch isn't. `kind` is `drift`, `broken_link`, `needs_recheck`,
-`orphaned`, `only_on_target` or `not_pulled`.
+code they watch isn't. Findings and notes are the wire format's (`wire/check.go`),
+the same that `specpin ci` sends.
+
+| `kind` | Meaning |
+|---|---|
+| `drift` | Code that doesn't do what its rule says. The only kind that can fail a pull request |
+| `not_covered` | A new or changed function that no link names. A warning |
+| `broken_link` | The linked function is gone, or was renamed with its code changed. `moved_to` is the file where one of the same name is |
+| `needs_recheck` | The rule changed since the link was made |
+| `orphaned` | The rule was retired |
+| `only_on_target` | The target has this link and this branch doesn't |
+| `not_pulled` | The rule isn't in the pulled copy, or is newer than it |
+| `not_built` | A rule that no link names code for. A warning. `lost_code` when it had some |
+
+`body_hash` is `b1:` and the function's fingerprint (see above). For `drift` a
+`+` follows, with a hash of everything the function uses, such as the functions
+it calls. An approval from the dashboard counts for one rule version, one
+function and one body hash. When only the part after the `+` changed, the judge
+says whether the approval stays.

@@ -77,7 +77,7 @@ func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, a
 		oldIxs := map[string]map[string]*codeindex.Index{} // requirement -> linked symbol -> the code it was approved against
 		var oldCodeUnavailable string
 		if ls != nil && ls.Commit != "" {
-			olds := oldCode{root: root, bases: baseCommits(root, ls, all)}
+			olds := &oldCode{root: root, bases: baseCommits(root, "HEAD", ls, all)}
 			for _, r := range dr.Requirements {
 				if r.State != ReqChanged {
 					continue

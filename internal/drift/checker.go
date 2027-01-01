@@ -19,10 +19,10 @@ type Judge func(in ExplainInput) (*Explanation, error)
 // where verify gives one per requirement.
 type Checker struct {
 	st            *store.Store
-	root          string
+	root, commit  string
 	ix            *codeindex.Index
 	direct, whole map[string]bool // see checkDoc
-	olds          oldCode
+	olds          *oldCode
 }
 
 // NewChecker reads the code at commit. items is every link there.
@@ -31,9 +31,9 @@ func NewChecker(st *store.Store, root, commit string, items []store.LinkItem) (*
 	if err != nil {
 		return nil, err
 	}
-	c := &Checker{st: st, root: root, ix: ix}
+	c := &Checker{st: st, root: root, commit: commit, ix: ix}
 	c.direct, c.whole = linkedSymbols(items)
-	c.olds = oldCode{root: root, bases: baseCommits(root, &store.LinkSetMeta{}, items)}
+	c.olds = &oldCode{root: root, bases: baseCommits(root, commit, &store.LinkSetMeta{}, items)}
 	return c, nil
 }
 
@@ -59,7 +59,20 @@ func (c *Checker) Index() *codeindex.Index { return c.ix }
 
 // Check compares one link with the code.
 func (c *Checker) Check(ref store.SymbolRef) SymbolReport {
-	return checkSymbol(ref, c.ix, c.direct, c.whole)
+	return checkLink(ref, c.ix, c.direct, c.whole)
+}
+
+// checkLink is checkSymbol, and goes on when the code is there under another
+// name: what it uses can have changed all the same.
+func checkLink(ref store.SymbolRef, ix *codeindex.Index, direct, whole map[string]bool) SymbolReport {
+	sr := checkSymbol(ref, ix, direct, whole)
+	if sr.State == SymMoved {
+		ref.ID = sr.ID
+		if there := checkSymbol(ref, ix, direct, whole); there.State == SymChanged {
+			return there
+		}
+	}
+	return sr
 }
 
 // Fingerprint is one string for all the code a link watches: the function
@@ -67,17 +80,13 @@ func (c *Checker) Check(ref store.SymbolRef) SymbolReport {
 // code as far as the link goes.
 func (c *Checker) Fingerprint(ref store.SymbolRef) string { return watched(c.ix, ref) }
 
-// WatchedAt is Fingerprint for every ref at another commit.
-func WatchedAt(root, commit string, refs []store.SymbolRef) ([]string, error) {
-	ix, err := codeindex.BuildAt(root, commit)
-	if err != nil {
-		return nil, err
-	}
+// Watched is Fingerprint for every ref in the code of another commit.
+func Watched(ix *codeindex.Index, refs []store.SymbolRef) []string {
 	out := make([]string, len(refs))
 	for i, ref := range refs {
 		out[i] = watched(ix, ref)
 	}
-	return out, nil
+	return out
 }
 
 func watched(ix *codeindex.Index, ref store.SymbolRef) string {
@@ -99,6 +108,8 @@ func watched(ix *codeindex.Index, ref store.SymbolRef) string {
 
 // Explain has judge decide whether a changed link still does what the rule
 // says now. A verdict is kept, so the same change isn't asked about twice.
+//
+// Several can be asked at once.
 func (c *Checker) Explain(ruleKey, ruleText, how string, ref store.SymbolRef, sr SymbolReport, judge Judge) (*Explanation, error) {
 	old, err := c.olds.at(ruleKey, ref.ID)
 	if errors.Is(err, errNoOldCode) {
@@ -107,22 +118,17 @@ func (c *Checker) Explain(ruleKey, ruleText, how string, ref store.SymbolRef, sr
 	if err != nil {
 		return nil, err
 	}
-	if base := c.olds.bases.of(ruleKey, ref.ID); sr.File != "" {
+	if sr.File != "" {
 		lines := sr.Lines
 		if sr.SubLines != nil {
 			lines = *sr.SubLines
 		}
-		if commits, err := gitx.Blame(c.root, base, sr.File, lines[0], lines[1]); err == nil {
-			for _, cm := range commits {
-				if cm.SHA != "" { // the work tree isn't checked
-					sr.Commits = append(sr.Commits, cm)
-				}
-			}
-		}
+		sr.Commits = gitx.LineCommits(c.root, c.olds.bases.of(ruleKey, ref.ID), c.commit, sr.File, lines[0], lines[1])
 	}
 	req := ReqReport{ID: ruleKey, Text: ruleText, Quote: ruleText, Symbols: []SymbolReport{sr}}
 	item := store.LinkItem{Req: ruleKey, How: how, Symbols: []store.SymbolRef{ref}}
 	in, oldFP, newFP := buildExplainInput(req, item, func(string) *codeindex.Index { return old }, c.ix, c.direct)
+	in.RuleKey, in.Symbol = ruleKey, sr.ID
 	key := ExplainCacheKey(ruleText, ref.ID, oldFP, newFP)
 	return cachedExplanation(c.st, key, func() (*Explanation, error) { return judge(in) })
 }

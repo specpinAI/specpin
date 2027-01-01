@@ -1,0 +1,18 @@
+# The specpin check on every pull request. Copy this file to
+# .github/workflows/specpin.yml. No secret is needed: the job signs in with
+# GitHub's own token. See https://github.com/specpinAI/specpin/blob/main/docs/ci.md
+name: specpin
+on: pull_request
+permissions:
+  contents: read
+  id-token: write # to sign in to specpin
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the check compares with the branch the PR goes to
+      - name: Install specpin
+        run: curl -fsSL https://raw.githubusercontent.com/specpinAI/specpin-releases/main/install.sh | sh
+      - run: specpin ci

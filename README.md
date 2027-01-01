@@ -141,6 +141,12 @@ Checking 4 rules ...
 - **Your own agent judges** whether changed code still does what the rule says, like `verify --explain`. Without an agent, every change to linked code is listed.
 - **`--yes`** runs it without asking, and `--json` prints the result for a script. In CI, fetch the whole history first (`fetch-depth: 0`).
 
+### On every pull request
+
+`specpin ci` runs the same check in GitHub Actions and shows it as the check **specpin** on the pull request. An owner approves or rejects what it finds on the dashboard, and the approvals come with the next `pull`. [docs/ci.md](docs/ci.md) says how to turn it on; the workflow to copy is [examples/github/specpin.yml](examples/github/specpin.yml).
+
+When CI finds code for a rule that nobody linked, it suggests the link in a comment. `specpin link --from-pr <number>` adds it, and you commit.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -158,8 +164,10 @@ Checking 4 rules ...
 | `connect` | The names of your remotes, their addresses without any user name, password or token (it prints each one), and the ID of the first commit |
 | `pull` | The repo's ID and the version of the rules you have |
 | `whoami` | The repo's ID |
+| `link --from-pr`, `link --from-scan` | The repo's ID, and the number of the pull request |
+| `ci`, only in GitHub Actions | The result of the check, and code for the model to judge: see [docs/ci.md](docs/ci.md) |
 
-With each call go your login, SpecPin's version and your operating system. **Code, file names, diffs, links and branch names are never sent.** `release check` sends nothing: it only runs `git fetch` for the target. Every other command works offline.
+With each call go your login, SpecPin's version and your operating system. **From your computer, code, file names, diffs, links and branch names are never sent.** `release check` sends nothing: it only runs `git fetch` for the target. Every other command works offline.
 
 ## The agent command
 
@@ -176,7 +184,7 @@ Any CLI that reads a prompt on stdin and prints the reply works. Edit `agent.com
 
 - **Nearly standard library only.** One small binary. The single dependency is `go.yaml.in/yaml/v3`, which reads `specpin.yaml` and the link files.
 - **Outside git, tied to git.** See [docs/decisions/0001](docs/decisions/0001-docs-live-outside-the-repo.md), and [0006](docs/decisions/0006-committed-links.md) for the links your team shares.
-- **Bring your own agent.** SpecPin never trains or hosts a model.
+- **Bring your own agent.** On your computer SpecPin uses the agent you already have. Only in CI, where there is none, its server asks a model, with your project's key.
 
 ## Next
 
