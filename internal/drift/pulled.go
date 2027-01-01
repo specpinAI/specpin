@@ -16,9 +16,9 @@ func checkPulled(st *store.Store, dr *DocReport, c *remote.Copy, ix *codeindex.I
 	if err != nil {
 		return err
 	}
-	approved := ApprovedLinks(ix, c, links)
-	markNow(links, c, approved)
-	markApproved(dr, links, approved)
+	standing := Standings(ix, c, links)
+	markNow(links, c, KeepApproved(ix, c, links))
+	markApproved(dr, links, func(l linkfile.Link) bool { return standing(l) == Approved })
 	recheck := map[string]bool{}
 	for _, l := range links {
 		if l.State == store.LinkNeedsRecheck {
@@ -60,19 +60,6 @@ func markNow(links []linkfile.Link, c *remote.Copy, approved func(linkfile.Link)
 	remote.Mark(links, c, approved)
 	for i := range ahead {
 		links[i].State = store.LinkNotPulled
-	}
-}
-
-// ApprovedLinks tells which of links an owner approved on the dashboard with
-// the code as it is in ix. Once the code changes again, the approval doesn't
-// count any more.
-func ApprovedLinks(ix *codeindex.Index, c *remote.Copy, links []linkfile.Link) func(linkfile.Link) bool {
-	if len(c.Approvals) == 0 {
-		return func(linkfile.Link) bool { return false }
-	}
-	direct, whole := linkedSymbols(linkfile.Items(links))
-	return func(l linkfile.Link) bool {
-		return l.ID != "" && c.Approved(l.RuleKey, l.ID, bodyHash(ix, checkLink(l.SymbolRef, ix, direct, whole)))
 	}
 }
 

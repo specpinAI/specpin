@@ -129,21 +129,6 @@ func Save(root string, c *Copy) error {
 	return nil
 }
 
-// Approved reports whether an owner approved this function, as its body hash
-// says it is, for the rule's current version.
-func (c *Copy) Approved(ruleKey, symbol, bodyHash string) bool {
-	r, ok := c.Rule(ruleKey)
-	if !ok || bodyHash == "" {
-		return false
-	}
-	for _, a := range c.Approvals {
-		if a == (wire.Approval{RuleKey: ruleKey, RuleVersion: r.Version, Symbol: symbol, BodyHash: bodyHash}) {
-			return true
-		}
-	}
-	return false
-}
-
 // Current returns the copy a connected repo works from, and makes sure the
 // store's doc says the same. It fails when nothing was pulled yet, or when
 // specpin.yaml now names another repo than the copy was pulled for.

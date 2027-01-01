@@ -199,7 +199,7 @@ func approvedNow(root string, c *remote.Copy, links []remote.Link) (func(remote.
 	if err != nil {
 		return nil, err
 	}
-	return drift.ApprovedLinks(ix, c, links), nil
+	return drift.KeepApproved(ix, c, links), nil
 }
 
 // printPullChanges prints one line per rule: its key and the start of its

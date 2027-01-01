@@ -136,6 +136,7 @@ func checkPR(out io.Writer, root string, s *ci.Session, rules *remote.Copy, run 
 	if err != nil {
 		return err
 	}
+	c.Watch(rules)
 	printCompared(out, c)
 
 	server := ci.NewServer(s, c.Index())
@@ -236,13 +237,15 @@ func fit(run *wire.CheckRun) error {
 }
 
 // ciError says what stopped a run before it could be sent. It names no token.
+// Nothing was checked then, so it always ends with 4, also when the server just
+// can't be reached: 1 would look like a fault of the job.
 func ciError(server string, err error) error {
 	var ne *api.NetworkError
 	switch {
 	case errors.Is(err, ci.ErrNoIDToken), errors.Is(err, ci.ErrFork):
 		return exitWith(api.ExitNoCheck, "%v", err)
 	case errors.As(err, &ne):
-		return exitWith(api.ExitOther, "Can't reach %s. Run the job again.", server)
+		return exitWith(api.ExitNoCheck, "Can't reach %s, so nothing was checked. Run the job again.", server)
 	case api.HasCode(err, api.CodeRepoNotConnected):
 		return exitWith(api.ExitNoCheck, "This repo isn't in a specpin project yet. The project owner adds it at %s/projects (Repos > Add repo).", server)
 	case api.HasCode(err, wire.CodeTooManyFindings):
@@ -250,7 +253,7 @@ func ciError(server string, err error) error {
 	case api.HasStatus(err, 401):
 		return exitWith(api.ExitNoCheck, "%s didn't accept this job's GitHub token.", server)
 	}
-	return exitWith(api.ExitCode(err), "%v", err)
+	return exitWith(api.ExitNoCheck, "%v", err)
 }
 
 func someLinks(links []wire.SuggestedLink) string {

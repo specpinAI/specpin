@@ -28,9 +28,9 @@ Tests, generated files, `testdata/` and `vendor/` are skipped. An owner can add 
 
 - **It warns by default.** The pull request can go ahead. An owner can make a repo **strict** on the dashboard; then drift fails the specpin check until an owner approves it or the code is fixed.
 - **Whether a failed check blocks the merge is up to you:** make the check `specpin` required in GitHub's branch protection.
-- **The job itself stays green.** `specpin ci` ends with 0 once the result is sent, so the pull request isn't red twice. It ends with 4 when it couldn't check at all, and says why.
+- **The job itself stays green.** `specpin ci` ends with 0 once the result is sent, so the pull request isn't red twice. It ends with 4 when it couldn't check at all, also when specpin's server can't be reached, and says why.
 
-An owner approves or rejects drift on the dashboard. Approving updates the rule to the new wording, and the check turns green without another run. After a rejection, fix the code and push.
+An owner approves or rejects drift on the dashboard. Approving updates the rule to the new wording, and the check turns green without another run. The approval covers the function and what it calls. When only a called function changes later, the judge looks at that first, and the approval stays if the rule isn't touched. After a rejection, fix the code and push.
 
 ## Suggested links
 

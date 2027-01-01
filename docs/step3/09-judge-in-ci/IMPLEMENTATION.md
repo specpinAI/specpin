@@ -30,3 +30,7 @@ Decided Dec 31 evening (Aashu): on a laptop the binary keeps using the developer
 - **After three failed calls in a row** the model counts as away for this run. After "no model key", nothing is asked any more.
 - The code of functions called for the first time is already part of the new code. When that gets longer than 40 KB, only the function itself is sent, and the rest as callees.
 - An unsure judge is a finding, as the guide says for a second question back.
+
+### Follow-up of 1 January 2027
+
+- **`TestJudgeTimeoutIsFinding` is there now.** C09.10 was ticked without it. One function's judge doesn't answer in time: that one is a finding, the other is judged, and the run is sent. `ci.JudgeTimeout` is exported for it, so the test doesn't wait two minutes.

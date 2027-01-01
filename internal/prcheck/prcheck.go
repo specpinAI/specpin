@@ -31,6 +31,7 @@ type Comparison struct {
 	st           *store.Store
 	ours, theirs []linkfile.Link
 	checker      *drift.Checker
+	theirIx      *codeindex.Index
 
 	// The merge base: what this branch started from. The target can have moved
 	// on since, and that isn't this branch's change.
@@ -88,10 +89,10 @@ func Compare(st *store.Store, head, target, targetName string) (*Comparison, err
 			same, refs = append(same, l), append(refs, l.SymbolRef)
 		}
 	}
-	there, err := drift.WatchedAt(st.Root, target, refs)
-	if err != nil {
+	if c.theirIx, err = codeindex.BuildAt(st.Root, target); err != nil {
 		return nil, err
 	}
+	there := drift.Watched(c.theirIx, refs)
 	for i, l := range same {
 		if there[i] != c.checker.Fingerprint(l.SymbolRef) {
 			c.CodeChanged = append(c.CodeChanged, l)
@@ -114,6 +115,27 @@ func Compare(st *store.Store, head, target, targetName string) (*Comparison, err
 	return c, nil
 }
 
+// Watch adds the links whose code an owner approved, when the two commits
+// differ in something that the approval covers. Such a link may say nothing
+// about it: the function can use something now that it didn't when it was
+// linked.
+func (c *Comparison) Watch(rules *remote.Copy) {
+	known := map[string]bool{}
+	for _, d := range c.changes() {
+		known[id(d.Link)] = true
+	}
+	standing := drift.Standings(c.Index(), rules, c.ours)
+	for _, l := range c.ours {
+		if known[id(l)] || standing(l) == drift.NotApproved {
+			continue
+		}
+		now := c.checker.Check(l.SymbolRef).ID
+		if there := drift.ApprovalHash(c.theirIx, now); there != "" && there != drift.ApprovalHash(c.Index(), now) {
+			c.CodeChanged = append(c.CodeChanged, l)
+		}
+	}
+}
+
 func id(l linkfile.Link) string { return l.RuleKey + "\x00" + l.ID }
 
 // Result is what a check found. A Note is worth knowing and no problem.
@@ -131,26 +153,35 @@ func (c *Comparison) Index() *codeindex.Index { return c.checker.Index() }
 // hears about it, and the change is a finding.
 func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(error)) (*Result, error) {
 	res := &Result{Findings: []wire.Finding{}, Notes: []wire.Note{}}
-	approved := drift.ApprovedLinks(c.checker.Index(), rules, c.ours)
+	standing := drift.Standings(c.checker.Index(), rules, c.ours)
+	approved := func(l linkfile.Link) bool { return standing(l) == drift.Approved }
 	changes := c.changes()
 	reports := make([]drift.SymbolReport, len(changes)) // the linked code as it is now
+	since := map[int]drift.SinceApproval{}              // approved functions that use something that changed
 	for i, d := range changes {
-		if d.Link.ID != "" {
-			reports[i] = c.checker.Check(d.Link.SymbolRef)
+		if d.Link.ID == "" {
+			continue
+		}
+		reports[i] = c.checker.Check(d.Link.SymbolRef)
+		if d.Side != linkfile.OnlyOnTarget && standing(d.Link) == drift.UsesChanged {
+			since[i] = c.checker.SinceApproval(rules, d.Link, reports[i])
 		}
 	}
-	judged := c.judgeAll(changes, reports, rules, approved, judge)
+	judged := c.judgeAll(changes, reports, rules, approved, since, judge)
 	for i, d := range changes {
 		l, sr := d.Link, reports[i]
 		f := wire.Finding{RuleKey: l.RuleKey, RuleVersion: l.RuleVersion, Module: l.Module, Symbol: l.ID, File: l.File, Side: d.Side}
 		add := func(kind, format string, a ...any) {
 			f := f
 			f.Kind, f.Text = kind, fmt.Sprintf(format, a...)
+			if kind == wire.KindDrift {
+				f.BodyHash = drift.ApprovalHash(c.Index(), sr.ID) // an owner can approve it
+			}
 			res.Findings = append(res.Findings, f)
 		}
 		if l.ID != "" {
-			if f.BodyHash = c.checker.BodyHash(sr); f.BodyHash != "" {
-				f.File = sr.File
+			if sym, ok := c.Index().Lookup(sr.ID); ok {
+				f.BodyHash, f.File = c.Index().BodyHash(sym), sr.File
 			}
 		}
 		if d.Side == linkfile.OnlyOnTarget {
@@ -179,6 +210,23 @@ func (c *Comparison) Check(rules *remote.Copy, judge drift.Judge, failed func(er
 			if sr.State == drift.SymMoved {
 				res.Notes = append(res.Notes, wire.Note{RuleKey: l.RuleKey, Symbol: l.ID, NewSymbol: sr.ID, NewFile: sr.File,
 					Text: fmt.Sprintf("renamed to %s in %s, same code. Update the link with specpin link", tail(sr.ID), sr.File)})
+			}
+			if s, ok := since[i]; ok {
+				text := usesText(l.ID, s)
+				if v, asked := judged[i]; asked {
+					switch {
+					case v.err != nil:
+						failed(v.err)
+						text += ". specpin couldn't judge it"
+					case v.Verdict == drift.StillMatches:
+						res.Notes = append(res.Notes, wire.Note{RuleKey: l.RuleKey, Symbol: l.ID, Text: "approved on the dashboard. " + text + ", and that doesn't touch the rule"})
+						continue
+					default:
+						text, f.ProposedRule = v.Why, v.ProposedRule
+					}
+				}
+				add(wire.KindDrift, "%s", text)
+				continue
 			}
 			switch sr.State {
 			case drift.SymMissing:
@@ -241,7 +289,7 @@ type verdict struct {
 
 // judgeAll asks the judge about every link whose code changed, by its place in
 // changes.
-func (c *Comparison) judgeAll(changes []linkfile.Change, reports []drift.SymbolReport, rules *remote.Copy, approved func(linkfile.Link) bool, judge drift.Judge) map[int]verdict {
+func (c *Comparison) judgeAll(changes []linkfile.Change, reports []drift.SymbolReport, rules *remote.Copy, approved func(linkfile.Link) bool, since map[int]drift.SinceApproval, judge drift.Judge) map[int]verdict {
 	out := map[int]verdict{}
 	if judge == nil {
 		return out
@@ -252,7 +300,8 @@ func (c *Comparison) judgeAll(changes []linkfile.Change, reports []drift.SymbolR
 	for i, d := range changes {
 		l := d.Link
 		r, ok := rules.Rule(l.RuleKey)
-		if d.Side == linkfile.OnlyOnTarget || !ok || reports[i].State != drift.SymChanged || ahead(l, r) || approved(l) {
+		s, usesChanged := since[i]
+		if d.Side == linkfile.OnlyOnTarget || !ok || reports[i].State != drift.SymChanged && !usesChanged || ahead(l, r) || approved(l) {
 			continue
 		}
 		slots <- struct{}{}
@@ -260,7 +309,13 @@ func (c *Comparison) judgeAll(changes []linkfile.Change, reports []drift.SymbolR
 		go func(i int) {
 			defer wg.Done()
 			defer func() { <-slots }()
-			e, err := c.checker.Explain(l.RuleKey, r.Text, l.How, l.SymbolRef, reports[i], judge)
+			var e *drift.Explanation
+			var err error
+			if usesChanged {
+				e, err = c.checker.ExplainSince(s, r, l, reports[i], judge)
+			} else {
+				e, err = c.checker.Explain(l.RuleKey, r.Text, l.How, l.SymbolRef, reports[i], judge)
+			}
 			mu.Lock()
 			out[i] = verdict{e, err}
 			mu.Unlock()
@@ -312,6 +367,19 @@ func changeText(symbol string, sr drift.SymbolReport) string {
 		return fmt.Sprintf("%s uses %s, which changed since it was linked", name, strings.Join(used, ", "))
 	}
 	return name + " changed since it was linked"
+}
+
+// usesText says what changed about a function that an owner approved and that
+// is itself the same.
+func usesText(symbol string, s drift.SinceApproval) string {
+	if len(s.Used) == 0 {
+		return Short(symbol) + " uses code that changed since it was approved"
+	}
+	var used []string
+	for _, u := range s.Used {
+		used = append(used, Short(u))
+	}
+	return fmt.Sprintf("%s uses %s, which changed since it was approved", Short(symbol), strings.Join(used, ", "))
 }
 
 // Short is a symbol's ID without the folders of its package:

@@ -14,6 +14,9 @@ CI (`.github/workflows/ci.yml`) runs on Ubuntu, macOS and Windows, on Go
 1.22 and the latest stable release, with `gofmt -l .` required to print
 nothing, `go vet ./...`, and `go test -race ./...`.
 
+On macOS 26 and later, programs built with Go 1.22 need an ID that it leaves
+out. Set `GOFLAGS=-ldflags=-B=gobuildid`, or use a newer Go.
+
 ## Golden files
 
 CLI output is checked against `cmd/specpin/testdata/golden/*.txt`. After a

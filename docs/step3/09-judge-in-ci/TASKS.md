@@ -12,5 +12,6 @@ Tick each when its code and tests are in. Step C09 in CLI.md.
 - [x] C09.8 model_not_configured or model_unavailable: skip the judge, report every difference as a finding, say once that an owner can add the key in Settings > Model; still send and exit 0
 - [x] C09.9 Never log or write the code sent to the judge; errors print only the status
 - [x] C09.10 Tests: TestLaptopJudgeUsesAgentUnchanged, TestCIJudgeCallsSpecpin, TestCIReadsNoModelKey, TestJudgeDraftOnlyInCI, TestJudgeCacheAvoidsSecondCall, TestNoModelKeyReportsAll, TestJudgeNeverLogsCode, TestCISendsCalleeCode, TestCalleeCap, TestAskBackOneRound, TestAskBackNotFound, TestJudgeTimeoutIsFinding
+- [x] C09.11 TestJudgeTimeoutIsFinding, which C09.10 names, was missing
 
 Done when: the "Done when" check in IMPLEMENTATION.md holds.

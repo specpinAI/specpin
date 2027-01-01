@@ -28,6 +28,10 @@ Fork PRs are out of v1 (decided Dec 31): GitHub gives a fork's job no OIDC token
 - **⚠ Rules without code can be hundreds** in a young project, and they don't come from the pull request. They would push every run over 500 findings. They give way first, and a note says how many aren't listed. "Split the PR" is only said for findings that are the PR's own.
 - **A newer commit was pushed meanwhile:** the server ignores the run, and the job says so and ends with 0.
 - **From a fork** the message says that forks aren't supported yet, because adding the permission wouldn't help.
-- "Couldn't reach the server" ends with 1, like the other commands: running the job again may work.
 - The rules are pulled into memory. Nothing of `specpin.yaml` is needed, because the token already says which repo it is.
 - Not yet run in a real GitHub job: that needs the server online and is in the gate.
+
+### Follow-up of 1 January 2027
+
+- **An unreachable server ends with 4.** Nothing was checked, and 4 says that. 1 looked like a fault of the job. The same goes for a proxy without its server (502, 503) and for a run that the server couldn't take.
+- The job is red then, and there is no check on the pull request, because only the server can write one. Where the check is required, that blocks the merge until the job runs again. A strict repo still fails on "couldn't check", as built.

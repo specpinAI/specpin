@@ -45,3 +45,8 @@ links:
 - **verify knows a link that is newer than the pulled rules** and says to pull. Before, it would have called the link orphaned.
 - Extra cases handled: a module name that isn't ASCII, or is `AUX` on Windows; a `.gitignore` that hides `.specpin`; one link on two lines after a merge; `commit` in a file can't be used to pass git an option.
 - An existing connected repo gets the `.gitattributes` line on its next `specpin connect`, or with its first link.
+
+### Follow-up of 1 January 2027
+
+- **A module called Project has `module-project.yaml`.** Its key came out as `project`, which is the file of the project-wide rules, so both were in one file under one module name. A module called "Module Project" gets a bit of its hash added, or it would now share that file.
+- This is in part two (`step3-part2`), not in the PR of part one. Nothing is released between the two.

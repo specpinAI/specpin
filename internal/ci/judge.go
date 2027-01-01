@@ -18,9 +18,9 @@ import (
 	"specpin.dev/specpin/wire"
 )
 
-// judgeTimeout is for one function, with the question back if there is one. The
-// server takes up to 50 seconds for each.
-var judgeTimeout = 110 * time.Second
+// JudgeTimeout is for one function, with the question back if there is one. The
+// server takes up to 50 seconds for each. A variable, so that a test needn't wait.
+var JudgeTimeout = 110 * time.Second
 
 // maxUnavailable is how many calls in a row may fail before the server's model
 // is taken to be away for this run.
@@ -104,7 +104,7 @@ func (s *Server) Judge(in drift.ExplainInput) (*drift.Explanation, error) {
 	if len(link.ScanSecrets(in.OldCode+"\n"+in.NewCode)) > 0 {
 		return nil, errors.New("the code looks like it has a secret in it, so it wasn't sent")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), judgeTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), JudgeTimeout)
 	defer cancel()
 	req := wire.JudgeRequest{
 		RuleKey: in.RuleKey, RuleText: in.ReqText, Symbol: in.Symbol, OldCode: in.OldCode, NewCode: in.NewCode,

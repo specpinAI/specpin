@@ -10,5 +10,6 @@ Tick each when its code and tests are in. Step C12 in CLI.md.
 - [x] C12.6 Couldn't check sends Outcome couldnt_check with the reason and exits 4; otherwise exit 0 once sent
 - [x] C12.7 Print the release check lines and 'Sent to specpin: N findings, M notes'; never print a token
 - [x] C12.8 Tests: TestCIRefusesOutsideActions, TestCINeedsIDTokenPermission, TestCIUsesPRHeadNotMergeSHA, TestCISendsOneRun, TestCIRetrySameRunID, TestCIRefusesOver500, TestCICouldntCheckIsSent, TestCINeverPrintsTokens
+- [x] C12.9 When the server can't be reached, or fails, exit 4 ("couldn't check") and not 1. Test: TestCIServerUnreachable
 
 Done when: the "Done when" check in IMPLEMENTATION.md holds.

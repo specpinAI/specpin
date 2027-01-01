@@ -678,7 +678,8 @@ below.
 `.specpin/links/<module>.yaml` in a connected repo (`internal/linkfile`,
 [docs/decisions/0006](decisions/0006-committed-links.md)). `<module>` is the
 module's name in lower case with everything but letters and digits as `-`;
-project-wide rules are in `project.yaml`. A name that isn't plain ASCII, is
+project-wide rules are in `project.yaml`, and a module called Project in
+`module-project.yaml`. A name that isn't plain ASCII, is
 very long, or that Windows keeps for itself gets a bit of its hash added.
 
 ```yaml
@@ -1181,6 +1182,8 @@ the same that `specpin ci` sends.
 | `not_pulled` | The rule isn't in the pulled copy, or is newer than it |
 | `not_built` | A rule that no link names code for. A warning. `lost_code` when it had some |
 
-`body_hash` is `b1:` and the function's fingerprint (see above), with those of
-what it uses when they are what changed. An approval from the dashboard counts
-for one rule version, one function and one body hash.
+`body_hash` is `b1:` and the function's fingerprint (see above). For `drift` a
+`+` follows, with a hash of everything the function uses, such as the functions
+it calls. An approval from the dashboard counts for one rule version, one
+function and one body hash. When only the part after the `+` changed, the judge
+says whether the approval stays.

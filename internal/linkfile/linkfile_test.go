@@ -111,6 +111,7 @@ func FuzzParse(f *testing.F) {
 func TestKey(t *testing.T) {
 	for in, want := range map[string]string{
 		"": "project", "Wallet": "wallet", "Wallet API": "wallet-api", " Wallet -- (API) 2 ": "wallet-api-2",
+		"Project": "module-project", " project! ": "module-project", "Projects": "projects",
 	} {
 		if got := Key(in); got != want {
 			t.Errorf("Key(%q) = %q, want %q", in, got, want)
@@ -119,6 +120,9 @@ func TestKey(t *testing.T) {
 	a, b := Key("支付"), Key("退款")
 	if a == b || a == "" || Key("Café") == Key("Caf") {
 		t.Errorf("names that lose letters keep apart: %q %q", a, b)
+	}
+	if k := Key("Module Project"); k == "module-project" || !strings.HasPrefix(k, "module-project-") {
+		t.Errorf("a module of that name has its own file: %q", k)
 	}
 	if k := Key("AUX"); k == "aux" || !strings.HasPrefix(k, "aux-") {
 		t.Errorf("Windows can't have aux.yaml: %q", k)
@@ -260,5 +264,22 @@ func TestItemsTakesTheWorstStatus(t *testing.T) {
 	items := Items([]Link{b, a})
 	if len(items) != 1 || items[0].Status != store.Partial || items[0].How != "Half of it." || len(items[0].Symbols) != 2 {
 		t.Fatalf("%+v", items)
+	}
+}
+
+// A module called Project once had its links in the file of the project-wide
+// rules, under one name for both.
+func TestSaveModuleCalledProject(t *testing.T) {
+	repo := testrepo.New(t)
+	mods := map[string]string{"P-1": "Project", "ALL-1": ""}
+	if _, err := Save(repo.Dir, []Link{mk("P-1", "x.A", 1), mk("ALL-1", "x.B", 1)}, modulesOf(mods)); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, repo.Dir); got != "module-project.yaml project.yaml" {
+		t.Fatalf("got %s", got)
+	}
+	links, err := Load(repo.Dir)
+	if err != nil || len(links) != 2 || links[0].Module != "" || links[1].Module != "Project" {
+		t.Fatalf("%v %+v", err, links)
 	}
 }

@@ -8,5 +8,6 @@ Tick each when its code and tests are in. Step C06 in CLI.md.
 - [x] C06.4 An approval whose body hash differs from the function now doesn't apply; the link is checked and judged as usual
 - [x] C06.5 pull prints 'N approvals from the dashboard.' when there are any
 - [x] C06.6 Tests: TestPullStoresApprovals, TestApprovedDriftIsNotAProblem, TestApprovedLinkSkipsRecheck, TestApprovalIgnoredWhenBodyChanged, TestPullNeverWritesLinks
+- [x] C06.7 When only something an approved function uses changed, the judge checks that first; if it doesn't touch the rule, the approval stays without a recheck finding. Tests: TestApprovalCoversNewHelper, TestApprovedValueChangesBack, TestApprovalEndsWithTheFunction, TestApprovalHash, TestCIApprovalAndCalledHelper
 
 Done when: the "Done when" check in IMPLEMENTATION.md holds.

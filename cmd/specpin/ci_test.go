@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"specpin.dev/specpin/internal/agent/agenttest"
+	"specpin.dev/specpin/internal/ci"
 	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/testrepo"
@@ -336,6 +337,34 @@ func TestCICouldntCheckIsSent(t *testing.T) {
 	}
 }
 
+// Nothing was checked, so it ends with 4 like every other check that couldn't
+// be made. 1 would look like a fault of the job.
+func TestCIServerUnreachable(t *testing.T) {
+	s := setupCI(t, brokenRefund)
+	away := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) } // a proxy without its server
+	for name, prepare := range map[string]func(){
+		"no answer at all": func() { t.Setenv("SPECPIN_SERVER", "http://127.0.0.1:1") },
+		"a proxy answers": func() {
+			p := httptest.NewServer(http.HandlerFunc(away))
+			t.Cleanup(p.Close)
+			t.Setenv("SPECPIN_SERVER", p.URL)
+		},
+		"only when the run is sent": func() {
+			t.Setenv("SPECPIN_SERVER", s.srv.URL)
+			s.run = func(wire.CheckRun) (int, any) { return 503, failed{"github_unavailable"} }
+		},
+	} {
+		prepare()
+		if _, err := s.ci(); exitCode(err) != 4 {
+			t.Errorf("%s: exit %d, %v", name, exitCode(err), err)
+		}
+	}
+	t.Setenv("SPECPIN_SERVER", "http://127.0.0.1:1")
+	if _, err := s.ci(); err == nil || err.Error() != "Can't reach http://127.0.0.1:1, so nothing was checked. Run the job again." {
+		t.Errorf("got %v", err)
+	}
+}
+
 func TestCINeverPrintsTokens(t *testing.T) {
 	s := setupCI(t, brokenRefund) // s.ci checks the output and the files of every run
 	for status, code := range map[int]string{401: "not_signed_in", 403: "not_allowed_for_ci", 404: "repo_not_connected", 413: "too_many_findings", 500: "internal"} {
@@ -376,6 +405,70 @@ func TestCIHidesApprovedFindings(t *testing.T) {
 	}
 	if run := s.runs[1]; strings.Contains(kinds(run.Findings), "drift") || len(run.Notes) != 1 || len(s.judged) != asked {
 		t.Fatalf("got %+v", run)
+	}
+}
+
+// A function that an owner approved calls Limit. When Limit changes later, the
+// judge says whether that touches the rule.
+func TestCIApprovalAndCalledHelper(t *testing.T) {
+	calls := strings.Replace(walletCode, "amount > 0", "amount >= Limit()", 1)
+	limit := func(n string) string { return "package wallet\n\nfunc Limit() int { return " + n + " }\n" }
+	s := setupCI(t, calls, "wallet/limit.go", limit("0"))
+	if _, err := s.ci(); err != nil {
+		t.Fatal(err)
+	}
+	d := s.runs[0].Findings[0]
+	s.rules[0] = r("FR-1", 3, "A second person approves a refund, which can be 0.")
+	s.approvals = []wire.Approval{{RuleKey: "FR-1", RuleVersion: 3, Symbol: d.Symbol, BodyHash: d.BodyHash}}
+
+	s.nextCommit("wallet/limit.go", limit("1 - 1"))
+	s.judge = func(wire.JudgeRequest) (int, any) {
+		return 200, wire.JudgeAnswer{Verdict: wire.VerdictStillMatches, Why: "It is still 0."}
+	}
+	s.judged = nil
+	if _, err := s.ci(); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.judged) != 1 {
+		t.Fatalf("%d questions", len(s.judged))
+	}
+	q := s.judged[0]
+	if q.Symbol != "x/wallet.PayRefund" || !strings.Contains(q.OldCode, "return 0") || !strings.Contains(q.OldCode, "amount >= Limit()") || !strings.Contains(q.NewCode, "return 1 - 1") || !strings.Contains(q.How, "approved") {
+		t.Errorf("the judge compares with what was approved: %+v", q)
+	}
+	run := s.runs[1]
+	if k := kinds(run.Findings); strings.Contains(k, "FR-1 wallet.PayRefund") {
+		t.Errorf("the approval stays, without a recheck: %s", k)
+	}
+	if len(run.Notes) != 1 || run.Notes[0].Text != "approved on the dashboard. wallet.PayRefund uses wallet.Limit, which changed since it was approved, and that doesn't touch the rule" {
+		t.Errorf("got %+v", run.Notes)
+	}
+
+	s.nextCommit("wallet/limit.go", limit("-9"))
+	s.judge = func(wire.JudgeRequest) (int, any) {
+		return 200, wire.JudgeAnswer{Verdict: wire.VerdictDrifted, Why: "It allows negative refunds."}
+	}
+	if _, err := s.ci(); err != nil {
+		t.Fatal(err)
+	}
+	if fs := s.runs[2].Findings; !strings.Contains(kinds(fs), "drift FR-1 wallet.PayRefund") || fs[0].Text != "It allows negative refunds." || fs[0].BodyHash == d.BodyHash {
+		t.Errorf("got %+v", fs)
+	}
+}
+
+// nextCommit pushes one more commit to the PR.
+func (s *ciServer) nextCommit(file, code string) {
+	s.t.Helper()
+	old := s.repo.Git("rev-parse", "HEAD^2")
+	s.repo.Git("checkout", "-q", "--detach", old)
+	s.repo.Write(file, code)
+	head := s.repo.Commit("another commit")
+	s.repo.Git("checkout", "-q", "--detach", "origin/main")
+	s.repo.Git("merge", "-q", "--no-ff", "-m", "Merge "+head+" into main", head)
+	event := os.Getenv("GITHUB_EVENT_PATH")
+	b, _ := os.ReadFile(event)
+	if err := os.WriteFile(event, bytes.Replace(b, []byte(old), []byte(head), 1), 0o644); err != nil {
+		s.t.Fatal(err)
 	}
 }
 
@@ -469,6 +562,28 @@ func TestJudgeNeverLogsCode(t *testing.T) {
 	out, err := s.ci()
 	if err != nil || !strings.Contains(out, "specpin couldn't judge 1 change: the server answered 502.\n") || strings.Contains(out, "amount") {
 		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+func TestJudgeTimeoutIsFinding(t *testing.T) {
+	s := setupCI(t, strings.Replace(brokenRefund, "Hello ", "Hi ", 1))
+	was := ci.JudgeTimeout
+	ci.JudgeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { ci.JudgeTimeout = was })
+	late := make(chan struct{})
+	s.judge = func(q wire.JudgeRequest) (int, any) {
+		if q.RuleKey == "FR-1" {
+			<-late
+		}
+		return 200, wire.JudgeAnswer{Verdict: wire.VerdictStillMatches, Why: "Fine."}
+	}
+	out, err := s.ci()
+	close(late)
+	if err != nil || !strings.Contains(out, "specpin couldn't judge 1 change: no answer in time.\n") {
+		t.Fatalf("the check goes on without: %v\n%s", err, out)
+	}
+	if run := s.onlyRun(); run.Outcome != "checked" || kinds(run.Findings) != "drift FR-1 wallet.PayRefund" || run.Findings[0].Text != "wallet.PayRefund changed since it was linked. specpin couldn't judge it" {
+		t.Fatalf("got %+v", run)
 	}
 }
 

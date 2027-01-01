@@ -105,6 +105,11 @@ func (o *oldCode) at(req, symbol string) (*codeindex.Index, error) {
 	if c == "" {
 		return nil, errNoOldCode
 	}
+	return o.build(c)
+}
+
+// build reads the code at one commit, once.
+func (o *oldCode) build(c string) (*codeindex.Index, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if ix := o.built[c]; ix != nil {

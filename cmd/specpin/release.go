@@ -146,6 +146,7 @@ func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 	if err != nil {
 		return exitWith(api.ExitNoCheck, "%v", err)
 	}
+	c.Watch(rules)
 	res.Added, res.Changed, res.OnlyOnTarget = c.Count(linkfile.Added), c.Count(linkfile.Changed), c.Count(linkfile.OnlyOnTarget)
 	res.CodeChanged, res.RulesChecked = len(c.CodeChanged), c.Rules()
 	printCompared(say, c)

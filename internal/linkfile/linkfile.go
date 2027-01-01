@@ -33,6 +33,9 @@ const (
 	Version = 1
 	// projectKey names the file of the project-wide rules.
 	projectKey = "project"
+	// moduleProjectKey names the file of a module whose own name gives
+	// projectKey.
+	moduleProjectKey = "module-project"
 )
 
 // Link is one line: a rule and a symbol that carries it. ID is "" when the
@@ -81,8 +84,9 @@ type entry struct {
 
 // Key is a module's file name without its extension: lower case, with every
 // run of anything but a-z and 0-9 turned into one "-". Project-wide rules
-// ("") are in "project". A name that loses letters that way gets a few
-// characters of its hash, so two such modules don't share a file.
+// ("") are in "project", so a module called Project is in "module-project". A
+// name that loses letters that way gets a few characters of its hash, so two
+// such modules don't share a file.
 func Key(module string) string {
 	if module == "" {
 		return projectKey
@@ -106,7 +110,10 @@ func Key(module string) string {
 	if len(k) > 80 {
 		k, lost = strings.TrimSuffix(k[:80], "-"), true
 	}
-	if lost || k == "" || reserved.MatchString(k) {
+	if k == projectKey && !lost {
+		return moduleProjectKey
+	}
+	if lost || k == "" || k == moduleProjectKey || reserved.MatchString(k) {
 		sum := sha256.Sum256([]byte(module))
 		k = strings.TrimPrefix(k+"-"+hex.EncodeToString(sum[:4]), "-")
 	}

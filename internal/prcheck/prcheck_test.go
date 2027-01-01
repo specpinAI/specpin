@@ -120,6 +120,7 @@ func (f *fixture) run(judge drift.Judge) *Result {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	c.Watch(f.rules)
 	res, err := c.Check(f.rules, judge, func(err error) { f.t.Errorf("the judge failed: %v", err) })
 	if err != nil {
 		f.t.Fatal(err)

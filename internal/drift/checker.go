@@ -1,8 +1,6 @@
 package drift
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"sort"
 	"strings"
@@ -77,51 +75,18 @@ func checkLink(ref store.SymbolRef, ix *codeindex.Index, direct, whole map[strin
 	return sr
 }
 
-// BodyHash is the function's body hash as a finding carries it: what a later
-// run compares to see that the code is still what was found, or approved. It
-// covers what the link compares: the function, and what it uses when that is
-// what changed. The names and files aren't part of it. "" means the function
-// is gone.
-func (c *Checker) BodyHash(sr SymbolReport) string { return bodyHash(c.ix, sr) }
-
-func bodyHash(ix *codeindex.Index, sr SymbolReport) string {
-	sym, ok := ix.Lookup(sr.ID)
-	if !ok {
-		return ""
-	}
-	if len(sr.ChangedRefs) == 0 {
-		return ix.BodyHash(sym)
-	}
-	parts := []string{ix.BodyHash(sym)}
-	for _, id := range sr.ChangedRefs {
-		ref, ok := ix.Lookup(id)
-		if !ok {
-			parts = append(parts, "gone")
-			continue
-		}
-		parts = append(parts, ix.BodyHash(ref))
-	}
-	sort.Strings(parts[1:])
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))
-	return codeindex.BodyHashPrefix + hex.EncodeToString(sum[:])
-}
-
 // Fingerprint is one string for all the code a link watches: the function
 // itself and what it uses. Two commits with the same string have the same
 // code as far as the link goes.
 func (c *Checker) Fingerprint(ref store.SymbolRef) string { return watched(c.ix, ref) }
 
-// WatchedAt is Fingerprint for every ref at another commit.
-func WatchedAt(root, commit string, refs []store.SymbolRef) ([]string, error) {
-	ix, err := codeindex.BuildAt(root, commit)
-	if err != nil {
-		return nil, err
-	}
+// Watched is Fingerprint for every ref in the code of another commit.
+func Watched(ix *codeindex.Index, refs []store.SymbolRef) []string {
 	out := make([]string, len(refs))
 	for i, ref := range refs {
 		out[i] = watched(ix, ref)
 	}
-	return out, nil
+	return out
 }
 
 func watched(ix *codeindex.Index, ref store.SymbolRef) string {

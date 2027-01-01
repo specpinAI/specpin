@@ -5,7 +5,7 @@
 ### PR check in CI (step 3)
 
 - **`specpin ci`** checks a pull request in GitHub Actions and sends the result to the dashboard, which shows it as the check "specpin". It signs in with GitHub's own token, so there is no secret to add. See `docs/ci.md`.
-- **Approvals come with `specpin pull`.** A change an owner approved on the dashboard isn't drift any more, for that rule version and that code.
+- **Approvals come with `specpin pull`.** A change an owner approved on the dashboard isn't drift any more, for that rule version and that code. When a function it calls changes later, the judge checks whether the approval still holds.
 - **`specpin link --from-pr <number>`** adds the links CI suggests on a pull request, and `--from-scan` those of a scan of the whole repo.
 - **`release check` finds more:** changed functions without a rule and rules without code, both as warnings. A linked function that was only renamed is a note, and one that is gone is a broken link, not drift.
 - **`release check --json`** has the findings in the format the server gets.
