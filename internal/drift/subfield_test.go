@@ -208,10 +208,11 @@ func TestExplainInputNarrowsToSubField(t *testing.T) {
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
@@ -220,7 +221,7 @@ func TestExplainInputNarrowsToSubField(t *testing.T) {
 	}
 	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	if !strings.Contains(in.OldCode, "RedirectTrailingSlash: true") || strings.Contains(in.OldCode, "ForwardedByClientIP") || strings.Contains(in.OldCode, "func New") {
 		t.Fatalf("old code should be only O-1's own field, got %q", in.OldCode)
 	}
@@ -298,10 +299,11 @@ func TestExplainInputIncludesFieldOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
@@ -313,7 +315,7 @@ func TestExplainInputIncludesFieldOverride(t *testing.T) {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	if !strings.Contains(in.OldCode, "engine.RedirectTrailingSlash = false") {
 		t.Fatalf("old code should include the override statement, got %q", in.OldCode)
 	}

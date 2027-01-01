@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"specpin.dev/specpin/internal/codeindex"
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/store"
 )
 
@@ -46,14 +47,14 @@ func BuildCodeComparison(st *store.Store, root, slug, reqID string) (*CodeCompar
 		return nil, fmt.Errorf("%s has no requirement %q", slug, reqID)
 	}
 
-	ls := d.ApprovedLinkSet()
-	if ls == nil {
-		return nil, fmt.Errorf("%s has no approved link set yet", slug)
-	}
-	items, err := linkItemsByReq(st, slug, ls)
+	ls, all, err := linkfile.Approved(st, d)
 	if err != nil {
 		return nil, err
 	}
+	if ls == nil {
+		return nil, fmt.Errorf("%s has no approved link set yet", slug)
+	}
+	items := byReq(all)
 	item, ok := items[reqID]
 	if !ok {
 		return nil, fmt.Errorf("%s's approved link set has no requirement %q", slug, reqID)
@@ -81,13 +82,14 @@ func BuildCodeComparison(st *store.Store, root, slug, reqID string) (*CodeCompar
 	if err != nil {
 		return nil, err
 	}
-	oldIx, err := codeindex.BuildAt(root, ls.Commit)
-	if err != nil {
-		return nil, err
-	}
+	olds := oldCode{root: root, bases: baseCommits(root, ls, all)}
 
 	var oldParts, newParts []string
 	for _, ref := range item.Symbols {
+		oldIx, err := olds.at(reqID, ref.ID)
+		if err != nil {
+			return nil, err
+		}
 		if ref.SubLines != nil {
 			// Already resolved and stored by Fill, same as Lines is --
 			// no arithmetic needed here.

@@ -31,16 +31,15 @@ const StaleAfter = 7 * 24 * time.Hour
 
 // Copy is rules.json.
 type Copy struct {
-	WireVersion int                   `json:"wire_version"`
-	Project     wire.ProjectRef       `json:"project"`
-	Repo        wire.RepoRef          `json:"repo"`
-	Version     int64                 `json:"version"`
-	Filter      wire.Filter           `json:"filter"`
-	PulledAt    time.Time             `json:"pulled_at"`
-	CheckedAt   time.Time             `json:"checked_at"` // last time the server was asked
-	PulledBy    string                `json:"pulled_by"`
-	Rules       []wire.Rule           `json:"rules"`
-	Releases    []wire.ReleaseAnswers `json:"releases"`
+	WireVersion int             `json:"wire_version"`
+	Project     wire.ProjectRef `json:"project"`
+	Repo        wire.RepoRef    `json:"repo"`
+	Version     int64           `json:"version"`
+	Filter      wire.Filter     `json:"filter"`
+	PulledAt    time.Time       `json:"pulled_at"`
+	CheckedAt   time.Time       `json:"checked_at"` // last time the server was asked
+	PulledBy    string          `json:"pulled_by"`
+	Rules       []wire.Rule     `json:"rules"`
 	// Previous keeps the wording a link was made against when the rule has
 	// changed since, so verify and recheck can show both. An entry goes once
 	// no link needs it.
@@ -54,7 +53,7 @@ func FromResponse(r *wire.RulesResponse, by string, now time.Time) *Copy {
 	return &Copy{
 		WireVersion: r.WireVersion, Project: r.Project, Repo: r.Repo, Version: r.Version,
 		Filter: r.Filter, PulledAt: now.UTC(), CheckedAt: now.UTC(), PulledBy: by,
-		Rules: rules, Releases: append([]wire.ReleaseAnswers{}, r.Releases...),
+		Rules: rules,
 	}
 }
 
@@ -121,22 +120,6 @@ func (c *Copy) Rule(key string) (wire.Rule, bool) {
 	return wire.Rule{}, false
 }
 
-// Decision is this repo's answer for a rule on a release branch, or "" when
-// nobody has asked.
-func (c *Copy) Decision(release, key string) string {
-	for _, rel := range c.Releases {
-		if rel.Release != release {
-			continue
-		}
-		for _, a := range rel.Answers {
-			if a.RuleKey == key {
-				return a.Decision
-			}
-		}
-	}
-	return ""
-}
-
 // CarryPrevious fills nu.Previous with every older wording that needed still
 // asks for: from the rules this pull changed, and from what old had kept.
 func CarryPrevious(old, nu *Copy, needed func(key string, v int) bool) {
@@ -152,7 +135,7 @@ func CarryPrevious(old, nu *Copy, needed func(key string, v int) bool) {
 	sort.SliceStable(nu.Previous, func(i, j int) bool {
 		a, b := nu.Previous[i], nu.Previous[j]
 		if a.Key != b.Key {
-			return LessKey(a.Key, b.Key)
+			return store.LessKey(a.Key, b.Key)
 		}
 		return a.Version < b.Version
 	})

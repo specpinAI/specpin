@@ -68,27 +68,6 @@ func TestStripCredentialsNeverLeaks(t *testing.T) {
 	}
 }
 
-func TestMatchRelease(t *testing.T) {
-	cases := []struct {
-		pat, br string
-		ok      bool
-	}{
-		{"release/*", "release/1.2", true},
-		{"release/*", "release/1.2/hotfix", false},
-		{"release/**", "release/1.2/hotfix", true},
-		{"release/*", "main", false},
-		{"v*", "v2", true},
-		{"release/*", "", false},
-	}
-	for _, c := range cases {
-		if MatchRelease(c.pat, c.br) != c.ok {
-			t.Errorf("MatchRelease(%q, %q) != %v", c.pat, c.br, c.ok)
-		}
-	}
-}
-
-// --- tests against real git repositories in temp folders ---
-
 func needGit(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -181,10 +160,10 @@ func TestRemotesInWorktree(t *testing.T) {
 		t.Fatalf("worktree remotes: %+v %v", rs, err)
 	}
 	// The exclude line goes to the shared .git, once.
-	if wrote, err := Exclude(wt, "/.specpin/"); err != nil || !wrote {
-		t.Fatalf("first Exclude: %v %v", wrote, err)
+	if wrote, err := EnsureSpecpinExcluded(wt); err != nil || !wrote {
+		t.Fatalf("first call: %v %v", wrote, err)
 	}
-	if wrote, _ := Exclude(dir, "/.specpin/"); wrote {
+	if wrote, _ := EnsureSpecpinExcluded(dir); wrote {
 		t.Fatal("second call from the main checkout wrote the line again")
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".gitignore")); !os.IsNotExist(err) {
@@ -214,46 +193,16 @@ func TestRootCommitShallow(t *testing.T) {
 	}
 }
 
-func TestCutPoint(t *testing.T) {
+func TestCurrentBranch(t *testing.T) {
 	dir := newRepo(t)
-	t0 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
-	cut := commitAt(t, dir, "base", t0)
-	gitIn(t, dir, "branch", "release/1.2")
-	commitAt(t, dir, "later on main", t0.Add(48*time.Hour))
-	gitIn(t, dir, "checkout", "-q", "release/1.2")
-	commitAt(t, dir, "hotfix on release", t0.Add(72*time.Hour))
-	c, at, err := CutPoint(dir, "release/1.2", "main")
-	if err != nil || c != cut || !at.Equal(t0) {
-		t.Fatalf("CutPoint = %s %s %v; want %s %s", c, at, err, cut, t0)
+	head := commitAt(t, dir, "one", time.Now())
+	gitIn(t, dir, "checkout", "-q", "-b", "release/1.2")
+	if br, err := CurrentBranch(dir); err != nil || br != "release/1.2" {
+		t.Fatalf("%q %v", br, err)
 	}
-	if br, _ := CurrentBranch(dir); br != "release/1.2" {
-		t.Fatalf("CurrentBranch = %q", br)
-	}
-	if d := DefaultBranch(dir); d != "main" {
-		t.Fatalf("DefaultBranch = %q", d)
-	}
-}
-
-// The person's own copy of main is often behind, or was never checked out.
-// The remote's copy decides then.
-func TestCutPointUsesTheRemotesDefaultBranch(t *testing.T) {
-	src := newRepo(t)
-	t0 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
-	commitAt(t, src, "old", t0)
-	dir := filepath.Join(t.TempDir(), "clone")
-	gitIn(t, src, "clone", "-q", fileURL(src), dir)
-	cut := commitAt(t, src, "newer", t0.Add(24*time.Hour))
-	gitIn(t, src, "branch", "release/1.2")
-	commitAt(t, src, "after the cut", t0.Add(48*time.Hour))
-	gitIn(t, dir, "fetch", "-q")
-	gitIn(t, dir, "checkout", "-q", "release/1.2")
-
-	if c, _, err := CutPoint(dir, "release/1.2", "main"); err != nil || c != cut {
-		t.Fatalf("with a local main that is behind: %s, %v; want %s", c, err, cut)
-	}
-	gitIn(t, dir, "branch", "-D", "main")
-	if c, _, err := CutPoint(dir, "release/1.2", "main"); err != nil || c != cut {
-		t.Fatalf("with no local main: %s, %v; want %s", c, err, cut)
+	gitIn(t, dir, "checkout", "-q", head)
+	if br, err := CurrentBranch(dir); err != nil || br != "" {
+		t.Fatalf("no branch is checked out: %q %v", br, err)
 	}
 }
 

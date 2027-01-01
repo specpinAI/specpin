@@ -10,8 +10,8 @@ import (
 
 	"specpin.dev/specpin/internal/api"
 	"specpin.dev/specpin/internal/gitx"
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/projectfile"
-	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/wire"
 )
 
@@ -27,7 +27,7 @@ type connectResult struct {
 
 // cmdConnect ties this repo to its specpin project: it reads the remotes,
 // asks the server which project the repo is in (as this person sees it),
-// writes specpin.yaml and keeps .specpin/ out of git. It never adds the repo
+// writes specpin.yaml and keeps .specpin/ out of git, apart from the links. It never adds the repo
 // to a project: an owner does that on the dashboard.
 func cmdConnect(args []string, out, errOut io.Writer) error {
 	fs := flag.NewFlagSet("connect", flag.ContinueOnError)
@@ -125,7 +125,11 @@ func cmdConnect(args []string, out, errOut io.Writer) error {
 			return err
 		}
 	}
-	if _, err := gitx.Exclude(root, "/"+store.DirName+"/"); err != nil {
+	if _, err := gitx.EnsureSpecpinExcluded(root); err != nil {
+		return err
+	}
+	attribute, err := gitx.EnsureAttribute(root, linkfile.Attribute)
+	if err != nil {
 		return err
 	}
 	if m.Warning == wire.WarningDifferentRoot {
@@ -135,13 +139,22 @@ func cmdConnect(args []string, out, errOut io.Writer) error {
 		return printJSON(out, connectResult{Connected: true, Changed: changed, Match: *m})
 	}
 	if !changed {
+		if attribute {
+			fmt.Fprintf(out, "Already connected to %s. Added a line to .gitattributes, so GitHub folds link changes in pull requests. Commit it:\n", m.Project.Name)
+			fmt.Fprintln(out, `  git add .gitattributes && git commit -m "Fold specpin links"`)
+			return nil
+		}
 		fmt.Fprintf(out, "Already connected to %s. Nothing to do.\n", m.Project.Name)
 		return nil
 	}
 	fmt.Fprintf(out, "Connected: project %s, repo %s.\n", m.Project.Name, m.Repo.DisplayName)
 	fmt.Fprintf(out, "You are: %s.\n", m.Role)
-	fmt.Fprintln(out, "Wrote specpin.yaml. Commit it so teammates and CI find the project:")
-	fmt.Fprintln(out, `  git add specpin.yaml && git commit -m "Connect specpin"`)
+	if attribute {
+		fmt.Fprintln(out, "Wrote specpin.yaml, and a line in .gitattributes so GitHub folds link changes in pull requests. Commit both so teammates and CI find the project:")
+	} else {
+		fmt.Fprintln(out, "Wrote specpin.yaml. Commit it so teammates and CI find the project:")
+	}
+	fmt.Fprintln(out, `  git add specpin.yaml .gitattributes && git commit -m "Connect specpin"`)
 	fmt.Fprintln(out, "Next: specpin pull")
 	return nil
 }

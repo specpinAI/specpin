@@ -453,10 +453,11 @@ func TestBuildExplainInputDedupesCommitSubjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
 	if err != nil {
 		t.Fatal(err)
@@ -466,7 +467,7 @@ func TestBuildExplainInputDedupesCommitSubjects(t *testing.T) {
 	if len(rr.Symbols) != 2 {
 		t.Fatalf("want both Login and Helper in O-1's symbols, got %+v", rr.Symbols)
 	}
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	if len(in.CommitSubjects) != 1 || in.CommitSubjects[0] != "bump Helper" {
 		t.Fatalf("want the commit's subject exactly once, got %v", in.CommitSubjects)
 	}
@@ -507,4 +508,9 @@ func TestExplainReportSkipsTheAgentForAMovedRequirement(t *testing.T) {
 	if exp == nil || exp.Verdict != StillMatches {
 		t.Fatalf("want a synthesized still_matches explanation, got %+v", exp)
 	}
+}
+
+// always is buildExplainInput's old for links approved at one commit.
+func always(ix *codeindex.Index) func(string) *codeindex.Index {
+	return func(string) *codeindex.Index { return ix }
 }

@@ -28,6 +28,8 @@ type LinkSetMeta struct {
 	ApprovedAt *time.Time    `json:"approved_at,omitempty"`
 	ApprovedBy string        `json:"approved_by,omitempty"`
 	By         string        `json:"by,omitempty"` // which agent proposed it
+	// Notes are what the person should know about how it was saved.
+	Notes []string `json:"-"`
 }
 
 // SymbolRole says whether a symbol implements a requirement's behavior
@@ -243,11 +245,40 @@ func (s *Store) linkSetPath(slug string, k int) string {
 type linkSetFile struct {
 	DocVersion int        `json:"doc_version"`
 	Items      []LinkItem `json:"items"`
+	// Asked is which rules a proposal in a connected repo is about. The other
+	// items are only carried along: approving leaves their committed links as
+	// they are by then, which another branch may have changed.
+	Asked *[]string `json:"asked,omitempty"`
 }
 
 // SaveLinkItems writes link set k's items for slug.
 func (s *Store) SaveLinkItems(slug string, k int, docVersion int, items []LinkItem) error {
 	return writeJSON(s.linkSetPath(slug, k), linkSetFile{DocVersion: docVersion, Items: items})
+}
+
+// SaveProposal is SaveLinkItems for a proposal in a connected repo.
+func (s *Store) SaveProposal(slug string, k int, docVersion int, items []LinkItem, asked []string) error {
+	return writeJSON(s.linkSetPath(slug, k), linkSetFile{DocVersion: docVersion, Items: items, Asked: &asked})
+}
+
+// Asked reads which rules proposal k is about: all of its own when it was
+// made before this was recorded.
+func (s *Store) Asked(slug string, k int) (map[string]bool, error) {
+	var f linkSetFile
+	if err := readJSON(s.linkSetPath(slug, k), &f); err != nil {
+		return nil, err
+	}
+	asked := map[string]bool{}
+	if f.Asked == nil {
+		for _, it := range f.Items {
+			asked[it.Req] = true
+		}
+		return asked, nil
+	}
+	for _, id := range *f.Asked {
+		asked[id] = true
+	}
+	return asked, nil
 }
 
 // LinkItems reads link set k's items for slug.

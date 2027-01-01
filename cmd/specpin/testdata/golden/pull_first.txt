@@ -1,4 +1,6 @@
 Project Wallet - repo specpinAI/SpecpinBackend
 Rules v15 (new copy). Strict: Wallet as backend, plus 1 contract rule.
   2 rules saved.
+Added a line to .gitattributes, so GitHub folds link changes in pull requests.
+Links changed. Commit them with your code: git add .specpin/links .gitattributes
 Next: specpin verify

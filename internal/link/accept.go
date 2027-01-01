@@ -33,7 +33,7 @@ func Accept(st *store.Store, slug, reply, by, commit string, opts Options, now t
 	res := &Result{DocVersion: p.baseline.N, Attempts: 1}
 	if len(p.batches) == 0 {
 		res.Items = p.carried
-		k, err := save(st, p.doc, slug, p.baseline.N, res.Items, by, commit, now)
+		k, err := save(st, p.doc, slug, p.baseline.N, res.Items, nil, by, commit, now)
 		if err != nil {
 			return nil, err
 		}
@@ -68,7 +68,7 @@ func Accept(st *store.Store, slug, reply, by, commit string, opts Options, now t
 			continue
 		}
 		filled, notes := Fill(batchItems, b.reqs, p.ix)
-		stamp(filled, b.reqs)
+		stamp(filled, b.reqs, commit)
 		allItems = append(allItems, filled...)
 		allNotes = append(allNotes, notes...)
 	}
@@ -81,7 +81,7 @@ func Accept(st *store.Store, slug, reply, by, commit string, opts Options, now t
 	if len(allItems) == 0 {
 		return res, ErrRejected
 	}
-	k, err := save(st, p.doc, slug, p.baseline.N, res.Items, by, commit, now)
+	k, err := save(st, p.doc, slug, p.baseline.N, res.Items, allItems, by, commit, now)
 	if err != nil {
 		return nil, err
 	}

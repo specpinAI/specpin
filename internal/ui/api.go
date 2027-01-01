@@ -9,6 +9,7 @@ import (
 	"specpin.dev/specpin/internal/drift"
 	"specpin.dev/specpin/internal/gitx"
 	"specpin.dev/specpin/internal/link"
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/tag"
 )
@@ -311,13 +312,20 @@ func (a *api) getLinkSet(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if meta == nil {
-		writeError(w, http.StatusNotFound, slug+" has no link set with that number")
-		return
+	var items []store.LinkItem
+	if meta != nil {
+		items, err = a.st.LinkItems(slug, k)
+	} else if slug == store.PulledDoc {
+		if meta, items, err = linkfile.Approved(a.st, d); meta != nil && meta.K != k {
+			meta = nil
+		}
 	}
-	items, err := a.st.LinkItems(slug, k)
 	if err != nil {
 		a.fail(w, err, http.StatusInternalServerError)
+		return
+	}
+	if meta == nil {
+		writeError(w, http.StatusNotFound, slug+" has no link set with that number")
 		return
 	}
 	writeJSON(w, http.StatusOK, linkSetDetail{LinkSetMeta: *meta, Items: items})
@@ -359,17 +367,14 @@ func (a *api) getExport(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err, http.StatusInternalServerError)
 		return
 	}
-	ls := d.ApprovedLinkSet()
+	ls, items, err := linkfile.Approved(a.st, d)
+	if err != nil {
+		a.fail(w, err, http.StatusInternalServerError)
+		return
+	}
 	byReq := map[string]store.LinkItem{}
-	if ls != nil {
-		items, err := a.st.LinkItems(slug, ls.K)
-		if err != nil {
-			a.fail(w, err, http.StatusInternalServerError)
-			return
-		}
-		for _, it := range items {
-			byReq[it.Req] = it
-		}
+	for _, it := range items {
+		byReq[it.Req] = it
 	}
 	resp := exportView{Doc: slug, Title: d.Title, DocVersion: baseline.N}
 	if ls != nil {

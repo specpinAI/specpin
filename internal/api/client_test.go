@@ -7,8 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"specpin.dev/specpin/wire"
 )
 
 func TestErrorsSayWhatToDo(t *testing.T) {
@@ -73,8 +71,6 @@ func TestStepTwoCalls(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/rules"):
 			_, _ = w.Write([]byte(`{"success":true,"data":{"version":15,"changed":false}}`))
-		case strings.HasSuffix(r.URL.Path, "/missing"):
-			_, _ = w.Write([]byte(`{"success":true,"data":{"answers":[{"rule_key":"FR-20","decision":"pending"}]}}`))
 		default:
 			w.WriteHeader(http.StatusUpgradeRequired)
 			_, _ = w.Write([]byte(`{"success":false,"code":"upgrade_required","message":"update"}`))
@@ -86,10 +82,6 @@ func TestStepTwoCalls(t *testing.T) {
 	rr, err := c.Rules(ctx, "0a91", 15)
 	if err != nil || rr.Changed || rr.Version != 15 || gotWire != "1" || gotPath != "/api/v1/repos/0a91/rules?since=15" {
 		t.Fatalf("Rules: %+v %v wire=%q path=%q", rr, err, gotWire, gotPath)
-	}
-	mr, err := c.ReleaseMissing(ctx, "0a91", "release/1.2", wire.ReleaseMissingRequest{RuleKeys: []string{"FR-20"}})
-	if err != nil || len(mr.Answers) != 1 || gotPath != "/api/v1/repos/0a91/releases/release%2F1.2/missing?" {
-		t.Fatalf("ReleaseMissing: %+v %v %q", mr, err, gotPath)
 	}
 	_, err = c.RepoStatus(ctx, "0a91")
 	if !HasCode(err, CodeUpgradeRequired) || ExitCode(err) != ExitNoCheck || !strings.Contains(err.Error(), "too old") {

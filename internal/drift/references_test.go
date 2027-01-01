@@ -374,10 +374,11 @@ func TestExplainInputIncludesSwappedImplementationMethods(t *testing.T) {
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
@@ -389,7 +390,7 @@ func TestExplainInputIncludesSwappedImplementationMethods(t *testing.T) {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	if !strings.Contains(in.NewCode, "func (looseBinding) Bind() bool { return false }") {
 		t.Fatalf("new code should include the new implementation's own Bind method, got %q", in.NewCode)
 	}
@@ -464,10 +465,11 @@ func TestBuildExplainInputIncludesUnchangedMiddleFunctionAsContext(t *testing.T)
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
 	if err != nil {
@@ -483,7 +485,7 @@ func TestBuildExplainInputIncludesUnchangedMiddleFunctionAsContext(t *testing.T)
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	if !strings.Contains(in.NewCode, "func decodeJSON() bool { return validate() }") {
 		t.Fatalf("decodeJSON (the unchanged middle function) should still be shown as call-chain context, got %q", in.NewCode)
 	}
@@ -533,10 +535,11 @@ func TestExplainInputLabelsAChangedReferenceDistinctlyFromItsOwnCallSite(t *test
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
 	if err != nil {
@@ -550,7 +553,7 @@ func TestExplainInputLabelsAChangedReferenceDistinctlyFromItsOwnCallSite(t *test
 		t.Fatalf("got ChangedRefs %+v, want [x.redirectRequest]", got)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["FR-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["FR-1"], always(oldIx), ix, nil)
 	if strings.Count(in.NewCode, "redirectRequest") < 2 {
 		t.Fatalf("want redirectRequest named both in the call site and in its own changed body, got %q", in.NewCode)
 	}
@@ -591,10 +594,11 @@ func TestBuildExplainInputDedupesRepeatedValueTypeMethodSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
 	if err != nil {
@@ -602,7 +606,7 @@ func TestBuildExplainInputDedupesRepeatedValueTypeMethodSource(t *testing.T) {
 	}
 	rr := checkRequirement(curReqs[0], items, nil, ix, nil, nil)
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	want := "func (impl) Bind() bool { return true }"
 	if n := strings.Count(in.OldCode, want); n != 1 {
 		t.Fatalf("want impl.Bind's source exactly once (A and B both construct it), got %d times in %q", n, in.OldCode)
@@ -1066,10 +1070,11 @@ func TestExplainInputIncludesInitOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
@@ -1081,7 +1086,7 @@ func TestExplainInputIncludesInitOverride(t *testing.T) {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	if !strings.Contains(in.OldCode, `NotFoundBody = []byte("rewritten")`) {
 		t.Fatalf("old code should include the init() override statement, got %q", in.OldCode)
 	}
@@ -1124,10 +1129,11 @@ func TestExplainInputIncludesNewlyReferencedSymbol(t *testing.T) {
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
@@ -1139,7 +1145,7 @@ func TestExplainInputIncludesNewlyReferencedSymbol(t *testing.T) {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	if !strings.Contains(in.NewCode, "func Helper") {
 		t.Fatalf("new code should include the newly-referenced callee's own body, got %q", in.NewCode)
 	}
@@ -1175,10 +1181,11 @@ func TestBuildExplainInputDropsUnchangedReferenceNotOnPathToChange(t *testing.T)
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
 	if err != nil {
@@ -1194,7 +1201,7 @@ func TestBuildExplainInputDropsUnchangedReferenceNotOnPathToChange(t *testing.T)
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	if !strings.Contains(in.NewCode, "func decodeJSON() bool { return validate() }") {
 		t.Fatalf("decodeJSON (on the path to the actual change) should still be shown, got %q", in.NewCode)
 	}
@@ -1241,10 +1248,11 @@ func TestBuildExplainInputSkipsTestFileReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
 	if err != nil {
@@ -1260,7 +1268,7 @@ func TestBuildExplainInputSkipsTestFileReference(t *testing.T) {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	if strings.Contains(in.NewCode, "func decodeJSON") {
 		t.Fatalf("decodeJSON lives in a _test.go file and must never be shown, got %q", in.NewCode)
 	}
@@ -1300,10 +1308,11 @@ func TestBuildExplainInputCapsContextBlocksAndNotesWhatWasOmitted(t *testing.T) 
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
 	if err != nil {
@@ -1319,7 +1328,7 @@ func TestBuildExplainInputCapsContextBlocksAndNotesWhatWasOmitted(t *testing.T) 
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	shown := 0
 	for _, name := range []string{"func m1() bool", "func m2() bool", "func m3() bool", "func m4() bool"} {
 		if strings.Contains(in.NewCode, name) {

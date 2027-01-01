@@ -1,6 +1,8 @@
-release/1.2 was cut on <date> (merge-base <sha>).
-3 rules approved since then are missing on this branch:
-  FR-9   Login locks after 5 failed tries         already answered: skip
-  FR-20  Refund needs a reason code               asked the owner now
-  FR-21  Wallet top-up limit is 50,000            waiting on the owner
-Run specpin pull later to get the answers.
+Fetching main ... done
+Run the release check of feature/wallet (HEAD HEADSHA) against main (MAINSHA)? [y/N] Links: 1 added, 1 changed, 1 only on main
+Linked code changed: 1 link
+Checking 4 rules ...
+  FR-1   drift: wallet.PayRefund changed since it was linked
+  FR-7   linked to v1, the rule is now v2. Run specpin recheck FR-7
+  FR-20  only on main: not linked on this branch
+3 problems. Nothing was sent; your PR's check will report the same.

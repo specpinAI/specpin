@@ -1,8 +1,10 @@
 # File and data formats
 
-Every format SpecPin reads or writes, in one place. Nothing here is
-committed to a user's repo; it all lives under `.specpin/` (see
-[docs/decisions/0001](decisions/0001-docs-live-outside-the-repo.md)).
+Every format SpecPin reads or writes, in one place. It all lives under
+`.specpin/`, out of git (see
+[docs/decisions/0001](decisions/0001-docs-live-outside-the-repo.md)). A
+connected repo commits two things: `specpin.yaml` and its
+[link files](#committed-link-files).
 
 ## Symbol ID
 
@@ -667,18 +669,40 @@ it supplies any, are ignored.
 
 At most one unapproved link set per doc, the same rule as doc versions.
 
-In a connected repo, a linked symbol also says which version of the pulled
-rule it was made against:
+In a connected repo only a proposal is kept here, with one more field:
+`asked`, the rules it is about. The approved links are in the committed files
+below.
 
-```json
-{"id": "example.com/app/wallet.ApproveRefund", "role": "implements", "…": "…", "rule_version": 2, "rule_text_hash": "sha256:4f2a…", "state": "current"}
+## Committed link files
+
+`.specpin/links/<module>.yaml` in a connected repo (`internal/linkfile`,
+[docs/decisions/0006](decisions/0006-committed-links.md)). `<module>` is the
+module's name in lower case with everything but letters and digits as `-`;
+project-wide rules are in `project.yaml`. A name that isn't plain ASCII, is
+very long, or that Windows keeps for itself gets a bit of its hash added.
+
+```yaml
+# specpin links for Wallet. Written by specpin; commit this file.
+# One link per line, so git can merge most changes on its own.
+version: 1
+module: "Wallet"
+links:
+  - {rule: "WAL-3", symbol: "example.com/app/wallet.ApproveRefund", rule_version: 2, rule_text_hash: "sha256:9f2c…", state: current, status: "implemented", how: "…", role: "implements", commit: "1a2b…", file: "wallet/refund.go", lines: [14,30], fingerprint: "9c1e…"}
+  - {rule: "WAL-20", symbol: "", rule_version: 1, rule_text_hash: "sha256:41ab…", state: current, status: "not_implemented", how: "Nothing asks for a reason yet."}
 ```
 
+Lines are sorted by rule (WAL-3 before WAL-20), then symbol, and strings are
+written as JSON. The fields after `state` are those of a link set's item and
+symbol above, and an empty one is left out. `symbol` is `""` when nothing
+carries the rule. `commit` is where the code was when the link was approved.
+
 `state` is `current`, `needs_recheck` (the rule's wording changed since) or
-`orphaned` (the rule was retired, or this repo doesn't get it any more). An
-item without symbols has the same three fields itself. A person clears
-`needs_recheck` with `specpin recheck`, or by linking again; pull never does.
-All three are left out in a repo that isn't connected.
+`orphaned` (the rule was retired, or this repo doesn't get it any more). A
+person clears `needs_recheck` with `specpin recheck`, or by linking again;
+pull never does.
+
+A higher `version` is refused, and so is a field this version doesn't know:
+writing the file again would lose it.
 
 ## specpin.yaml
 
@@ -709,12 +733,11 @@ types, in `wire/`:
 | Field | Meaning |
 |---|---|
 | `wire_version` | The version of the JSON shared with the server |
-| `project`, `repo` | Whose rules these are, with the repo's default branch and release pattern |
+| `project`, `repo` | Whose rules these are, with the repo's default branch |
 | `version` | The project's rules version. The next pull sends it |
 | `filter` | Which rules the server picked for this repo: modules, role, contract rules |
 | `pulled_at`, `checked_at`, `pulled_by` | When the rules came, when the server was last asked, and whose login was used |
 | `rules` | Every rule: `key`, `version`, `kind`, `text`, `module`, `roles`, `contract`, `text_hash`, `source`, `approved_at` |
-| `releases` | The owner's answers for this repo's release branches |
 | `previous` | Older wordings that a link still needs for its recheck |
 
 The same rules are kept as the doc `project-rules`, one approved version per
@@ -1101,16 +1124,40 @@ gets the identical exclusion, for the same reason.
 In a connected repo the report also has:
 
 - `rules`: the pulled rules it was checked against (`project`, `repo`,
-  `version`, `pulled_at`, `checked_at`), and `release` when a release branch
-  is checked out.
-- On a requirement, `module`, and `waiting_on_owner` while the owner hasn't
-  answered about this release branch.
-- Two more states. `needs_recheck`: the code is as it was, but the rule's
-  wording changed since it was linked. `skipped`: the owner said this release
-  branch does without the rule. `stale` never occurs there.
-- On the doc, `links_to_check`: every link whose rule changed or was retired,
-  with both versions and, when it was kept, the old wording.
-- In the summary, `needs_recheck`, `skipped` and `orphaned` (links, not
+  `version`, `pulled_at`, `checked_at`).
+- On a requirement, `module`.
+- One more state, `needs_recheck`: the code is as it was, but the rule's
+  wording changed since it was linked. `stale` never occurs there.
+- On the doc, `linkset` is 1 when there are committed links, and
+  `links_to_check` lists every link whose rule changed or was retired, with
+  both versions and, when it was kept, the old wording. A link with the state
+  `not_pulled` was made against a newer rule than the ones here.
+- In the summary, `needs_recheck` and `orphaned` (links, not
   requirements).
 
 None of these changes the exit code.
+
+## Release check result
+
+`specpin release check --json`:
+
+```json
+{
+  "head": "4f2a91c…",
+  "target": "9c03e7b…",
+  "target_kind": "branch",
+  "added": 1,
+  "changed": 1,
+  "only_on_target": 1,
+  "code_changed": 1,
+  "rules_checked": 4,
+  "findings": [
+    {"rule_key": "WAL-9", "symbol": "example.com/app/wallet.Hold", "kind": "only_on_target", "text": "only on main: not linked on this branch"}
+  ]
+}
+```
+
+`added`, `changed` and `only_on_target` count links that differ between the
+two commits. `code_changed` counts links that are the same on both while the
+code they watch isn't. `kind` is `drift`, `broken_link`, `needs_recheck`,
+`orphaned`, `only_on_target` or `not_pulled`.

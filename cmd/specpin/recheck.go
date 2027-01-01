@@ -82,13 +82,13 @@ func cmdRecheck(args []string, in io.Reader, out io.Writer) error {
 		case *yes:
 			ans = "y"
 		case l.State == store.LinkCurrent:
-			fmt.Fprintf(out, "  %s is up to date.\n", linkName(l.Symbol))
+			fmt.Fprintf(out, "  %s is up to date.\n", linkName(l.ID))
 		default:
 			if was, ok := c.PreviousText(key, l.RuleVersion); ok && l.RuleVersion != shown {
 				fmt.Fprintf(out, "  was v%d: %s\n", l.RuleVersion, was)
 				shown = l.RuleVersion
 			}
-			fmt.Fprintf(out, "  %s. Does it still match? [y]es / [u]nlink / [n]ot now: ", linkName(l.Symbol))
+			fmt.Fprintf(out, "  %s. Does it still match? [y]es / [u]nlink / [n]ot now: ", linkName(l.ID))
 			line, err := answers.ReadString('\n')
 			if err != nil && !errors.Is(err, io.EOF) {
 				return err
@@ -103,7 +103,7 @@ func cmdRecheck(args []string, in io.Reader, out io.Writer) error {
 			if l.State != store.LinkCurrent {
 				confirmed++
 			}
-			l.Recheck(rule)
+			remote.Recheck(&l, rule)
 			keep = append(keep, l)
 		case "u", "unlink":
 			removed++
@@ -116,7 +116,8 @@ func cmdRecheck(args []string, in io.Reader, out io.Writer) error {
 		return nil
 	}
 	links.All = keep
-	if err := links.Save(st, now()); err != nil {
+	saved, err := links.Save(st, c)
+	if err != nil {
 		return err
 	}
 	if err := st.AppendDecision(store.Decision{
@@ -131,6 +132,7 @@ func cmdRecheck(args []string, in io.Reader, out io.Writer) error {
 	if removed > 0 {
 		fmt.Fprintf(out, "%s: %s removed.\n", key, count(removed, "link"))
 	}
+	printNotes(out, saved.Notes)
 	return nil
 }
 

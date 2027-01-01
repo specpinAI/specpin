@@ -1,6 +1,6 @@
 # 0005: Pulled rules are a doc in the local store
 
-Date: 2026-12-30. Status: accepted.
+Date: 2026-12-30. Status: accepted. Where the links are kept was changed by [0006](0006-committed-links.md).
 
 ## The question
 

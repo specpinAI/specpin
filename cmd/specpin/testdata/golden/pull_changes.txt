@@ -4,3 +4,4 @@ Rules v15 -> v17.
   retired  FR-7
 2 rules saved.
 2 of your links point at changed or retired rules. Run specpin verify.
+Links changed. Commit them with your code: git add .specpin/links
