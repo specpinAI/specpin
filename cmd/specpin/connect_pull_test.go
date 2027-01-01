@@ -32,23 +32,24 @@ const (
 
 // repoServer plays the step two routes.
 type repoServer struct {
-	t        *testing.T
-	srv      *httptest.Server
-	mu       sync.Mutex
-	hits     []string
-	repo     string // the repo /rules answers for
-	resolve  wire.ResolveResponse
-	status   int    // forced status for /rules
-	code     string // forced code for /rules
-	version  int64
-	rules    []wire.Rule
-	filter   wire.Filter
-	releases []wire.ReleaseAnswers
-	gotSince string
-	gotKeys  []string
-	cutAt    time.Time
-	sawCreds bool
-	sent     map[string]bool // remotes in the last resolve
+	t         *testing.T
+	srv       *httptest.Server
+	mu        sync.Mutex
+	hits      []string
+	repo      string // the repo /rules answers for
+	resolve   wire.ResolveResponse
+	status    int    // forced status for /rules
+	code      string // forced code for /rules
+	version   int64
+	rules     []wire.Rule
+	filter    wire.Filter
+	gotSince  string
+	approvals []wire.Approval
+	ignore    []string
+	suggested []wire.SuggestedLink
+	noRun     bool
+	sawCreds  bool
+	sent      map[string]bool // remotes in the last resolve
 }
 
 func newRepoServer(t *testing.T) *repoServer {
@@ -73,7 +74,7 @@ func (f *repoServer) handle(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("%s %s without X-Specpin-Wire", r.Method, r.URL.Path)
 	}
 	f.hits = append(f.hits, r.Method+" "+r.URL.EscapedPath())
-	repo := wire.RepoRef{ID: f.repo, DisplayName: "specpinAI/SpecpinBackend", Host: "github.com", DefaultBranch: "main", ReleasePattern: "release/*"}
+	repo := wire.RepoRef{ID: f.repo, DisplayName: "specpinAI/SpecpinBackend", Host: "github.com", DefaultBranch: "main"}
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/api/v1/me":
 		ok(w, map[string]any{"id": "u1", "email": "rahul@acme.in", "name": "Rahul"})
@@ -108,24 +109,13 @@ func (f *repoServer) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ok(w, wire.RulesResponse{WireVersion: 1, Project: wire.ProjectRef{ID: projID, Name: "Wallet"}, Repo: repo,
-			Version: f.version, Changed: true, Filter: f.filter, Rules: f.rules, Releases: f.releases})
-	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/missing"):
-		var req wire.ReleaseMissingRequest
-		_ = json.Unmarshal(body, &req)
-		if f.status != 0 {
-			writeJSON(w, f.status, map[string]any{"success": false, "code": f.code, "message": "no"})
+			Version: f.version, Changed: true, Filter: f.filter, Rules: f.rules, Approvals: f.approvals, Ignore: f.ignore})
+	case r.Method == "GET" && (strings.HasSuffix(r.URL.Path, "/suggested-links") || strings.HasSuffix(r.URL.Path, "/scan-suggestions")):
+		if f.noRun {
+			writeJSON(w, 404, map[string]any{"success": false, "code": "not_found", "message": "no"})
 			return
 		}
-		f.gotKeys, f.cutAt = req.RuleKeys, req.CutAt
-		var as []wire.RuleDecision
-		for _, k := range req.RuleKeys {
-			d := wire.DecisionPending
-			if k == "FR-9" {
-				d = wire.DecisionSkip
-			}
-			as = append(as, wire.RuleDecision{RuleKey: k, Decision: d})
-		}
-		ok(w, wire.ReleaseMissingResponse{Answers: as})
+		ok(w, wire.SuggestedLinks{Links: f.suggested})
 	default:
 		f.t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(404)
@@ -187,8 +177,11 @@ func TestConnectOneMatch(t *testing.T) {
 		t.Fatalf("specpin.yaml: %+v %v", pf, err)
 	}
 	ex, _ := os.ReadFile(filepath.Join(repo.Dir, ".git", "info", "exclude"))
-	if strings.Count(string(ex), ".specpin/") != 1 {
+	if !strings.HasSuffix(string(ex), "\n.specpin/*\n!.specpin/links/\n") {
 		t.Fatalf("exclude: %q", ex)
+	}
+	if at, _ := os.ReadFile(filepath.Join(repo.Dir, ".gitattributes")); string(at) != ".specpin/links/** linguist-generated=true\n" || !strings.Contains(out.String(), "git add specpin.yaml .gitattributes") {
+		t.Fatalf(".gitattributes from day one: %q\n%s", at, out.String())
 	}
 	if _, err := os.Stat(filepath.Join(repo.Dir, ".gitignore")); err == nil {
 		t.Fatal("connect must never write .gitignore")
@@ -201,6 +194,9 @@ func TestConnectAlreadyConnected(t *testing.T) {
 	f.resolve = wire.ResolveResponse{Matches: []wire.Match{match("origin", repoID)}}
 	_ = projectfile.Write(repo.Dir, projectfile.File{Project: projID, Repo: repoID})
 	var out bytes.Buffer
+	if err := cmdConnect(nil, &out, &out); err != nil || !strings.Contains(out.String(), "Already connected to Wallet. Added a line to .gitattributes") {
+		t.Fatalf("connected by an earlier version: %v\n%s", err, out.String())
+	}
 	if err := cmdConnect(nil, &out, &out); err != nil || !strings.Contains(out.String(), "Already connected to Wallet. Nothing to do.") {
 		t.Fatalf("same repo: %v\n%s", err, out.String())
 	}
@@ -278,8 +274,8 @@ func TestConnectAddsExclude(t *testing.T) {
 		}
 	}
 	ex, _ := os.ReadFile(filepath.Join(repo.Dir, ".git", "info", "exclude"))
-	if strings.Count(string(ex), ".specpin/") != 1 {
-		t.Fatalf(".specpin/ must be in .git/info/exclude exactly once: %q", ex)
+	if strings.Count(string(ex), "\n.specpin/*\n!.specpin/links/\n") != 1 || strings.Count(string(ex), ".specpin/") != 2 {
+		t.Fatalf("the two lines must be in .git/info/exclude exactly once: %q", ex)
 	}
 	if _, err := os.Stat(filepath.Join(repo.Dir, ".gitignore")); !os.IsNotExist(err) {
 		t.Fatal("never .gitignore")
@@ -378,7 +374,11 @@ func localLink(t *testing.T, st *store.Store, slug, key, text, symbol string) {
 	if err := st.SaveRequirements(slug, 1, reqs, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AddApprovedLinks(d, items, store.LinkSetMeta{DocVersion: 1, CreatedAt: at, ApprovedAt: &at}); err != nil {
+	if err := st.SaveLinkItems(slug, 1, 1, items); err != nil {
+		t.Fatal(err)
+	}
+	d.LinkSets = []store.LinkSetMeta{{K: 1, DocVersion: 1, Status: store.LinkApproved, CreatedAt: at, ApprovedAt: &at}}
+	if err := st.SaveDoc(d); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -427,7 +427,7 @@ func TestPullFirstThenDiffThenUnchanged(t *testing.T) {
 		t.Fatalf("the old wording is kept while a link needs it: %+v", before.Previous)
 	}
 	d, err := st.Doc(store.PulledDoc)
-	if err != nil || len(d.Versions) != 2 || d.Baseline().RulesVersion != 17 || len(d.LinkSets) != 2 {
+	if err != nil || len(d.Versions) != 2 || d.Baseline().RulesVersion != 17 || len(d.LinkSets) != 0 || !d.LinksMoved {
 		t.Fatalf("%+v %v", d, err)
 	}
 	if local, _ := st.LocalDocs(); len(local) != 1 {
@@ -456,7 +456,7 @@ func TestPullTakesOverOnlyTheRightLocalLink(t *testing.T) {
 	localLink(t, st, "b", "FR-4", "Another thing", "x/b.Another")
 	f.rules = []wire.Rule{r("FR-3", 4, "Login locks after 5 failed attempts"), r("FR-4", 1, "A third thing")}
 	mustRun(t, "pull")
-	if ls := pulledLinks(t, st); len(ls) != 1 || ls[0].Symbol != "x/b.Right" || ls[0].RuleVersion != 4 || ls[0].State != store.LinkCurrent {
+	if ls := pulledLinks(t, st); len(ls) != 1 || ls[0].ID != "x/b.Right" || ls[0].RuleVersion != 4 || ls[0].State != store.LinkCurrent {
 		t.Fatalf("got %+v", ls)
 	}
 }
@@ -470,8 +470,8 @@ func TestPullKeepsAProposalWaiting(t *testing.T) {
 	f.rules = []wire.Rule{r("FR-3", 1, "a")}
 	mustRun(t, "pull")
 	d, _ := st.Doc(store.PulledDoc)
-	d.LinkSets = append(d.LinkSets, store.LinkSetMeta{K: 2, DocVersion: 1, Status: store.LinkProposed})
-	if err := st.SaveLinkItems(d.Slug, 2, 1, []store.LinkItem{{Req: "FR-3", Status: store.NotImplemented, How: "Waiting."}}); err != nil {
+	d.LinkSets = append(d.LinkSets, store.LinkSetMeta{K: 1, DocVersion: 1, Status: store.LinkProposed})
+	if err := st.SaveLinkItems(d.Slug, 1, 1, []store.LinkItem{{Req: "FR-3", Status: store.NotImplemented, How: "Waiting."}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SaveDoc(d); err != nil {
@@ -482,7 +482,7 @@ func TestPullKeepsAProposalWaiting(t *testing.T) {
 	d, _ = st.Doc(store.PulledDoc)
 	last := d.LatestLinkSet()
 	items, _ := st.LinkItems(d.Slug, last.K)
-	if last.K != 3 || last.Status != store.LinkProposed || items[0].How != "Waiting." || d.ApprovedLinkSet().K != 2 {
+	if last.K != 1 || last.Status != store.LinkProposed || items[0].How != "Waiting." || pulledLinks(t, st)[0].State != store.LinkNeedsRecheck {
 		t.Fatalf("%+v %+v", d.LinkSets, items)
 	}
 }

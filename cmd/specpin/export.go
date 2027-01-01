@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/store"
 )
 
@@ -54,12 +55,9 @@ func cmdExport(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ls := d.ApprovedLinkSet()
-	var items []store.LinkItem
-	if ls != nil {
-		if items, err = st.LinkItems(slug, ls.K); err != nil {
-			return err
-		}
+	ls, items, err := linkfile.Approved(st, d)
+	if err != nil {
+		return err
 	}
 
 	var content string

@@ -17,6 +17,10 @@ func rule(key string, v int, text string) wire.Rule {
 	return wire.Rule{ID: key, Key: key, Version: v, Kind: wire.KindFunctional, Text: text, TextHash: "sha256:" + text, Module: "Wallet", Roles: []string{"backend"}}
 }
 
+func link(key, symbol string, m store.RuleMark) Link {
+	return Link{RuleKey: key, SymbolRef: store.SymbolRef{ID: symbol, RuleMark: m}}
+}
+
 func cp(version int64, rules ...wire.Rule) *Copy {
 	return &Copy{WireVersion: 1, Version: version, Rules: rules, CheckedAt: time.Now()}
 }
@@ -36,6 +40,16 @@ func TestSaveLoadAndNoCopy(t *testing.T) {
 	}
 }
 
+// A copy pulled before Dec 31, 2026 has the owner's answers for releases.
+func TestLoadOldCopyWithReleases(t *testing.T) {
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Dir(Path(root)), 0o755)
+	_ = os.WriteFile(Path(root), []byte(`{"version":15,"repo":{"release_pattern":"release/*"},"rules":[{"key":"FR-3"}],"releases":[{"release":"release/1.2","answers":[]}]}`), 0o644)
+	if c, err := Load(root); err != nil || c.Version != 15 || len(c.Rules) != 1 {
+		t.Fatalf("%+v %v", c, err)
+	}
+}
+
 func TestPullReplacesAtomically(t *testing.T) {
 	root := t.TempDir()
 	_ = Save(root, cp(15, rule("FR-3", 1, "old")))
@@ -49,7 +63,7 @@ func TestPullReplacesAtomically(t *testing.T) {
 	if err != nil || got.Version != 15 {
 		t.Fatalf("old copy must survive: %+v %v", got, err)
 	}
-	if left, _ := os.ReadDir(filepath.Dir(Path(root))); len(left) != 1 {
+	if left, _ := os.ReadDir(filepath.Dir(Path(root))); len(left) != 2 {
 		t.Fatalf("temp files left behind: %v", left)
 	}
 }
@@ -88,28 +102,28 @@ func TestPullDiff(t *testing.T) {
 }
 
 func TestPullMarksNeedsRecheck(t *testing.T) {
-	links := []Link{{RuleKey: "FR-3", Symbol: "ApproveRefund", RuleMark: store.RuleMark{RuleVersion: 2, RuleTextHash: "sha256:a", State: store.LinkCurrent}}}
-	if n := Mark(links, cp(17, rule("FR-3", 3, "b"))); n != 1 || links[0].State != store.LinkNeedsRecheck {
+	links := []Link{link("FR-3", "ApproveRefund", store.RuleMark{RuleVersion: 2, RuleTextHash: "sha256:a", State: store.LinkCurrent, Commit: "abc1234"})}
+	if n := Mark(links, cp(17, rule("FR-3", 3, "b")), nil); n != 1 || links[0].State != store.LinkNeedsRecheck {
 		t.Fatalf("version up must need recheck: %+v", links[0])
 	}
 	// A later pull with no change keeps it until a person rechecks.
-	if n := Mark(links, cp(18, rule("FR-3", 3, "b"))); n != 0 || links[0].State != store.LinkNeedsRecheck {
+	if n := Mark(links, cp(18, rule("FR-3", 3, "b")), nil); n != 0 || links[0].State != store.LinkNeedsRecheck {
 		t.Fatalf("pull must not clear it: %+v", links[0])
 	}
-	links[0].Recheck(rule("FR-3", 3, "b"))
-	if links[0].State != store.LinkCurrent || links[0].RuleVersion != 3 || links[0].RuleTextHash != "sha256:b" {
+	Recheck(&links[0], rule("FR-3", 3, "b"))
+	if links[0].State != store.LinkCurrent || links[0].RuleVersion != 3 || links[0].RuleTextHash != "sha256:b" || links[0].Commit != "abc1234" {
 		t.Fatalf("recheck: %+v", links[0])
 	}
 }
 
 func TestPullMarksOrphaned(t *testing.T) {
-	links := []Link{{RuleKey: "FR-7", RuleMark: store.RuleMark{RuleVersion: 1, State: store.LinkCurrent}}}
-	Mark(links, cp(17, rule("FR-3", 1, "a")))
+	links := []Link{link("FR-7", "", store.RuleMark{RuleVersion: 1, State: store.LinkCurrent})}
+	Mark(links, cp(17, rule("FR-3", 1, "a")), nil)
 	if links[0].State != store.LinkOrphaned {
 		t.Fatalf("retired rule: %+v", links[0])
 	}
 	// Its module comes back (unarchived): nobody checked it meanwhile.
-	Mark(links, cp(18, rule("FR-7", 1, "x")))
+	Mark(links, cp(18, rule("FR-7", 1, "x")), nil)
 	if links[0].State != store.LinkNeedsRecheck {
 		t.Fatalf("returning rule: %+v", links[0])
 	}
@@ -117,11 +131,11 @@ func TestPullMarksOrphaned(t *testing.T) {
 
 func TestFirstPullComparesTextHash(t *testing.T) {
 	links := []Link{
-		{RuleKey: "FR-3", RuleMark: store.RuleMark{RuleTextHash: "sha256:same"}},
-		{RuleKey: "FR-4", RuleMark: store.RuleMark{RuleTextHash: "sha256:old"}},
-		{RuleKey: "FR-5"},
+		link("FR-3", "", store.RuleMark{RuleTextHash: "sha256:same"}),
+		link("FR-4", "", store.RuleMark{RuleTextHash: "sha256:old"}),
+		link("FR-5", "", store.RuleMark{}),
 	}
-	Mark(links, cp(1, rule("FR-3", 2, "same"), rule("FR-4", 1, "new"), rule("FR-5", 1, "x")))
+	Mark(links, cp(1, rule("FR-3", 2, "same"), rule("FR-4", 1, "new"), rule("FR-5", 1, "x")), nil)
 	if links[0].State != store.LinkCurrent || links[0].RuleVersion != 2 {
 		t.Errorf("same text stays current and takes the version: %+v", links[0])
 	}
@@ -140,30 +154,6 @@ func TestStale(t *testing.T) {
 	c.CheckedAt = now.Add(-9 * 24 * time.Hour)
 	if !c.Stale(now) {
 		t.Fatal("9 days is stale")
-	}
-}
-
-func TestReleaseNewerAndRequired(t *testing.T) {
-	cut := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
-	a, b := rule("FR-9", 1, "a"), rule("FR-20", 1, "b")
-	a.ApprovedAt, b.ApprovedAt = cut.Add(-time.Hour), cut.Add(24*time.Hour)
-	c := cp(17, a, b)
-	c.Releases = []wire.ReleaseAnswers{{Release: "release/1.2", Answers: []wire.RuleDecision{{RuleKey: "FR-20", Decision: wire.DecisionSkip}}}}
-	if n := c.NewerSince(cut); len(n) != 1 || n[0].Key != "FR-20" {
-		t.Fatalf("newer: %+v", n)
-	}
-	if req, waiting := c.Required("release/1.2", "FR-20"); req || waiting {
-		t.Fatalf("skip: %v %v", req, waiting)
-	}
-	if req, _ := c.Required("", "FR-20"); !req {
-		t.Fatal("off a release branch every rule is required")
-	}
-	if req, _ := c.Required("release/1.3", "FR-20"); !req {
-		t.Fatal("answers are per release")
-	}
-	c.Releases[0].Answers[0].Decision = wire.DecisionPending
-	if req, waiting := c.Required("release/1.2", "FR-20"); !req || !waiting {
-		t.Fatalf("pending: %v %v", req, waiting)
 	}
 }
 

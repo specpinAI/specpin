@@ -1,13 +1,14 @@
 package drift
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"specpin.dev/specpin/internal/codeindex"
-	"specpin.dev/specpin/internal/gitx"
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/store"
 )
 
@@ -53,11 +54,11 @@ func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, a
 		if err != nil {
 			return err
 		}
-		ls := d.ApprovedLinkSet()
-		items, err := linkItemsByReq(st, dr.Doc, ls)
+		ls, all, err := linkfile.Approved(st, d)
 		if err != nil {
 			return err
 		}
+		items := byReq(all)
 		// linkedDirectly is every symbol any requirement in this doc's
 		// approved link set directly implements -- the same bridge-
 		// exclusion set link.Fill/drift.Ack build, so explain's own
@@ -73,20 +74,31 @@ func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, a
 				}
 			}
 		}
-		var oldIx *codeindex.Index
+		oldIxs := map[string]map[string]*codeindex.Index{} // requirement -> linked symbol -> the code it was approved against
 		var oldCodeUnavailable string
 		if ls != nil && ls.Commit != "" {
-			if !gitx.CommitReachable(root, ls.Commit) {
-				// A shallow checkout (or a rewritten baseline) that
-				// never fetched back this far -- BuildAt would
-				// otherwise surface git's own raw error ("not a tree
-				// object"), the exact kind of internal message this
-				// project never shows a person. oldIx stays nil, same
-				// degrade path as "no commit recorded at all" below,
-				// just with a more specific reason.
-				oldCodeUnavailable = "the approved commit is not in this repository's history (a shallow checkout?); fetch more history to see an explanation"
-			} else if oldIx, err = codeindex.BuildAt(root, ls.Commit); err != nil {
-				return err
+			olds := &oldCode{root: root, bases: baseCommits(root, "HEAD", ls, all)}
+			for _, r := range dr.Requirements {
+				if r.State != ReqChanged {
+					continue
+				}
+				bySymbol := map[string]*codeindex.Index{}
+				for _, s := range items[r.ID].Symbols {
+					oldIx, err := olds.at(r.ID, s.ID)
+					if errors.Is(err, errNoOldCode) {
+						// A shallow checkout, or a rewritten baseline:
+						// the same degrade path as "no commit recorded
+						// at all" below, with a more specific reason.
+						oldCodeUnavailable = "the approved commit is not in this repository's history (a shallow checkout?); fetch more history to see an explanation"
+						bySymbol = nil
+						break
+					}
+					if err != nil {
+						return err
+					}
+					bySymbol[s.ID] = oldIx
+				}
+				oldIxs[r.ID] = bySymbol
 			}
 		}
 		if ix == nil {
@@ -129,7 +141,8 @@ func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, a
 				if progress != nil {
 					progress(dr.Doc, req.ID)
 				}
-				if oldIx == nil {
+				old := oldIxs[req.ID]
+				if old == nil {
 					why := "There is no commit to compare the old code against."
 					if oldCodeUnavailable != "" {
 						why = oldCodeUnavailable
@@ -137,7 +150,7 @@ func ExplainReport(st *store.Store, root string, rep *Report, respond Respond, a
 					req.Explanation = &Explanation{Verdict: Unsure, Why: why, By: agentName}
 					return
 				}
-				in, oldFP, newFP := buildExplainInput(*req, items[req.ID], oldIx, ix, linkedDirectly)
+				in, oldFP, newFP := buildExplainInput(*req, items[req.ID], func(symbol string) *codeindex.Index { return old[symbol] }, ix, linkedDirectly)
 				key := ExplainCacheKey(req.Text, req.Quote, oldFP, newFP)
 				exp, err := ExplainCached(st, key, in, respond, agentName, now)
 				if err != nil {
@@ -168,26 +181,12 @@ func docHasExplainable(dr *DocReport) bool {
 	return false
 }
 
-func linkItemsByReq(st *store.Store, slug string, ls *store.LinkSetMeta) (map[string]store.LinkItem, error) {
-	items := map[string]store.LinkItem{}
-	if ls == nil {
-		return items, nil
-	}
-	all, err := st.LinkItems(slug, ls.K)
-	if err != nil {
-		return nil, err
-	}
-	for _, it := range all {
-		items[it.Req] = it
-	}
-	return items, nil
-}
-
 // buildExplainInput gathers everything Explain needs for req from the
-// link item's originally-linked symbols (old code, via oldIx) and
+// link item's originally-linked symbols (old code, via old, which gives the
+// index each symbol was approved against) and
 // req's current symbols (new code, via ix), plus a fingerprint summary
 // of each side for the cache key.
-func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.Index, linkedDirectly map[string]bool) (in ExplainInput, oldFingerprints, newFingerprints string) {
+func buildExplainInput(req ReqReport, item store.LinkItem, old func(symbol string) *codeindex.Index, ix *codeindex.Index, linkedDirectly map[string]bool) (in ExplainInput, oldFingerprints, newFingerprints string) {
 	var oldParts, newParts, idents, oldFPs, newFPs, subjects []string
 	refsByID := map[string]store.SymbolRef{}
 	for _, ref := range item.Symbols {
@@ -211,6 +210,7 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 	// never wrongly merged into one.
 	seenCommits := map[string]bool{}
 	for _, ref := range item.Symbols {
+		oldIx := old(ref.ID)
 		if ref.SubLines != nil {
 			// Only the linked lines, not the whole symbol -- less
 			// irrelevant context for the agent, same reason
@@ -302,6 +302,7 @@ func buildExplainInput(req ReqReport, item store.LinkItem, oldIx, ix *codeindex.
 		// renderedRefIDs tracks which ones, so the loop below (every
 		// OTHER reference sr's own current text makes reachable) knows
 		// which are already fully shown here and must not repeat them.
+		oldIx := old(origRef.ID)
 		renderedRefIDs := map[string]bool{}
 		for _, refID := range sr.ChangedRefs {
 			renderedRefIDs[refID] = true

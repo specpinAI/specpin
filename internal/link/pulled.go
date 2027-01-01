@@ -1,6 +1,7 @@
 package link
 
 import (
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
 )
@@ -13,8 +14,8 @@ func changedRules(st *store.Store, reqs []store.Requirement, prev []store.LinkIt
 	if err != nil {
 		return nil, nil, err
 	}
-	links := remote.List(prev)
-	remote.Mark(links, c)
+	links := linkfile.Flatten(prev)
+	remote.Mark(links, c, nil)
 	ask := map[string]bool{}
 	for _, l := range links {
 		if l.State != store.LinkCurrent {
@@ -53,12 +54,13 @@ func orphaned(reqs []store.Requirement, prev []store.LinkItem) []store.LinkItem 
 }
 
 // stamp records on every new link which version of the pulled rule it was
-// made against. Local requirements have no version, so nothing changes there.
-func stamp(items []store.LinkItem, reqs []store.Requirement) {
+// made against, and the commit the code was at. Local requirements have no
+// version, so nothing changes there.
+func stamp(items []store.LinkItem, reqs []store.Requirement, commit string) {
 	marks := map[string]store.RuleMark{}
 	for _, r := range reqs {
 		if r.RuleVersion > 0 {
-			marks[r.ID] = store.RuleMark{RuleVersion: r.RuleVersion, RuleTextHash: r.TextHash, State: store.LinkCurrent}
+			marks[r.ID] = store.RuleMark{RuleVersion: r.RuleVersion, RuleTextHash: r.TextHash, State: store.LinkCurrent, Commit: commit}
 		}
 	}
 	for i := range items {
@@ -69,4 +71,37 @@ func stamp(items []store.LinkItem, reqs []store.Requirement) {
 			items[i].RuleMark = marks[items[i].Req]
 		}
 	}
+}
+
+// approvePulled puts proposal ls into the committed files. Only the rules it
+// is about change: links to other rules may have come in with a merge since.
+func approvePulled(st *store.Store, d *store.Doc, ls *store.LinkSetMeta) (linkfile.Saved, error) {
+	var res linkfile.Saved
+	items, err := st.LinkItems(d.Slug, ls.K)
+	if err != nil {
+		return res, err
+	}
+	asked, err := st.Asked(d.Slug, ls.K)
+	if err != nil {
+		return res, err
+	}
+	_, have, err := linkfile.Approved(st, d)
+	if err != nil {
+		return res, err
+	}
+	var out []store.LinkItem
+	for _, it := range items {
+		if asked[it.Req] {
+			out = append(out, it)
+		}
+	}
+	for _, it := range have {
+		if !asked[it.Req] {
+			out = append(out, it)
+		}
+	}
+	if res, err = linkfile.Replace(st, d, out); err != nil {
+		return res, err
+	}
+	return res, st.DropLinkSet(d, ls.K)
 }

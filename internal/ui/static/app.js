@@ -68,7 +68,7 @@
     return {
       changed: "Changed", moved: "Moved", missing: "Missing",
       partial: "Partial", not_implemented: "Not implemented",
-      needs_recheck: "Needs recheck", skipped: "Skipped",
+      needs_recheck: "Needs recheck", approved: "Approved",
     }[s] || s;
   }
 

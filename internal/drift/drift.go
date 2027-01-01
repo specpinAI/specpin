@@ -12,6 +12,7 @@ import (
 
 	"specpin.dev/specpin/internal/codeindex"
 	"specpin.dev/specpin/internal/gitx"
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
 	"specpin.dev/specpin/internal/tag"
@@ -56,18 +57,18 @@ const (
 	ReqStale          ReqState = "stale"
 	ReqUnlinked       ReqState = "unlinked"
 	ReqNotApplicable  ReqState = "not_applicable"
-	// ReqNeedsRecheck and ReqSkipped only occur in a connected repo.
-	// ReqNeedsRecheck: the linked code is as it was, but the rule's wording
-	// changed since, so nobody knows yet whether it still matches. Neither
-	// drift nor passing. ReqSkipped: the owner said this release branch
-	// does without the rule.
+	// ReqNeedsRecheck only occurs in a connected repo: the linked code is as
+	// it was, but the rule's wording changed since, so nobody knows yet
+	// whether it still matches. Neither drift nor passing.
 	ReqNeedsRecheck ReqState = "needs_recheck"
-	ReqSkipped      ReqState = "skipped"
+	// ReqApproved, also only there: the linked code changed, and an owner
+	// approved it as it is now.
+	ReqApproved ReqState = "approved"
 )
 
 // ReqRank orders ReqState worst-first: missing > changed >
 // not_implemented > partial > stale > moved > needs_recheck > unlinked >
-// ok > not_applicable > skipped. Exported so a presentation layer (cmd/specpin's
+// approved > ok > not_applicable. Exported so a presentation layer (cmd/specpin's
 // human output) can sort by the same order without redefining it.
 var ReqRank = map[ReqState]int{
 	ReqMissing:        10,
@@ -78,9 +79,9 @@ var ReqRank = map[ReqState]int{
 	ReqMoved:          5,
 	ReqNeedsRecheck:   4,
 	ReqUnlinked:       3,
-	ReqOK:             2,
-	ReqNotApplicable:  1,
-	ReqSkipped:        0,
+	ReqApproved:       2,
+	ReqOK:             1,
+	ReqNotApplicable:  0,
 }
 
 func worstReq(a, b ReqState) ReqState {
@@ -156,6 +157,11 @@ type SymbolReport struct {
 	// before it existed, or a bare whole-symbol link with no anchor
 	// at all).
 	OutsideAnchorChanged bool `json:"outside_anchor_changed,omitempty"`
+
+	// Approved is true for a change that an owner approved on the dashboard.
+	Approved bool `json:"approved,omitempty"`
+
+	linked string // the ID the link names, which differs from ID after a move
 }
 
 // ReqReport is one requirement's drift state. Explanation is left nil
@@ -199,9 +205,6 @@ type ReqReport struct {
 	RelinkHint bool `json:"relink_hint,omitempty"`
 	// Module is the pulled rule's module, "" when it is project-wide.
 	Module string `json:"module,omitempty"`
-	// WaitingOnOwner is set on a release branch while the owner hasn't
-	// answered whether this rule is backported or skipped there.
-	WaitingOnOwner bool `json:"waiting_on_owner,omitempty"`
 }
 
 // DocReport is one doc's drift state. LinkSet is 0 when the doc has no
@@ -242,7 +245,7 @@ type DocReport struct {
 type LinkToCheck struct {
 	Req    string `json:"req"`
 	Symbol string `json:"symbol,omitempty"` // "" when the link says nothing does this yet
-	State  string `json:"state"`            // store.LinkNeedsRecheck or store.LinkOrphaned
+	State  string `json:"state"`            // store.LinkNeedsRecheck, LinkOrphaned or LinkNotPulled
 	From   int    `json:"from,omitempty"`   // the rule version the link was made against; 0 when unknown
 	To     int    `json:"to,omitempty"`     // the rule's version now
 	Was    string `json:"was,omitempty"`    // the wording then, when it was kept
@@ -256,7 +259,6 @@ type RulesInfo struct {
 	Version   int64     `json:"version"`
 	PulledAt  time.Time `json:"pulled_at"`
 	CheckedAt time.Time `json:"checked_at"`
-	Release   string    `json:"release,omitempty"` // the release branch checked out, if it is one
 }
 
 // OmittedSymbol is one exported symbol DocReport.Omitted names.
@@ -293,8 +295,8 @@ type Summary struct {
 	Omitted        int `json:"omitted"`
 	// Only in a connected repo. None of them asks for attention.
 	NeedsRecheck int `json:"needs_recheck,omitempty"`
-	Skipped      int `json:"skipped,omitempty"`
 	Orphaned     int `json:"orphaned,omitempty"` // links, not requirements
+	Approved     int `json:"approved,omitempty"`
 }
 
 // NeedsAttention reports whether anything in s is worth a non-zero
@@ -437,11 +439,15 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 	if err != nil {
 		return err
 	}
-	ls := d.ApprovedLinkSet()
+	ls, items, err := linkfile.Approved(st, d)
+	if err != nil {
+		return err
+	}
 	if ls == nil || ls.Commit == "" {
 		return nil
 	}
-	if !gitx.CommitReachable(root, ls.Commit) {
+	bases := baseCommits(root, "HEAD", ls, items)
+	if !gitx.CommitReachable(root, ls.Commit) && !bases.any() {
 		// Checked once per doc, before any of the git calls below that
 		// would otherwise all fail identically -- a shallow checkout
 		// (or a rewritten baseline) that never fetched back to this
@@ -465,6 +471,10 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 		for si := range req.Symbols {
 			sym := &req.Symbols[si]
 			if sym.State == SymOK || sym.File == "" {
+				continue
+			}
+			base := bases.of(req.ID, sym.linked)
+			if base == "" {
 				continue
 			}
 			file, lines := sym.File, sym.Lines
@@ -518,7 +528,7 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 			var commits []gitx.Commit
 			seenSHA := map[string]bool{}
 			for _, tgt := range targets {
-				cs, err := gitx.Blame(root, ls.Commit, tgt.File, tgt.Lines[0], tgt.Lines[1])
+				cs, err := gitx.Blame(root, base, tgt.File, tgt.Lines[0], tgt.Lines[1])
 				if err != nil {
 					return err
 				}
@@ -533,7 +543,7 @@ func fillBlame(st *store.Store, root string, dr *DocReport, ix *codeindex.Index)
 		}
 	}
 
-	if hasNotImplemented {
+	if hasNotImplemented && gitx.CommitReachable(root, ls.Commit) {
 		changedFiles, err := gitx.ChangedFiles(root, ls.Commit, "HEAD")
 		if err != nil {
 			return err
@@ -620,13 +630,9 @@ func Check(st *store.Store, ix *codeindex.Index) (*Report, error) {
 		if pulled, err = remote.Current(st); err != nil {
 			return nil, err
 		}
-		branch, err := gitx.CurrentBranch(st.Root)
-		if err != nil {
-			return nil, err
-		}
 		report.Rules = &RulesInfo{
 			Project: pulled.Project.Name, Repo: pulled.Repo.DisplayName, Version: pulled.Version,
-			PulledAt: pulled.PulledAt, CheckedAt: pulled.CheckedAt, Release: pulled.ReleaseBranch(branch),
+			PulledAt: pulled.PulledAt, CheckedAt: pulled.CheckedAt,
 		}
 	}
 	docs, err := st.Docs()
@@ -647,7 +653,7 @@ func Check(st *store.Store, ix *codeindex.Index) (*Report, error) {
 			return nil, err
 		}
 		if pulled != nil {
-			if err := checkPulled(st, d, &dr, pulled, report.Rules.Release); err != nil {
+			if err := checkPulled(st, &dr, pulled, ix); err != nil {
 				return nil, err
 			}
 		}
@@ -733,11 +739,7 @@ func Fix(st *store.Store, slug, reqID, note string, now time.Time) error {
 func allCoveredSymbols(st *store.Store, docs []*store.Doc) (map[string]bool, error) {
 	covered := map[string]bool{}
 	for _, d := range docs {
-		ls := d.ApprovedLinkSet()
-		if ls == nil {
-			continue
-		}
-		items, err := st.LinkItems(d.Slug, ls.K)
+		_, items, err := linkfile.Approved(st, d)
 		if err != nil {
 			return nil, err
 		}
@@ -838,17 +840,16 @@ func checkDoc(st *store.Store, d *store.Doc, baseline *store.Version, ix *codein
 	}
 	dr := DocReport{Doc: d.Slug, Title: d.Title, Baseline: baseline.N}
 
-	approvedLS := d.ApprovedLinkSet()
+	approvedLS, all, err := linkfile.Approved(st, d)
+	if err != nil {
+		return DocReport{}, err
+	}
 	items := map[string]store.LinkItem{}
 	staleIDs := map[string]bool{}
 	linkedDirectly := map[string]bool{}
 	linkedWhole := map[string]bool{}
 	if approvedLS != nil {
 		dr.LinkSet = approvedLS.K
-		all, err := st.LinkItems(d.Slug, approvedLS.K)
-		if err != nil {
-			return DocReport{}, err
-		}
 		for _, it := range all {
 			items[it.Req] = it
 			// Built from the WHOLE doc's own approved link set, not
@@ -938,6 +939,7 @@ func checkRequirement(req store.Requirement, items map[string]store.LinkItem, st
 		// picks whichever is actually worse.
 		for _, ref := range item.Symbols {
 			sr := checkSymbol(ref, ix, linkedDirectly, linkedWhole)
+			sr.linked = ref.ID
 			rr.Symbols = append(rr.Symbols, sr)
 			state = worstReq(state, symToReqState(sr.State))
 		}
@@ -1452,8 +1454,8 @@ func Summarize(docs []DocReport) Summary {
 				s.NotApplicable++
 			case ReqNeedsRecheck:
 				s.NeedsRecheck++
-			case ReqSkipped:
-				s.Skipped++
+			case ReqApproved:
+				s.Approved++
 			}
 		}
 		for _, l := range d.LinksToCheck {

@@ -95,6 +95,20 @@ func (r *Repo) CommitAt(msg string, at time.Time) string {
 	return r.git("rev-parse", "HEAD")
 }
 
+// Git runs any git command and returns its trimmed output.
+func (r *Repo) Git(args ...string) string {
+	r.t.Helper()
+	return r.git(args...)
+}
+
+// Clone clones the repo into a folder of its own. Its origin is this one.
+func (r *Repo) Clone(t testing.TB) *Repo {
+	t.Helper()
+	c := &Repo{Dir: filepath.Join(t.TempDir(), "clone"), t: t}
+	r.git("clone", "-q", r.Dir, c.Dir)
+	return c
+}
+
 // AddRemote adds a remote. Nothing is fetched from it.
 func (r *Repo) AddRemote(name, url string) {
 	r.t.Helper()

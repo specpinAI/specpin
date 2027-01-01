@@ -70,9 +70,6 @@ type RepoRef struct {
 	Host          string `json:"host"`
 	GitHubRepoID  int64  `json:"github_repo_id,omitempty"`
 	DefaultBranch string `json:"default_branch,omitempty"`
-	// ReleasePattern is the repo's release branch pattern, "release/*"
-	// unless the owner changed it (repos.release_pattern).
-	ReleasePattern string `json:"release_pattern,omitempty"`
 }
 
 // ProjectRef identifies a project.
@@ -99,15 +96,18 @@ const (
 
 // RulesResponse is what GET /api/v1/repos/{id}/rules?since=N returns.
 type RulesResponse struct {
-	WireVersion int              `json:"wire_version"`
-	Project     ProjectRef       `json:"project"`
-	Repo        RepoRef          `json:"repo"`
-	Version     int64            `json:"version"`
-	Changed     bool             `json:"changed"` // false: Rules and Releases are empty; keep the local copy
-	Filter      Filter           `json:"filter"`
-	Rules       []Rule           `json:"rules"`
-	Releases    []ReleaseAnswers `json:"releases"`
-	Notices     []Notice         `json:"notices"` // empty in step two; outcomes for agents later
+	WireVersion int        `json:"wire_version"`
+	Project     ProjectRef `json:"project"`
+	Repo        RepoRef    `json:"repo"`
+	Version     int64      `json:"version"`
+	Changed     bool       `json:"changed"` // false: Rules, Approvals and Ignore are empty; keep the local copy
+	Filter      Filter     `json:"filter"`
+	Rules       []Rule     `json:"rules"`
+	// Approvals are the findings an owner approved for the rules' current
+	// versions. Ignore is the paths where a function without a rule is fine.
+	Approvals []Approval `json:"approvals"`
+	Ignore    []string   `json:"ignore"`
+	Notices   []Notice   `json:"notices"` // empty in step two; outcomes for agents later
 }
 
 // Filter says which rules the server picked for this repo.
@@ -154,40 +154,6 @@ type Source struct {
 type Notice struct {
 	Kind string `json:"kind"`
 	Text string `json:"text"`
-}
-
-// ---- release branches ----
-
-// Release decisions.
-const (
-	DecisionPending  = "pending"
-	DecisionBackport = "backport"
-	DecisionSkip     = "skip"
-)
-
-// ReleaseAnswers is one release's answers for this repo.
-type ReleaseAnswers struct {
-	Release string         `json:"release"` // branch name, e.g. "release/1.2"
-	Answers []RuleDecision `json:"answers"`
-}
-
-// RuleDecision is the decision for one rule on one release.
-type RuleDecision struct {
-	RuleKey  string `json:"rule_key"`
-	Decision string `json:"decision"`
-}
-
-// ReleaseMissingRequest is the body of
-// POST /api/v1/repos/{id}/releases/{release}/missing.
-type ReleaseMissingRequest struct {
-	CutCommit string    `json:"cut_commit"` // merge-base with the default branch
-	CutAt     time.Time `json:"cut_at"`     // that commit's time
-	RuleKeys  []string  `json:"rule_keys"`  // newer rules missing on this branch
-}
-
-// ReleaseMissingResponse gives the current decision for each key sent.
-type ReleaseMissingResponse struct {
-	Answers []RuleDecision `json:"answers"`
 }
 
 // ---- login (moved here from the CLI's internal/api, step one) ----

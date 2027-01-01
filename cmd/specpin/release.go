@@ -1,15 +1,22 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"strings"
 	"time"
 
+	"specpin.dev/specpin/internal/agent"
 	"specpin.dev/specpin/internal/api"
 	"specpin.dev/specpin/internal/drift"
 	"specpin.dev/specpin/internal/gitx"
+	"specpin.dev/specpin/internal/linkfile"
+	"specpin.dev/specpin/internal/prcheck"
 	"specpin.dev/specpin/internal/projectfile"
 	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
@@ -18,154 +25,268 @@ import (
 
 // releaseResult is what release check --json prints.
 type releaseResult struct {
-	Release   string              `json:"release"`
-	CutCommit string              `json:"cut_commit"`
-	CutAt     time.Time           `json:"cut_at"`
-	Newer     int                 `json:"newer"` // rules approved since then
-	Answers   []wire.RuleDecision `json:"answers"`
+	Head         string         `json:"head"`
+	Target       string         `json:"target"`
+	TargetKind   string         `json:"target_kind"` // branch or commit
+	Added        int            `json:"added"`
+	Changed      int            `json:"changed"`
+	OnlyOnTarget int            `json:"only_on_target"`
+	CodeChanged  int            `json:"code_changed"` // the same link on both sides, but not the same code
+	RulesChecked int            `json:"rules_checked"`
+	Findings     []wire.Finding `json:"findings"`
+	Notes        []wire.Note    `json:"notes"`
 }
 
-// cmdRelease is `specpin release check`: on a release branch, it finds the
-// rules approved after the release was cut that this branch doesn't carry,
-// and asks the project's owner about each one once: backport it or skip it.
-func cmdRelease(args []string, out io.Writer) error {
+// inTerminal reports whether a person can answer a question. A variable so
+// tests can be either.
+var inTerminal = func() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// errCouldntAsk is a release check without --yes where nobody can answer.
+var errCouldntAsk = &exitError{code: api.ExitUsage, msg: "release check asks before it runs. Add --yes to run it without asking, for example in CI."}
+
+// cmdRelease is `specpin release check`: it compares HEAD with a branch or a
+// commit, the way a pull request does, and checks the rules where the links or
+// the linked code differ. It never asks the server and sends nothing.
+func cmdRelease(args []string, in io.Reader, out, errOut io.Writer) error {
 	if len(args) == 0 || args[0] != "check" {
 		return usageError("release requires a subcommand: check")
 	}
 	fs := flag.NewFlagSet("release check", flag.ContinueOnError)
+	target := fs.String("target", "", "the branch or commit to compare with")
+	yes := fs.Bool("yes", false, "run without asking")
 	asJSON := fs.Bool("json", false, "print the result as JSON")
+	remoteName := fs.String("remote", "origin", "the remote the target branch is on")
+	timeout := fs.Duration("timeout", 5*time.Minute, "how long to wait for the agent, per change")
 	pos, err := parse(fs, args[1:])
 	if err != nil {
 		return err
 	}
 	if len(pos) != 0 {
-		return usageError("release check takes no positional arguments")
+		return usageError("release check takes no positional arguments; name the target with --target")
+	}
+	if *target == "" {
+		return usageError("release check needs a target: --target <branch or commit>")
 	}
 	root, err := repoRoot()
 	if err != nil {
 		return err
 	}
-	pf, _, err := projectfile.Read(root)
-	if errors.Is(err, projectfile.ErrNotConnected) {
+	if _, _, err := projectfile.Read(root); errors.Is(err, projectfile.ErrNotConnected) {
 		return exitWith(api.ExitOther, "This repo isn't connected. Run specpin connect.")
-	}
-	if err != nil {
+	} else if err != nil {
 		return exitWith(api.ExitOther, "%v", err)
 	}
 	st, err := open()
 	if err != nil {
 		return err
 	}
-	c, err := remote.Load(root)
+	rules, err := remote.Load(root)
 	if err != nil {
 		return err
 	}
+	head, err := gitx.HeadCommit(root)
+	if err != nil {
+		return err
+	}
+
+	// With --json the words go to stderr, so stdout is only JSON.
+	say := out
+	if *asJSON {
+		say = errOut
+	}
+	if dirty, err := gitx.IsDirty(root); err != nil {
+		return err
+	} else if dirty {
+		fmt.Fprintln(say, "You have uncommitted changes. They aren't checked; commit them to include them.")
+	}
+	fetched := false
+	t, err := gitx.ResolveTarget(root, *remoteName, *target, func() {
+		fetched = true
+		fmt.Fprintf(say, "Fetching %s ... ", *target)
+	})
+	if fetched {
+		if err == nil {
+			fmt.Fprintln(say, "done")
+		} else {
+			fmt.Fprintln(say)
+		}
+	}
+	if err != nil {
+		return targetError(err, *target, *remoteName)
+	}
+	res := releaseResult{Head: head, Target: t.Commit, TargetKind: t.Kind, Findings: []wire.Finding{}, Notes: []wire.Note{}}
 
 	branch, err := gitx.CurrentBranch(root)
 	if err != nil {
 		return err
 	}
-	if c.ReleaseBranch(branch) == "" {
-		on := "You're on " + branch + "."
-		if branch == "" {
-			on = "No branch is checked out."
-		}
-		return exitWith(api.ExitUsage, "release check runs on a release branch (%s). %s", c.ReleasePattern(), on)
-	}
-	base := c.Repo.DefaultBranch
-	if base == "" {
-		base = gitx.DefaultBranch(root)
-	}
-	if base == "" {
-		return exitWith(api.ExitOther, "Couldn't tell this repo's default branch. Run git remote set-head origin --auto, then try again.")
-	}
-	cut, cutAt, err := gitx.CutPoint(root, branch, base)
-	if err != nil {
-		if shallow, serr := gitx.IsShallow(root); serr == nil && shallow {
-			return exitWith(api.ExitOther, "This is a shallow clone, so it doesn't show where %s left %s. Run git fetch --unshallow, then try again.", branch, base)
-		}
-		return exitWith(api.ExitOther, "Couldn't find where %s left %s. Run git fetch origin, then try again.", branch, base)
-	}
-	newer := c.NewerSince(cutAt)
-	missing, err := missingOnBranch(st, newer)
-	if err != nil {
-		return err
-	}
-	res := releaseResult{Release: branch, CutCommit: cut, CutAt: cutAt, Newer: len(newer), Answers: []wire.RuleDecision{}}
-	if !*asJSON {
-		fmt.Fprintf(out, "%s was cut on %s (merge-base %s).\n", branch, cutAt.Local().Format("2 Jan 2006"), cut[:min(7, len(cut))])
-	}
-	if len(missing) == 0 {
-		switch {
-		case *asJSON:
+	if t.Commit == head {
+		if *asJSON {
 			return printJSON(out, res)
-		case len(newer) == 0:
-			fmt.Fprintln(out, "Nothing to ask: no rule was approved since then.")
-		default:
-			fmt.Fprintf(out, "Nothing to ask: this branch has every rule approved since then (%d).\n", len(newer))
 		}
+		if branch == "" {
+			branch = "HEAD"
+		}
+		fmt.Fprintf(out, "%s is at the same commit as %s. Nothing to check.\n", branch, *target)
 		return nil
 	}
+	if !*yes {
+		if ok, err := confirmCheck(in, say, branch, head, t); err != nil {
+			return err
+		} else if !ok {
+			fmt.Fprintln(say, "Not run.")
+			return nil
+		}
+	}
 
-	s, err := newSession()
+	c, err := prcheck.Compare(st, head, t.Commit, t.Name)
+	if err != nil {
+		return exitWith(api.ExitNoCheck, "%v", err)
+	}
+	c.Watch(rules)
+	res.Added, res.Changed, res.OnlyOnTarget = c.Count(linkfile.Added), c.Count(linkfile.Changed), c.Count(linkfile.OnlyOnTarget)
+	res.CodeChanged, res.RulesChecked = len(c.CodeChanged), c.Rules()
+	printCompared(say, c)
+
+	judgeFailed := false
+	found, err := c.Check(rules, agentJudge(st, *timeout), func(err error) {
+		if !judgeFailed {
+			fmt.Fprintf(errOut, "Your agent couldn't judge a change, so it is listed as it is: %v\n", err)
+		}
+		judgeFailed = true
+	})
 	if err != nil {
 		return err
 	}
-	ctx, cancel := callCtx()
-	defer cancel()
-	ans, err := s.client.ReleaseMissing(ctx, pf.Repo, branch, wire.ReleaseMissingRequest{CutCommit: cut, CutAt: cutAt, RuleKeys: missing})
-	if err != nil {
-		return s.pullError(ctx, err, c.Project.Name, c)
-	}
-	res.Answers = append(res.Answers, ans.Answers...)
-	remote.SortByKey(res.Answers, func(a wire.RuleDecision) string { return a.RuleKey })
+	res.Findings, res.Notes = found.Findings, found.Notes
 	if *asJSON {
-		return printJSON(out, res)
-	}
-	if len(missing) == 1 {
-		fmt.Fprintln(out, "1 rule approved since then is missing on this branch:")
-	} else {
-		fmt.Fprintf(out, "%d rules approved since then are missing on this branch:\n", len(missing))
-	}
-	for _, a := range res.Answers {
-		rule, _ := c.Rule(a.RuleKey)
-		status := "asked the owner now"
-		switch {
-		case a.Decision == wire.DecisionSkip, a.Decision == wire.DecisionBackport:
-			status = "already answered: " + a.Decision
-		case c.Decision(branch, a.RuleKey) == wire.DecisionPending:
-			status = "waiting on the owner"
+		if err := printJSON(out, res); err != nil {
+			return err
 		}
-		fmt.Fprintf(out, "  %-6s %-40s %s\n", a.RuleKey, short(rule.Text, 40), status)
+	} else {
+		n := printFindings(out, found)
+		printGaps(out, found)
+		if n == 0 {
+			fmt.Fprintln(out, "No problems. Nothing was sent.")
+		} else {
+			fmt.Fprintf(out, "%s. Nothing was sent; your PR's check will report the same.\n", count(n, "problem"))
+		}
 	}
-	fmt.Fprintln(out, "Run specpin pull later to get the answers.")
+	for _, f := range res.Findings {
+		if !prcheck.Warning(f) {
+			return errNeedsAttention
+		}
+	}
 	return nil
 }
 
-// missingOnBranch returns the keys of those rules that the code checked out
-// now doesn't carry, as verify sees it: nothing is linked to them, or what is
-// linked is missing, changed or incomplete here.
-func missingOnBranch(st *store.Store, rules []wire.Rule) ([]string, error) {
-	if len(rules) == 0 {
-		return nil, nil
+// confirmCheck asks, with both commits. An empty answer from something that
+// isn't a person counts as nobody there.
+func confirmCheck(in io.Reader, out io.Writer, branch, head string, t gitx.Target) (bool, error) {
+	if !inTerminal() {
+		return false, errCouldntAsk
 	}
-	rep, err := drift.Verify(st, st.Root)
-	if err != nil {
-		return nil, err
+	ours := "HEAD " + shortSHA(head)
+	if branch != "" {
+		ours = fmt.Sprintf("%s (HEAD %s)", branch, shortSHA(head))
 	}
-	state := map[string]drift.ReqState{}
-	for _, d := range rep.Docs {
-		for _, r := range d.Requirements {
-			state[r.ID] = r.State
-		}
+	theirs := fmt.Sprintf("%s (%s)", t.Name, shortSHA(t.Commit))
+	if t.Kind == gitx.TargetCommit {
+		theirs = "commit " + shortSHA(t.Commit)
 	}
-	var keys []string
-	for _, r := range rules {
-		switch state[r.Key] {
-		case drift.ReqOK, drift.ReqMoved, drift.ReqNeedsRecheck, drift.ReqNotApplicable:
-		default:
-			keys = append(keys, r.Key)
-		}
+	fmt.Fprintf(out, "Run the release check of %s against %s? [y/N] ", ours, theirs)
+	line, err := bufio.NewReader(in).ReadString('\n')
+	if errors.Is(err, io.EOF) && line == "" {
+		fmt.Fprintln(out)
+		return false, errCouldntAsk
 	}
-	return keys, nil
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return true, nil
+	}
+	return false, nil
 }
+
+// agentJudge is the developer's own agent, or nil when none is set up.
+func agentJudge(st *store.Store, timeout time.Duration) drift.Judge {
+	cfg, err := st.Config()
+	if err != nil || len(cfg.Agent.Command) == 0 {
+		return nil
+	}
+	return drift.AgentJudge(func(prompt string) (string, error) {
+		return agent.Run(context.Background(), cfg.Agent.Command, prompt, timeout)
+	}, cfg.Agent.Name, now())
+}
+
+// printGaps prints what is only a warning, a line for each kind.
+func printGaps(out io.Writer, r *prcheck.Result) {
+	var gaps, rules []string
+	for _, f := range r.Findings {
+		switch f.Kind {
+		case wire.KindNotCovered:
+			gaps = append(gaps, shortSymbolID(f.Symbol))
+		case wire.KindNotBuilt:
+			rules = append(rules, f.RuleKey)
+		}
+	}
+	if n := len(gaps); n == 1 {
+		fmt.Fprintf(out, "1 function changed with no rule linked (warning): %s\n", gaps[0])
+	} else if n > 1 {
+		fmt.Fprintf(out, "%d functions changed with no rule linked (warnings): %s\n", n, some(gaps))
+	}
+	if n := len(rules); n == 1 {
+		fmt.Fprintf(out, "1 rule has no code (warning): %s\n", rules[0])
+	} else if n > 1 {
+		fmt.Fprintf(out, "%d rules have no code (warnings): %s\n", n, some(rules))
+	}
+}
+
+// some lists the first ten, and says how many more there are.
+func some(names []string) string {
+	if n := len(names) - 10; n > 0 {
+		return strings.Join(names[:10], ", ") + fmt.Sprintf(" and %d more", n)
+	}
+	return strings.Join(names, ", ")
+}
+
+// printFindings prints a line for each note and finding, and one for those
+// that say the same about a rule. It returns how many lines are
+// findings.
+func printFindings(out io.Writer, r *prcheck.Result) int {
+	type line struct{ key, text string }
+	var notes, problems []line
+	for _, n := range r.Notes {
+		notes = append(notes, line{n.RuleKey, n.Text})
+	}
+	for _, f := range r.Findings {
+		if prcheck.Warning(f) {
+			continue
+		}
+		text := f.Text
+		if f.Kind == wire.KindDrift {
+			text = "drift: " + text
+		}
+		problems = append(problems, line{f.RuleKey, text})
+	}
+	width := 0
+	for _, l := range append(append([]line{}, notes...), problems...) {
+		width = max(width, len(l.key))
+	}
+	print := func(ls []line) int {
+		seen := map[line]bool{}
+		for _, l := range ls {
+			if !seen[l] {
+				seen[l] = true
+				fmt.Fprintf(out, "  %-*s  %s\n", width, l.key, l.text)
+			}
+		}
+		return len(seen)
+	}
+	print(notes)
+	return print(problems)
+}
+
+func shortSHA(sha string) string { return sha[:min(7, len(sha))] }

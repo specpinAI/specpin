@@ -74,10 +74,11 @@ func TestExplainInputShowsChangedInitOverrideOnAReferencedVar(t *testing.T) {
 		t.Fatal(err)
 	}
 	ls := d.ApprovedLinkSet()
-	items, err := linkItemsByReq(st, "doc", ls)
+	all, err := st.LinkItems("doc", ls.K)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := byReq(all)
 	ix := buildIndex(t, r.Dir)
 	oldIx, err := codeindex.BuildAt(r.Dir, ls.Commit)
 	if err != nil {
@@ -93,7 +94,7 @@ func TestExplainInputShowsChangedInitOverrideOnAReferencedVar(t *testing.T) {
 		t.Fatalf("setup should have produced a changed requirement, got %v", rr.State)
 	}
 
-	in, _, _ := buildExplainInput(rr, items["O-1"], oldIx, ix, nil)
+	in, _, _ := buildExplainInput(rr, items["O-1"], always(oldIx), ix, nil)
 	if !strings.Contains(in.OldCode, `NotFoundBody = []byte("404 not found")`) {
 		t.Fatalf("old code should show NotFoundBody still at its un-overridden value, got %q", in.OldCode)
 	}

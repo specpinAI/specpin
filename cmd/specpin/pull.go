@@ -12,7 +12,10 @@ import (
 	"unicode/utf8"
 
 	"specpin.dev/specpin/internal/api"
+	"specpin.dev/specpin/internal/codeindex"
+	"specpin.dev/specpin/internal/drift"
 	"specpin.dev/specpin/internal/gitx"
+	"specpin.dev/specpin/internal/linkfile"
 	"specpin.dev/specpin/internal/projectfile"
 	"specpin.dev/specpin/internal/remote"
 	"specpin.dev/specpin/internal/store"
@@ -33,6 +36,7 @@ type pullResult struct {
 	Retired      []remote.Change `json:"retired"`
 	Saved        int             `json:"saved"`
 	LinksToCheck int             `json:"links_to_check"`
+	Approvals    int             `json:"approvals"`
 }
 
 // cmdPull replaces the local copy of this repo's approved rules with the
@@ -98,7 +102,11 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
-	marked := remote.Mark(links.All, nu)
+	approved, err := approvedNow(root, nu, links.All)
+	if err != nil {
+		return err
+	}
+	remote.Mark(links.All, nu, approved)
 	if res.Changed {
 		remote.CarryPrevious(old, nu, func(key string, v int) bool {
 			for _, l := range links.All {
@@ -115,9 +123,10 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 			toCheck++
 		}
 	}
+	var saved linkfile.Saved
 	if !*dry {
 		// .specpin/ must be out of git before the first file is in it.
-		if _, err := gitx.Exclude(root, "/"+store.DirName+"/"); err != nil {
+		if _, err := gitx.EnsureSpecpinExcluded(root); err != nil {
 			return err
 		}
 		nu.CheckedAt = now().UTC()
@@ -127,42 +136,44 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 		if err := remote.Sync(st, nu); err != nil {
 			return err
 		}
-		if marked > 0 {
-			if err := links.Save(st, now()); err != nil {
-				return err
-			}
+		if saved, err = links.Save(st, nu); err != nil {
+			return err
 		}
 	}
 
 	if *asJSON {
 		return printJSON(out, pullResult{
 			Project: nu.Project, Repo: nu.Repo, From: since, Version: nu.Version, Changed: res.Changed, DryRun: *dry, Filter: nu.Filter,
-			New: ch.New, ChangedRules: ch.Changed, Retired: ch.Retired, Saved: len(nu.Rules), LinksToCheck: toCheck,
+			New: ch.New, ChangedRules: ch.Changed, Retired: ch.Retired, Saved: len(nu.Rules), LinksToCheck: toCheck, Approvals: len(nu.Approvals),
 		})
 	}
 	if !res.Changed {
 		fmt.Fprintf(out, "Rules v%d, already current.\n", nu.Version)
+		printNotes(out, saved.Notes)
 		return nil
 	}
 	warnIfNoRemoteMatches(root, nu.Repo, errOut)
-	saved := fmt.Sprintf("%s saved.", count(len(nu.Rules), "rule"))
+	total := fmt.Sprintf("%s saved.", count(len(nu.Rules), "rule"))
 	if *dry {
-		saved = fmt.Sprintf("%s would be saved. This was a dry run, so nothing was written.", count(len(nu.Rules), "rule"))
+		total = fmt.Sprintf("%s would be saved. This was a dry run, so nothing was written.", count(len(nu.Rules), "rule"))
 	}
 	if old == nil {
 		fmt.Fprintf(out, "Project %s - repo %s\n", nu.Project.Name, nu.Repo.DisplayName)
 		fmt.Fprintf(out, "Rules v%d (new copy). %s\n", nu.Version, describeFilter(nu.Filter))
-		fmt.Fprintf(out, "  %s\n", saved)
+		fmt.Fprintf(out, "  %s\n", total)
 	} else {
 		fmt.Fprintf(out, "Rules v%d -> v%d.\n", old.Version, nu.Version)
 		printPullChanges(out, ch)
 		if !reflect.DeepEqual(old.Filter, nu.Filter) {
 			fmt.Fprintln(out, describeFilter(nu.Filter))
 		}
-		fmt.Fprintln(out, saved)
+		fmt.Fprintln(out, total)
 	}
 	if nu.Filter.Untagged {
 		fmt.Fprintln(out, "This repo isn't tied to modules yet, so it gets every module's rules. The project owner can tag it on the dashboard (Repos).")
+	}
+	if n := len(nu.Approvals); n > 0 {
+		fmt.Fprintf(out, "%s from the dashboard.\n", count(n, "approval"))
 	}
 	if toCheck > 0 {
 		verb := "point"
@@ -171,10 +182,24 @@ func cmdPull(args []string, out, errOut io.Writer) error {
 		}
 		fmt.Fprintf(out, "%d of your links %s at changed or retired rules. Run specpin verify.\n", toCheck, verb)
 	}
+	printNotes(out, saved.Notes)
 	if old == nil {
 		fmt.Fprintln(out, "Next: specpin verify")
 	}
 	return nil
+}
+
+// approvedNow tells which links an owner approved with the code as it is. The
+// code is only read when there is an approval.
+func approvedNow(root string, c *remote.Copy, links []remote.Link) (func(remote.Link) bool, error) {
+	if len(c.Approvals) == 0 {
+		return nil, nil
+	}
+	ix, err := codeindex.Build(root, codeindex.Options{})
+	if err != nil {
+		return nil, err
+	}
+	return drift.KeepApproved(ix, c, links), nil
 }
 
 // printPullChanges prints one line per rule: its key and the start of its

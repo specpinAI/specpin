@@ -50,7 +50,7 @@ func TestCLIFlow(t *testing.T) {
 	expect(sh("init"), "Set up", "never committed")
 	expect(sh("init"), "already set up")
 	ex, _ := os.ReadFile(filepath.Join(repo.Dir, ".git", "info", "exclude"))
-	if strings.Count(string(ex), "/.specpin/") != 1 {
+	if strings.Count(string(ex), "\n.specpin/*\n") != 1 {
 		t.Fatalf("exclude file:\n%s", ex)
 	}
 	status := repo.Status()

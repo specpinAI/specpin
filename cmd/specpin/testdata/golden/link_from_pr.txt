@@ -1,0 +1,8 @@
+Left out: WAL-77 isn't in the pulled rules. Run specpin pull.
+Left out: x/wallet.Gone for WAL-3 isn't in the code here. Check out the PR's branch.
+CI suggests, from PR #14:
+  WAL-3    wallet.TopUp (wallet/topup.go)
+           It refuses more than 50,000.
+  FR-2     wallet.TopUp (wallet/topup.go)
+Added 2 links.
+Links changed. Commit them with your code: git add .specpin/links

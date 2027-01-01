@@ -1,0 +1,19 @@
+# One scan of the whole repo, to get links for rules that already have code.
+# Copy this file to .github/workflows/specpin-full-scan.yml on the default
+# branch, then start it once: Actions > specpin full scan > Run workflow.
+# Afterwards a developer runs `specpin link --from-scan` and commits.
+name: specpin full scan
+on: workflow_dispatch
+permissions:
+  contents: read
+  id-token: write # to sign in to specpin
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install specpin
+        run: curl -fsSL https://raw.githubusercontent.com/specpinAI/specpin-releases/main/install.sh | sh
+      - run: specpin ci --full-scan

@@ -230,17 +230,73 @@ func (c *Client) Rules(ctx context.Context, repoID string, since int64) (*wire.R
 	return &out, nil
 }
 
-// ReleaseMissing sends the keys of newer rules missing on a release branch
-// and gets each one's current decision
-// (POST /api/v1/repos/:id/releases/:release/missing). The release name is
-// path-escaped, so "release/1.2" travels as release%2F1.2.
-func (c *Client) ReleaseMissing(ctx context.Context, repoID, release string, r wire.ReleaseMissingRequest) (*wire.ReleaseMissingResponse, error) {
-	var out wire.ReleaseMissingResponse
-	path := "/api/v1/repos/" + url.PathEscape(repoID) + "/releases/" + url.PathEscape(release) + "/missing"
-	if err := c.do(ctx, http.MethodPost, path, r, &out); err != nil {
+// TradeOIDC trades GitHub's token for one of specpin's, for the repo the
+// workflow runs in (POST /api/v1/auth/oidc).
+func (c *Client) TradeOIDC(ctx context.Context, token string) (*wire.OIDCTradeAnswer, error) {
+	return post[wire.OIDCTradeAnswer](ctx, c, "/api/v1/auth/oidc", wire.OIDCTradeRequest{Token: token})
+}
+
+// Judge asks whether changed code still does what a rule says
+// (POST /api/v1/judge). Only ctx limits how long it waits, because a model
+// answers.
+func (c *Client) Judge(ctx context.Context, r wire.JudgeRequest) (*wire.JudgeAnswer, error) {
+	return post[wire.JudgeAnswer](ctx, c.patient(), "/api/v1/judge", r)
+}
+
+// Shortlist asks which functions may carry which rules
+// (POST /api/v1/link/shortlist). It waits as long as ctx.
+func (c *Client) Shortlist(ctx context.Context, r wire.ShortlistRequest) (*wire.ShortlistAnswer, error) {
+	return post[wire.ShortlistAnswer](ctx, c.patient(), "/api/v1/link/shortlist", r)
+}
+
+// Confirm asks which of the pairs hold, with the functions' code
+// (POST /api/v1/link/confirm). It waits as long as ctx.
+func (c *Client) Confirm(ctx context.Context, r wire.ConfirmRequest) (*wire.ConfirmAnswer, error) {
+	return post[wire.ConfirmAnswer](ctx, c.patient(), "/api/v1/link/confirm", r)
+}
+
+// SendRun sends what a CI run found (POST /api/v1/repos/:id/checks). Sending
+// the same run again replaces it.
+func (c *Client) SendRun(ctx context.Context, repoID string, r wire.CheckRun) (*wire.CheckAnswer, error) {
+	return post[wire.CheckAnswer](ctx, c.patient(), "/api/v1/repos/"+url.PathEscape(repoID)+"/checks", r)
+}
+
+// SuggestedLinks returns the links CI suggests on a pull request
+// (GET /api/v1/repos/:id/prs/:number/suggested-links).
+func (c *Client) SuggestedLinks(ctx context.Context, repoID string, pr int) (*wire.SuggestedLinks, error) {
+	var out wire.SuggestedLinks
+	path := "/api/v1/repos/" + url.PathEscape(repoID) + "/prs/" + strconv.Itoa(pr) + "/suggested-links"
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ScanSuggestions returns the links the last full scan suggests
+// (GET /api/v1/repos/:id/scan-suggestions).
+func (c *Client) ScanSuggestions(ctx context.Context, repoID string) (*wire.SuggestedLinks, error) {
+	var out wire.SuggestedLinks
+	if err := c.doLimit(ctx, http.MethodGet, "/api/v1/repos/"+url.PathEscape(repoID)+"/scan-suggestions", nil, &out, maxRulesSize); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func post[T any](ctx context.Context, c *Client, path string, body any) (*T, error) {
+	var out T
+	if err := c.do(ctx, http.MethodPost, path, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// patient is c without its own time limit, for a call that ctx limits.
+func (c *Client) patient() *Client {
+	slow := *c
+	h := *c.HTTP
+	h.Timeout = 0
+	slow.HTTP = &h
+	return &slow
 }
 
 // Exit codes. 4 means "couldn't check" (login, access,
